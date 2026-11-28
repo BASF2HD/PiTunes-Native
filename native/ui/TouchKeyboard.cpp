@@ -1,5 +1,8 @@
 #include "TouchKeyboard.h"
 #include <QEvent>
+#include <QApplication>
+#include <QKeyEvent>
+#include <QTimer>
 #include <QHBoxLayout>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -10,13 +13,15 @@ TouchKeyboard::TouchKeyboard(QWidget *parent) : QWidget(parent) {
         auto *row = new QHBoxLayout; row->setSpacing(2); layout->addLayout(row);
         for (QChar key : keys) {
             auto *button = new QPushButton(QString(key), this); button->setFocusPolicy(Qt::NoFocus);
-            button->setMinimumHeight(30); row->addWidget(button);
+            button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            button->setFixedHeight(29); row->addWidget(button);
             connect(button, &QPushButton::clicked, this, [this, button] { if (m_target) m_target->insert(button->text()); });
         }
     }
     auto *row = new QHBoxLayout; layout->addLayout(row);
     for (const QString &label : {QString("Shift"), QString("Space"), QString("Backspace"), QString("Done")}) {
-        auto *button = new QPushButton(label, this); button->setFocusPolicy(Qt::NoFocus); row->addWidget(button);
+        auto *button = new QPushButton(label, this); button->setFocusPolicy(Qt::NoFocus);
+        button->setFixedHeight(29); row->addWidget(button);
         connect(button, &QPushButton::clicked, this, [this, label] {
             if (label == "Done") { hide(); return; }
             if (!m_target) return;
@@ -26,7 +31,6 @@ TouchKeyboard::TouchKeyboard(QWidget *parent) : QWidget(parent) {
                 if (key->text().size() == 1) {
                     const auto current = key->text();
                     key->setText(current == current.toLower() ? current.toUpper() : current.toLower());
-                    // Connections read the displayed label below via eventFilter-independent edits.
                 }
             }
         });
@@ -36,10 +40,38 @@ TouchKeyboard::TouchKeyboard(QWidget *parent) : QWidget(parent) {
 void TouchKeyboard::watch(QLineEdit *field, bool automatic) {
     field->setProperty("touchKeyboardAutomatic", automatic); field->installEventFilter(this);
 }
+void TouchKeyboard::openFor(QLineEdit *field) {
+    m_target = field;
+    field->setFocus();
+    show();
+    emit editing(field);
+}
 bool TouchKeyboard::eventFilter(QObject *watched, QEvent *event) {
-    if (event->type() == QEvent::FocusIn) {
-        m_target = qobject_cast<QLineEdit *>(watched);
-        if (watched->property("touchKeyboardAutomatic").toBool()) show();
+    auto *field = qobject_cast<QLineEdit *>(watched);
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+        if (field && !field->isReadOnly() && field->property("touchKeyboardAutomatic").toBool())
+            openFor(field);
+        break;
+    case QEvent::FocusIn:
+        m_target = field;
+        if (isVisible() && field) emit editing(field);
+        break;
+    case QEvent::FocusOut:
+        QTimer::singleShot(0, this, [this] {
+            if (QApplication::focusWidget() != m_target) hide();
+        });
+        break;
+    case QEvent::KeyPress: {
+        const auto key = static_cast<QKeyEvent *>(event)->key();
+        if (isVisible() && (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Escape)) {
+            hide();
+            if (key == Qt::Key_Escape) return true;
+        }
+        break;
+    }
+    default:
+        break;
     }
     return QWidget::eventFilter(watched, event);
 }

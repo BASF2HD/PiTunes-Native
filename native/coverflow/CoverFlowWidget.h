@@ -10,7 +10,13 @@
 #include <array>
 
 namespace PiTunes {
-enum class AnimationMode { Full, Lightweight, Off };
+// Preserve the persisted Off value. Legacy value 1 now maps to Full.
+enum class AnimationMode { Full = 0, Off = 2 };
+
+struct CoverStartup {
+    qint64 firstResponseMs = -1, libraryMs = -1, artworkRequestMs = -1;
+    qint64 transferMs = -1, decodeMs = -1, firstPaintMs = -1;
+};
 
 struct FrameSample {
     int count = 0;
@@ -34,7 +40,7 @@ public:
     bool reducedMotion() const { return m_animationMode == AnimationMode::Off; }
     void setFrameSampling(bool enabled);
     FrameSample takeFrameSample();
-    qint64 firstCoverPaintMs() const { return m_firstCoverPaintMs; }
+    CoverStartup startupTiming() const { return m_startup; }
     bool animating() const { return m_timer.isActive(); }
     int visibleCoverCount() const;
     quint64 paintCount() const { return m_paints; }
@@ -82,7 +88,7 @@ private:
     QTimer m_timer;
     QTimer m_wheelIdle;
     QElapsedTimer m_clock, m_activeFrameWindow, m_startupClock;
-    qint64 m_firstCoverPaintMs = -1;
+    CoverStartup m_startup;
     QHash<int, CoverPose> m_startPoses;
     double m_visualPosition = 0., m_startPosition = 0., m_seconds = 0.;
     double m_wheelRemainder = 0;
@@ -94,9 +100,17 @@ private:
     int m_wheelAxis = 0;
     QPointF m_press;
     QVector<QPair<int, QPolygonF>> m_hits;
-    QImage m_motionSurface;
-    double m_motionScale = 1.;
-    int m_fastFrames = 0, m_frameRate = 30;
+    struct SideTexture {
+        QPoint offset;
+        QImage face, reflection;
+        QPoint reflectionOffset;
+    };
+    mutable QCache<QString, SideTexture> m_sides{8 * 1024 * 1024};
+    mutable double m_sideSize = 0., m_sideDpr = 0.;
+    const SideTexture *sideTexture(const QString &key, const Artwork &art,
+                                   const CoverPose &pose, double size, double dpr) const;
+    void repaintMotion();
+    int m_frameRate = 30;
     PlayerState m_captionPlayback;
     QStringList m_playingCaption;
     QStringList m_caption;

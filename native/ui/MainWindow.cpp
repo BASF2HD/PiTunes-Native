@@ -131,9 +131,10 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     QSettings preferences;
     const int defaultMode = preferences.value("native/reducedMotion", false).toBool()
         ? int(AnimationMode::Off) : int(AnimationMode::Full);
-    const auto mode = reduced ? AnimationMode::Off
-        : AnimationMode(qBound(0, preferences.value("native/animationMode", defaultMode).toInt(), 2));
-    m_artwork = new ArtworkCache(m_api, mode == AnimationMode::Full ? 12 : 6, this);
+    const int savedMode = preferences.value("native/animationMode", defaultMode).toInt();
+    const auto mode = reduced || savedMode == int(AnimationMode::Off) ? AnimationMode::Off : AnimationMode::Full;
+    if (savedMode == 1) preferences.setValue("native/animationMode", int(AnimationMode::Full));
+    m_artwork = new ArtworkCache(m_api, 12, this);
     m_flow = new CoverFlowWidget(m_library, m_artwork, this);
     m_flow->setAnimationMode(mode);
     m_flow->setFrameRate(preferences.value("native/animationFrameRate", 30).toInt());
@@ -402,7 +403,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     connect(m_albumStrip, &QSlider::sliderPressed, &m_snapBack, &QTimer::stop);
     connect(m_albumStrip, &QSlider::sliderReleased, this, &MainWindow::scheduleReturnToPlayback);
     watchBrowsePopup(volumeMenu);
-    connect(keyboardButton, &QPushButton::clicked, this, [=] { search->setFocus(); keyboard->show(); });
+    connect(keyboardButton, &QPushButton::clicked, this, [=] { keyboard->openFor(search); });
     connect(closeSearch, &QToolButton::clicked, searchToggle, [searchToggle] { searchToggle->setChecked(false); });
     connect(searchToggle, &QToolButton::toggled, this, [=](bool shown) {
         m_searchPanel->setVisible(shown);
@@ -650,7 +651,6 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
 
 void MainWindow::applyAnimationMode(AnimationMode mode) {
     if (m_forceReducedMotion) return;
-    m_artwork->setBudgetMiB(mode == AnimationMode::Full ? 12 : 6);
     m_flow->setAnimationMode(mode);
     if (m_trackDrawer) m_trackDrawer->setReducedMotion(mode == AnimationMode::Off);
     QSettings().setValue("native/animationMode", int(mode));

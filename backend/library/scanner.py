@@ -496,6 +496,7 @@ def run_scan(music_root: Path, prefer_folder: bool = False, trigger_mpd_update: 
 
     conn = get_connection()
     now = int(time.time())
+    started = time.monotonic()
     run_id = None
     files_seen = 0
     files_added = 0
@@ -551,6 +552,8 @@ def run_scan(music_root: Path, prefer_folder: bool = False, trigger_mpd_update: 
             if albums_indexed % SCAN_COMMIT_ALBUM_INTERVAL == 0:
                 check_cancelled()
                 conn.commit()
+                if albums_indexed == 1:
+                    print(f"PiTunes first scan album commit ms: {int((time.monotonic() - started) * 1000)}", flush=True)
                 with scan_state.lock:
                     if generation == scan_state.generation:
                         scan_state.progress = files_seen
@@ -670,6 +673,7 @@ def run_scan(music_root: Path, prefer_folder: bool = False, trigger_mpd_update: 
             if generation == scan_state.generation:
                 scan_state.last_finished_at = int(time.time())
                 scan_state.message = "Scan complete"
+        print(f"PiTunes scan completion ms: {int((time.monotonic() - started) * 1000)}", flush=True)
     except ScanCancelled:
         conn.rollback()
         if run_id:

@@ -99,6 +99,7 @@ void LibraryModel::loadNext() {
             return;
         }
         m_retryDelayMs = 3000;
+        emit pageResponseReceived();
         QVector<CoverEntry> rows;
         if (searching || m_kind == CoverEntry::TrackCover) {
             const auto tracks = result["tracks"].toArray();

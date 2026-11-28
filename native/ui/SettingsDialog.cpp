@@ -34,6 +34,10 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWindow>
+#include <QScrollArea>
+#include <QScreen>
+#include <QGuiApplication>
+#include <QTimer>
 #include <cstddef>
 #ifdef Q_OS_MACOS
 #include <CoreAudio/CoreAudio.h>
@@ -251,7 +255,15 @@ void populateMacOutputs(QComboBox *choice) {
 SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *parent,
                                AnimationMode animation, PerformanceMonitor *monitor, bool forceReducedMotion, int animationFrameRate)
     : QDialog(parent) {
-    setWindowTitle("Application settings"); resize(650, 490);
+    setWindowTitle("Application settings");
+    const auto *screen = parent ? parent->screen() : QGuiApplication::primaryScreen();
+    if (screen) {
+        const auto available = screen->availableGeometry();
+        const auto bounds = parent && parent->isVisible() ? available.intersected(parent->frameGeometry()) : available;
+        const auto size = QSize(650, 490).boundedTo(bounds.size() - QSize(16, 16));
+        resize(size);
+        move(bounds.center() - QPoint(size.width() / 2, size.height() / 2));
+    } else resize(650, 490);
     setWindowFlags(windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setObjectName("applicationSettings");
@@ -309,21 +321,46 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     auto *tabs = new QTabWidget(surface);
     tabs->setDocumentMode(true);
     tabs->tabBar()->setDrawBase(false);
+    tabs->tabBar()->setUsesScrollButtons(true);
     layout->addWidget(tabs, 1);
     const auto comboBox = [tabs](QFormLayout *form) { return new SettingsComboBox(tabs->tabBar(), form->parentWidget()); };
-    auto *status = new QLabel(this); status->setWordWrap(true); layout->addWidget(status);
+    auto *status = new QLabel(this); status->setWordWrap(true);
+    status->setMaximumHeight(status->fontMetrics().lineSpacing() * 2 + 4);
+    layout->addWidget(status);
     auto *keyboard = new TouchKeyboard(this); layout->addWidget(keyboard);
+    keyboard->setObjectName("settingsKeyboard");
+    connect(tabs, &QTabWidget::currentChanged, keyboard, &QWidget::hide);
+    connect(keyboard, &TouchKeyboard::editing, this, [tabs, layout](QLineEdit *edit) {
+        layout->activate();
+        const QPointer<QLineEdit> field(edit);
+        QTimer::singleShot(0, tabs, [tabs, field] {
+            auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+            if (scroll && field && scroll->isAncestorOf(field)) {
+                const auto centre = field->mapTo(scroll->widget(), field->rect().center());
+                scroll->ensureVisible(centre.x(), centre.y(), field->width() / 2 + 1, field->height() / 2 + 2);
+            }
+        });
+    });
     QPointer<SettingsDialog> guard(this);
     const auto result = [guard, status](QJsonObject object, QString error) {
         if (!guard) return;
         status->setText(error.isEmpty() ? textValue(object["message"]).isEmpty() ? "Done" : textValue(object["message"]) : error);
     };
     auto page = [tabs](const QString &title) {
-        auto *widget = new QWidget(tabs); tabs->addTab(widget, title);
+        auto *scroll = new QScrollArea(tabs);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setMinimumSize(0, 0);
+        scroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        scroll->viewport()->setAutoFillBackground(false);
+        auto *widget = new QWidget;
         widget->setObjectName("settingsPage");
+        scroll->setWidget(widget);
+        tabs->addTab(scroll, title);
         auto *form = new QFormLayout(widget);
         form->setContentsMargins(3, 10, 3, 3);
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
         return form;
     };
     auto field = [keyboard](QFormLayout *form, const QString &label, bool secret = false) {
@@ -376,23 +413,24 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     reset->setMaximumWidth(170);
     const auto setupDisplaySettings = [=](QFormLayout *system) {
         auto *modes = comboBox(system);
-        modes->addItems({"Full", "Lightweight", "Off"});
-        modes->setCurrentIndex(int(animation));
+        modes->addItem("On", int(AnimationMode::Full));
+        modes->addItem("Off", int(AnimationMode::Off));
+        modes->setCurrentIndex(modes->findData(int(animation)));
         modes->setEnabled(!forceReducedMotion);
         system->addRow("CoverFlow animation", modes);
-        connect(modes, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
-            emit animationModeChanged(AnimationMode(index));
+        connect(modes, QOverload<int>::of(&QComboBox::activated), this, [this, modes](int index) {
+            emit animationModeChanged(AnimationMode(modes->itemData(index).toInt()));
         });
         auto *rate = comboBox(system);
-        for (const int fps : {15, 20, 30}) rate->addItem(QString("%1 FPS").arg(fps), fps);
+        for (const int fps : {15, 20, 30, 60}) rate->addItem(QString("%1 FPS").arg(fps), fps);
         rate->setCurrentIndex(rate->findData(animationFrameRate));
         rate->setEnabled(!forceReducedMotion && animation != AnimationMode::Off);
         system->addRow("CoverFlow frame limit", rate);
         connect(rate, QOverload<int>::of(&QComboBox::activated), this, [this, rate](int index) {
             emit animationFrameRateChanged(rate->itemData(index).toInt());
         });
-        connect(modes, QOverload<int>::of(&QComboBox::currentIndexChanged), rate, [rate, forceReducedMotion](int index) {
-            rate->setEnabled(!forceReducedMotion && index != int(AnimationMode::Off));
+        connect(modes, QOverload<int>::of(&QComboBox::currentIndexChanged), rate, [rate, modes, forceReducedMotion](int index) {
+            rate->setEnabled(!forceReducedMotion && modes->itemData(index).toInt() != int(AnimationMode::Off));
         });
         if (!monitor) return;
         auto *display = comboBox(system);

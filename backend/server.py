@@ -2257,6 +2257,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    started = time.monotonic()
     ensure_dirs()
     init_db()
     mark_interrupted_scans()
@@ -2264,16 +2265,23 @@ def main():
     if "storage_source" not in settings:
         settings["storage_source"] = "local"
         write_settings(settings)
-    root = music_root()
-    if music_found(root):
-        start_scan(root)
-    lib_userdata.enrich_radio_favicons_background()
-    if start_mpd_idle_watcher:
-        start_mpd_idle_watcher(LISTEN_PORT)
     server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     print(f"PiTunes API listening on http://{LISTEN_HOST}:{LISTEN_PORT}", flush=True)
+    print(f"PiTunes API ready ms: {int((time.monotonic() - started) * 1000)}", flush=True)
+
+    def discover_music():
+        discovery = time.monotonic()
+        root = music_root()
+        if music_found(root) and root == music_root():
+            start_scan(root)
+        print(f"PiTunes startup source discovery ms: {int((time.monotonic() - discovery) * 1000)}", flush=True)
+
+    threading.Thread(target=discover_music, name="startup-source-discovery", daemon=True).start()
+    lib_userdata.enrich_radio_favicons_background()
+    if start_mpd_idle_watcher:
+        start_mpd_idle_watcher(LISTEN_PORT)
     try:
         while True:
             time.sleep(3600)

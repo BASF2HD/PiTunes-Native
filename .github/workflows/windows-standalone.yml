@@ -61,8 +61,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ctest --test-dir build --output-on-failure
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          & build/native-tests.exe -o native-tests.txt,txt
+          $testExit = $LASTEXITCODE
+          if (Test-Path native-tests.txt) { Get-Content native-tests.txt }
+          if ($testExit) { exit $testExit }
       - name: Package the portable application
         shell: pwsh
         env:
@@ -85,6 +88,7 @@ jobs:
             New-Item portable/sqldrivers -ItemType Directory -Force | Out-Null
             Copy-Item "$qt/plugins/sqldrivers/qsqlite.dll" portable/sqldrivers
           }
+          Copy-Item "$qt/plugins/platforms/qoffscreen.dll" portable/platforms -Force
           New-Item portable/licenses/taglib, portable/licenses/miniaudio, portable/licenses/qt -ItemType Directory -Force | Out-Null
           Copy-Item build/_deps/taglib-src/COPYING.* portable/licenses/taglib
           Copy-Item build/_deps/miniaudio-src/LICENSE portable/licenses/miniaudio

@@ -1,6 +1,7 @@
 #include "ArtworkCache.h"
 #include <QBuffer>
 #include <QFutureWatcher>
+#include <QElapsedTimer>
 #include <QImageReader>
 #include <QLinearGradient>
 #include <QPainter>
@@ -37,7 +38,7 @@ static QByteArray compatibleSvg(const QByteArray &data) {
 ArtworkCache::ArtworkCache(ApiClient *api, int budgetMiB, QObject *parent, int thumbnailPx)
     : QObject(parent), m_api(api), m_cache(qBound(4, budgetMiB, 32) * 1024 * 1024) {
     m_edge = thumbnailPx > 0 ? qBound(64, thumbnailPx, 420) : budgetMiB <= 6 ? 256 : 320;
-    m_workers.setMaxThreadCount(2);
+    m_workers.setMaxThreadCount(QThread::idealThreadCount() <= 2 ? 1 : 2);
     m_workers.setExpiryTimeout(5000);
 }
 ArtworkCache::~ArtworkCache() { m_workers.waitForDone(); }
@@ -108,7 +109,9 @@ void ArtworkCache::pump() {
         if (url.path() == "/api/art") {
             QUrlQuery query(url); query.removeAllQueryItems("size"); query.addQueryItem("size", "420"); url.setQuery(query);
         }
-        m_api->bytes(url.toString(QUrl::FullyEncoded), [this, guard, key](QByteArray bytes, QString error) {
+        QElapsedTimer request;
+        request.start();
+        m_api->bytes(url.toString(QUrl::FullyEncoded), [this, guard, key, request](QByteArray bytes, QString error) {
             if (!guard) return;
             const bool desired = m_desired.contains(key);
             if (!desired || !error.isEmpty()) {
@@ -129,7 +132,16 @@ void ArtworkCache::pump() {
                 watcher->deleteLater(); pump();
             });
             const int edge = m_edge;
-            watcher->setFuture(QtConcurrent::run(&m_workers, [bytes = std::move(bytes), edge] { return decode(bytes, edge); }));
+            const auto transferMs = request.elapsed();
+            watcher->setFuture(QtConcurrent::run(&m_workers, [bytes = std::move(bytes), edge, request, transferMs] {
+                QElapsedTimer timer;
+                timer.start();
+                auto artwork = decode(bytes, edge);
+                artwork.requestedAtMs = request.msecsSinceReference();
+                artwork.transferMs = transferMs;
+                artwork.decodeMs = timer.elapsed();
+                return artwork;
+            }));
         });
     }
 }

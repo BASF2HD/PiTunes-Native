@@ -4,6 +4,8 @@
 #include <QPainter>
 #include <QTouchEvent>
 #include <QWheelEvent>
+#include <QVarLengthArray>
+#include <memory>
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
@@ -46,7 +48,7 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
             settle();
             emit navigationSettled();
         }
-        update();
+        repaintMotion();
     });
     m_wheelIdle.setSingleShot(true);
     m_wheelIdle.setInterval(140);
@@ -59,10 +61,20 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
         settle();
         update();
     });
-    connect(model, &QAbstractItemModel::rowsInserted, this, [this] { updateCaption(); prefetch(); update(); });
+    connect(model, &QAbstractItemModel::rowsInserted, this, [this] {
+        if (m_startup.libraryMs < 0) m_startup.libraryMs = m_startupClock.elapsed();
+        updateCaption();
+        prefetch();
+        update();
+    });
+    connect(model, &LibraryModel::pageResponseReceived, this, [this] {
+        if (m_startup.firstResponseMs < 0) m_startup.firstResponseMs = m_startupClock.elapsed();
+    });
     connect(model, &LibraryModel::pageLoaded, this, QOverload<>::of(&CoverFlowWidget::update));
     connect(model, &LibraryModel::error, this, [this](const QString &) { update(); });
-    connect(artwork, &ArtworkCache::ready, this, [this](const QString &) {
+    connect(artwork, &ArtworkCache::ready, this, [this](const QString &key) {
+        m_sides.remove(key + 'L');
+        m_sides.remove(key + 'R');
         if (m_timer.isActive()) return;
         update();
         emit artworkBackdropChanged();
@@ -127,8 +139,7 @@ QPair<int, int> CoverFlowWidget::visibleRows(double position) const {
     const double halfViewport = width() / (2. * coverSize());
     const double screenReach = coverReach(halfViewport);
     const int cacheReach = (m_artwork->prefetchCapacity() - 1) / 2;
-    const int modeReach = m_animationMode == AnimationMode::Lightweight ? qMin(3, cacheReach) : cacheReach;
-    const double reach = qMin(screenReach, double(modeReach));
+    const double reach = qMin(screenReach, double(cacheReach));
     return {qMax(0, int(std::ceil(position - reach))),
             qMin(m_model->rowCount() - 1, int(std::floor(position + reach)))};
 }
@@ -189,8 +200,6 @@ void CoverFlowWidget::setReducedMotion(bool reduced) {
 void CoverFlowWidget::setAnimationMode(AnimationMode mode) {
     m_animationMode = mode;
     setFrameRate(m_frameRate);
-    m_motionScale = 1.;
-    m_fastFrames = 0;
     if (reducedMotion() && m_timer.isActive()) {
         settle();
         update();
@@ -202,8 +211,8 @@ void CoverFlowWidget::setAnimationMode(AnimationMode mode) {
     }
 }
 void CoverFlowWidget::setFrameRate(int framesPerSecond) {
-    m_frameRate = framesPerSecond == 15 || framesPerSecond == 20 ? framesPerSecond : 30;
-    m_timer.setInterval(qCeil(1000. / m_frameRate));
+    m_frameRate = framesPerSecond == 15 || framesPerSecond == 20 || framesPerSecond == 60 ? framesPerSecond : 30;
+    m_timer.setInterval(qRound(1000. / m_frameRate));
 }
 
 void CoverFlowWidget::setFrameSampling(bool enabled) {
@@ -295,7 +304,7 @@ void CoverFlowWidget::resizeEvent(QResizeEvent *event) {
 void CoverFlowWidget::paintEvent(QPaintEvent *) {
     ++m_paints;
     QElapsedTimer drawTime;
-    if (m_timer.isActive()) drawTime.start();
+    if (m_sampleFrames && m_timer.isActive()) drawTime.start();
     QPainter painter(this);
     painter.fillRect(rect(), Qt::black);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -308,35 +317,19 @@ void CoverFlowWidget::paintEvent(QPaintEvent *) {
     }
     const double size = coverSize();
     const double top = coverTop();
-    // Pixel work, independent of the number of covers and their projections.
-    // Keep the full scene and composite it at a lower sampling density only
-    // when movement exceeds the paint budget. Static frames stay native-size.
-    const int sceneHeight = qMin(height(), qCeil(top + size * 1.55) + 2);
-    const QRect scene(0, 0, width(), sceneHeight);
-    const double scale = qMin(m_motionScale, std::sqrt(2000000. / qMax(1., double(width()) * sceneHeight)));
-    if (drawTime.isValid() && (scale < .99 || devicePixelRatioF() > 1.)) {
-        const QSize surfaceSize(qMax(1, qCeil(width() * scale)), qMax(1, qCeil(sceneHeight * scale)));
-        if (m_motionSurface.size() != surfaceSize) m_motionSurface = QImage(surfaceSize, QImage::Format_RGB32);
-        if (!m_motionSurface.isNull()) {
-            m_motionSurface.fill(Qt::black);
-            {
-                QPainter covers(&m_motionSurface);
-                covers.scale(double(surfaceSize.width()) / width(), double(surfaceSize.height()) / sceneHeight);
-                paintCovers(covers, size, top, &m_hits);
-            }
-            painter.drawImage(scene, m_motionSurface);
-        } else paintCovers(painter, size, top, &m_hits);
-    } else {
-        m_motionSurface = QImage();
-        paintCovers(painter, size, top, &m_hits);
-    }
-    if (m_firstCoverPaintMs < 0) {
+    paintCovers(painter, size, top, &m_hits);
+    if (m_startup.firstPaintMs < 0) {
         const int centre = qRound(m_visualPosition);
         const auto *album = m_model->album(centre);
         const auto *art = album ? m_artwork->find(album->artUrl) : nullptr;
         if (art && !art->cover.isNull() &&
-            std::any_of(m_hits.cbegin(), m_hits.cend(), [centre](const auto &hit) { return hit.first == centre; }))
-            m_firstCoverPaintMs = m_startupClock.elapsed();
+            std::any_of(m_hits.cbegin(), m_hits.cend(), [centre](const auto &hit) { return hit.first == centre; })) {
+            m_startup.firstPaintMs = m_startupClock.elapsed();
+            if (art->requestedAtMs >= m_startupClock.msecsSinceReference())
+                m_startup.artworkRequestMs = art->requestedAtMs - m_startupClock.msecsSinceReference();
+            m_startup.transferMs = art->transferMs;
+            m_startup.decodeMs = art->decodeMs;
+        }
     }
     const auto &caption = m_caption;
     const auto textArea = captionRect();
@@ -361,23 +354,57 @@ void CoverFlowWidget::paintEvent(QPaintEvent *) {
     painter.end();
     if (drawTime.isValid()) {
         const auto ns = drawTime.nsecsElapsed();
-        if (m_sampleFrames) {
-            ++m_frames.count;
-            m_frames.totalNs += ns;
-            m_frames.peakNs = qMax(m_frames.peakNs, ns);
-        }
-        // Hysteresis avoids sharpening and softening on successive frames.
-        if (ns > 28'000'000 && m_motionScale > .45) {
-            m_motionScale = qMax(.45, m_motionScale * (ns > 65'000'000 ? .68 : .82));
-            m_fastFrames = 0;
-        } else if (ns < 10'000'000 && m_motionScale < 1.) {
-            if (++m_fastFrames == 12) {
-                m_motionScale = qMin(1., m_motionScale * 1.10);
-                m_fastFrames = 0;
-            }
-        } else m_fastFrames = 0;
+        ++m_frames.count;
+        m_frames.totalNs += ns;
+        m_frames.peakNs = qMax(m_frames.peakNs, ns);
     }
 }
+void CoverFlowWidget::repaintMotion() {
+    const int reflectionBottom = qCeil(coverTop() + coverSize() * 1.505) + 2;
+    const QRect picture(0, 0, width(), qMin(height(), reflectionBottom));
+    update(QRegion(picture) | captionRect());
+}
+
+const CoverFlowWidget::SideTexture *CoverFlowWidget::sideTexture(const QString &key, const Artwork &art,
+                                                               const CoverPose &pose, double size, double dpr) const {
+    auto side = coverPose(pose.yaw < 0 ? -1. : 1.);
+    if (pose.depth != side.depth || pose.yaw != side.yaw) return nullptr;
+    if (size != m_sideSize || dpr != m_sideDpr) {
+        m_sides.clear();
+        m_sideSize = size;
+        m_sideDpr = dpr;
+    }
+    const auto cacheKey = key + (pose.yaw < 0 ? 'L' : 'R');
+    if (const auto *cached = m_sides.object(cacheKey)) return cached;
+    // A side travelling along its rail changes only screen X. Cache its full
+    // perspective transform at rest so hot frames only translate the image.
+    if (animating()) return nullptr;
+    side.x = 0.;
+    const auto polygons = projectCover(side, size, {});
+    auto texture = std::make_unique<SideTexture>();
+    const auto project = [dpr](const QImage &source, QPolygonF quad, QPoint &position) {
+        if (source.isNull()) return QImage();
+        const auto bounds = quad.boundingRect().toAlignedRect();
+        position = bounds.topLeft();
+        const QSize pixels(qCeil(bounds.width() * dpr), qCeil(bounds.height() * dpr));
+        if (qint64(pixels.width()) * pixels.height() > 500000) return QImage();
+        QImage image(pixels, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(dpr);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        quad.translate(-position);
+        drawProjected(painter, source, quad);
+        return image;
+    };
+    texture->face = project(art.cover, polygons.face, texture->offset);
+    texture->reflection = project(art.reflection, polygons.reflection, texture->reflectionOffset);
+    const auto bytes = texture->face.sizeInBytes() + texture->reflection.sizeInBytes();
+    if (texture->face.isNull() || texture->reflection.isNull() || bytes > m_sides.maxCost() / 2) return nullptr;
+    m_sides.insert(cacheKey, texture.release(), int(bytes));
+    return m_sides.object(cacheKey);
+}
+
 void CoverFlowWidget::paintArtworkBackdrop(QPainter &painter) const {
     if (m_model->rowCount() == 0) return;
     painter.save();
@@ -388,37 +415,30 @@ void CoverFlowWidget::paintArtworkBackdrop(QPainter &painter) const {
 void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                                   QVector<QPair<int, QPolygonF>> *hits) const {
     painter.setRenderHint(QPainter::Antialiasing);
-    const bool lightMotion = m_timer.isActive() && m_animationMode == AnimationMode::Lightweight;
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, !lightMotion);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
     if (hits) hits->clear();
     const auto [first, last] = visibleRows(m_visualPosition);
     const QPointF origin(width() / 2., top);
     struct Card {
         int row;
+        CoverPose pose;
         CoverQuads quads;
+        const Album *album;
         const Artwork *art;
     };
-    QVector<Card> cards;
-    cards.reserve(last - first + 1 + m_startPoses.size());
+    QVarLengthArray<Card, 48> cards;
     const auto addCard = [&](int row) {
         const auto *album = m_model->album(row);
         if (!album) return;
         const auto pose = poseAt(row);
         auto quads = projectCover(pose, size, origin);
-        if (lightMotion) {
-            // Shorten the reflection while moving, keeping its projected floor edge.
-            quads.reflection[2] = quads.reflection[1] + .45 * (quads.reflection[2] - quads.reflection[1]);
-            quads.reflection[3] = quads.reflection[0] + .45 * (quads.reflection[3] - quads.reflection[0]);
-        }
         if (!quads.face.boundingRect().intersects(QRectF(rect())) &&
             !quads.reflection.boundingRect().intersects(QRectF(rect()))) return;
-        cards.append({row, std::move(quads), m_artwork->find(album->artUrl)});
+        cards.append({row, pose, std::move(quads), album, m_artwork->find(album->artUrl)});
     };
     for (int row = first; row <= last; ++row) addCard(row);
-    if (!lightMotion) {
-        for (auto it = m_startPoses.cbegin(); it != m_startPoses.cend(); ++it) {
-            if (it.key() < first || it.key() > last) addCard(it.key());
-        }
+    for (auto it = m_startPoses.cbegin(); it != m_startPoses.cend(); ++it) {
+        if (it.key() < first || it.key() > last) addCard(it.key());
     }
     std::sort(cards.begin(), cards.end(), [this](const Card &a, const Card &b) {
         const auto distanceA = std::abs(a.row - m_visualPosition);
@@ -431,23 +451,30 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
     // pass so a sloping reflection never cuts through an adjacent cover face.
     painter.setPen(Qt::NoPen);
     painter.setBrush(Qt::black);
+    const bool normalTarget = hits != nullptr;
+    const auto cached = [&](const Card &card) {
+        return normalTarget && card.art
+            ? sideTexture(card.album->artUrl, *card.art, card.pose, size, devicePixelRatioF()) : nullptr;
+    };
     for (const auto &card : cards) {
-        const bool drawArt = card.art && !card.art->reflection.isNull() &&
-            (!lightMotion || std::abs(card.row - m_visualPosition) < 1.6);
+        const bool drawArt = card.art && !card.art->reflection.isNull();
         if (!drawArt || card.art->reflection.hasAlphaChannel()) painter.drawPolygon(card.quads.reflection);
-        if (drawArt) drawProjected(painter, card.art->reflection, card.quads.reflection);
+        if (const auto *side = cached(card))
+            painter.drawImage(origin + QPointF(card.pose.x * size, 0.) + side->reflectionOffset, side->reflection);
+        else if (drawArt) drawProjected(painter, card.art->reflection, card.quads.reflection);
     }
     for (const auto &card : cards) {
-        const auto &album = *m_model->album(card.row);
         const auto &poly = card.quads.face;
-        if (card.art && !card.art->cover.isNull()) {
+        if (const auto *side = cached(card)) {
+            painter.drawImage(origin + QPointF(card.pose.x * size, 0.) + side->offset, side->face);
+        } else if (card.art && !card.art->cover.isNull()) {
             drawProjected(painter, card.art->cover, poly);
         } else {
             painter.setBrush(QColor::fromHsv((card.row * 37 + 210) % 360, 65, 42));
             painter.setPen(Qt::NoPen);
             painter.drawPolygon(poly);
             painter.setPen(QColor("#d8d8df"));
-            painter.drawText(poly.boundingRect().adjusted(8, 8, -8, -8), Qt::AlignCenter | Qt::TextWordWrap, album.title);
+            painter.drawText(poly.boundingRect().adjusted(8, 8, -8, -8), Qt::AlignCenter | Qt::TextWordWrap, card.album->title);
         }
         if (hits) hits->append({card.row, poly});
     }

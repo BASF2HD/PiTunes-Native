@@ -11,6 +11,8 @@
 #include "ui/RadioDialog.h"
 #include "ui/PerformanceMonitor.h"
 #include "ui/SettingsDialog.h"
+#include "ui/TouchKeyboard.h"
+#include <QScrollArea>
 #include "ui/TrackDrawer.h"
 #include <QBuffer>
 #include <QComboBox>
@@ -333,6 +335,42 @@ private slots:
         QCoreApplication::sendEvent(popup, &release);
         QCOMPARE(tabs->currentIndex(), 3);
         QVERIFY(!popup->isVisible());
+    }
+    void settingsKeyboardFitsDisplay_data() {
+        QTest::addColumn<QSize>("display");
+        QTest::newRow("800x480") << QSize(800, 480);
+        QTest::newRow("1024x600") << QSize(1024, 600);
+        QTest::newRow("1280x720") << QSize(1280, 720);
+        QTest::newRow("1920x1080") << QSize(1920, 1080);
+    }
+    void settingsKeyboardFitsDisplay() {
+        QFETCH(QSize, display);
+        HttpFixture server;
+        ApiClient api(server.url());
+        SettingsDialog dialog(&api, {});
+        dialog.resize(QSize(650, 490).boundedTo(display - QSize(16, 16)));
+        dialog.open();
+        auto *tabs = dialog.findChild<QTabWidget *>();
+        auto *keyboard = dialog.findChild<TouchKeyboard *>("settingsKeyboard");
+        QVERIFY(tabs && keyboard);
+        QVERIFY(!keyboard->isVisible());
+        for (const int page : {1, 3, 4}) {
+            tabs->setCurrentIndex(page);
+            auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
+            QVERIFY(scroll);
+            auto fields = scroll->findChildren<QLineEdit *>();
+            QVERIFY(!fields.isEmpty());
+            auto *field = fields.last();
+            keyboard->openFor(field);
+            QTRY_VERIFY(keyboard->isVisible());
+            QTRY_VERIFY(scroll->viewport()->rect().contains(
+                QRect(field->mapTo(scroll->viewport(), QPoint()), field->size())));
+            QCOMPARE(dialog.focusWidget(), field);
+            QVERIFY(dialog.rect().contains(QRect(keyboard->mapTo(&dialog, QPoint()), keyboard->size())));
+            QVERIFY(dialog.height() <= display.height() && dialog.width() <= display.width());
+            QTest::keyClick(field, Qt::Key_Escape);
+            QVERIFY(!keyboard->isVisible());
+        }
     }
     void menuSwitchesCoverShelfWithoutChangingPlayback() {
         HttpFixture server;
@@ -1082,13 +1120,12 @@ private slots:
             }
         }
     }
-    void lightweightModePaintsAndMonitorStopsWhenOff() {
+    void fullAnimationPaintsAndMonitorStopsWhenOff() {
         HttpFixture server;
         MainWindow window(server.url(), true);
         window.show();
         auto *flow = window.coverFlow();
         QCOMPARE(flow->animationMode(), AnimationMode::Full);
-        flow->setAnimationMode(AnimationMode::Lightweight);
         auto *monitor = window.findChild<PerformanceMonitor *>();
         QVERIFY(monitor);
         QCOMPARE(monitor->mode(), MonitorMode::Off);

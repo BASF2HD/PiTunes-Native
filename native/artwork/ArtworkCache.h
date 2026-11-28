@@ -7,7 +7,10 @@
 #include <QVector>
 
 namespace PiTunes {
-struct Artwork { QImage cover, reflection; };
+struct Artwork {
+    QImage cover, reflection;
+    qint64 requestedAtMs = -1, transferMs = -1, decodeMs = -1;
+};
 class ArtworkCache : public QObject {
     Q_OBJECT
 public:

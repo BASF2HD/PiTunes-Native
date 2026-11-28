@@ -36,6 +36,7 @@ public:
 signals:
     void error(QString message);
     void pageLoaded();
+    void pageResponseReceived();
 private:
     ApiClient *m_api;
     void resetShelf();

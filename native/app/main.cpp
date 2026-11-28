@@ -6,6 +6,7 @@
 #include <QCommandLineParser>
 #include <QFileInfo>
 #include <QTimer>
+#include <QScreen>
 
 int main(int argc, char **argv) {
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
@@ -20,7 +21,7 @@ int main(int argc, char **argv) {
 #ifdef PITUNES_STANDALONE
     parser.addOption({"music-folder", "Use a local, USB or network music folder", "folder"});
 #endif
-    parser.addOption({"reduced-motion", "Disable cover transitions and use a smaller art budget"});
+    parser.addOption({"reduced-motion", "Disable cover transitions"});
     parser.addOption({"screenshot", "Write a development screenshot and exit", "path"});
     parser.addOption({"screenshot-delay", "Milliseconds before the development screenshot", "ms", "2000"});
     parser.addOption({"window-size", "Development window dimensions, for example 800x480", "WxH"});
@@ -60,6 +61,8 @@ int main(int argc, char **argv) {
     if (parser.isSet("window-size")) {
         const auto parts = parser.value("window-size").split('x');
         if (parts.size() == 2) window.resize(qBound(320, parts[0].toInt(), 3840), qBound(320, parts[1].toInt(), 2160));
+    } else if (const auto *screen = QGuiApplication::primaryScreen()) {
+        window.resize(window.size().boundedTo(screen->availableGeometry().size() - QSize(24, 48)));
     }
     if (parser.isSet("fullscreen")) window.showFullScreen(); else window.show();
     if (parser.isSet("screenshot")) {

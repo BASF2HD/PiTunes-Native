@@ -334,7 +334,7 @@ void PerformanceMonitor::startRecording(const QString &path) {
     if (path.isEmpty() || recording()) return;
     m_csvPath = path;
     m_rows = 0;
-    m_csv = "utc,cpu_pct,ram_used_kib,ram_total_kib,animation_fps,frame_count,active_animation_ms,avg_frame_ms,peak_frame_ms,disk_read_kib_s,disk_write_kib_s,swap_in_kib,swap_out_kib,first_cover_paint_ms\n";
+    m_csv = "utc,cpu_pct,ram_used_kib,ram_total_kib,animation_fps,frame_count,active_animation_ms,avg_frame_ms,peak_frame_ms,disk_read_kib_s,disk_write_kib_s,swap_in_kib,swap_out_kib,first_cover_paint_ms,first_library_response_ms,first_library_rows_ms,first_art_request_ms,first_art_transfer_ms,first_art_decode_ms\n";
     if (m_mode == MonitorMode::Off) setMode(MonitorMode::Compact);
     emit recordingChanged(true);
 }
@@ -394,7 +394,10 @@ void PerformanceMonitor::refresh() {
         }
         display += QString("\nCoverFlow %1  avg %2 ms  peak %3 ms").arg(frames, number(average, 2), number(peak, 2));
         display += QString("\nDisk %1 read  %2 write").arg(formatMetric(sample.reads, " KiB/s"), formatMetric(sample.writes, " KiB/s"));
-        display += "\nFirst cover " + formatMetric(m_flow->firstCoverPaintMs(), " ms", 0);
+        const auto timing = m_flow->startupTiming();
+        const auto ms = [](qint64 value) { return formatMetric(value, " ms", 0); };
+        display += "\nFirst cover " + ms(timing.firstPaintMs) + "  library " + ms(timing.libraryMs);
+        display += "\nArtwork response " + ms(timing.transferMs) + "  decode " + ms(timing.decodeMs);
         display += "\nUptime " + formatMetric(sample.uptime / 60., " min") + "\n" + m_sampler->system
             + "\n" + (m_sampler->model.isEmpty() ? QString("Model unavailable") : m_sampler->model);
     }
@@ -408,12 +411,15 @@ void PerformanceMonitor::refresh() {
 
     if (recording()) {
         const auto cell = [](double value) { return value < 0. ? QByteArray() : QByteArray::number(value, 'f', 2); };
+        const auto timing = m_flow->startupTiming();
+        const auto elapsed = [](qint64 value) { return value < 0 ? QString() : QString::number(value); };
         m_csv += QStringList{QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs), QString::fromLatin1(cell(sample.totalCpu())),
             ramKnown ? QString::number(sample.used()) : QString(), ramKnown ? QString::number(sample.ram) : QString(),
             number(fps, 2), QString::number(frame.count), number(frame.activeNs / 1.e6, 2), number(average, 2), number(peak, 2),
             QString::fromLatin1(cell(sample.reads)), QString::fromLatin1(cell(sample.writes)),
             QString::fromLatin1(cell(sample.swapIn)), QString::fromLatin1(cell(sample.swapOut)),
-            m_flow->firstCoverPaintMs() < 0 ? QString() : QString::number(m_flow->firstCoverPaintMs())}.join(',').toUtf8() + '\n';
+            elapsed(timing.firstPaintMs), elapsed(timing.firstResponseMs), elapsed(timing.libraryMs),
+            elapsed(timing.artworkRequestMs), elapsed(timing.transferMs), elapsed(timing.decodeMs)}.join(',').toUtf8() + '\n';
         if (++m_rows >= maxSamples) stopRecording();
     }
 }
