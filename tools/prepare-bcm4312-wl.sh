@@ -38,7 +38,21 @@ module=(/var/lib/dkms/broadcom-sta/"${version}"/"${kernel}"/i686/module/wl.ko)
 [[ -f "${module[0]}" ]]
 [[ "$(modinfo -F vermagic "${module[0]}")" = "${kernel} "* ]]
 [[ "$(modinfo -F name "${module[0]}")" = wl ]]
-modinfo -F alias "${module[0]}" | awk 'BEGIN { rc=1 } tolower($0) ~ /^pci:v000014e4d00004315sv/ { print; rc=0 } END { exit rc }'
+# Debian wl matches network-other PCI devices with a wildcard. Runtime
+# import still requires the exact Broadcom PCI vendor and device IDs.
+pci_alias="pci:v000014e4d00004315sv00000000sd00000000bc02sc80i00"
+matches=false
+while IFS= read -r alias; do
+  if [[ "${alias}" = pci:* && "${pci_alias}" = ${alias,,} ]]; then
+    printf 'Matching module alias: %s\n' "${alias}"
+    matches=true
+    break
+  fi
+done < <(modinfo -F alias "${module[0]}")
+if ! "${matches}"; then
+  echo "The built module does not advertise a compatible PCI alias." >&2
+  exit 1
+fi
 mkdir "${output}"
 install -m 0644 "${module[0]}" "${output}/wl.ko"
 install -m 0644 "${work}/package/usr/share/doc/broadcom-sta-dkms/copyright" "${output}/LICENSE.txt"

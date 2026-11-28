@@ -62,6 +62,7 @@ jobs:
           cmake --build build --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:QT_QPA_FONTDIR = "$env:SystemRoot/Fonts"
           & build/native-tests.exe -o native-tests.txt,txt
           $testExit = $LASTEXITCODE
           if (Test-Path native-tests.txt) { Get-Content native-tests.txt }
@@ -99,6 +100,7 @@ jobs:
             if ($entry.Name -match "webengine|webkit|chromium|libEGL|libGLES|opengl32sw") { throw "Unexpected renderer: $($entry.Name)" }
           }
           $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:QT_QPA_FONTDIR = "$env:SystemRoot/Fonts"
           $env:QT_PLUGIN_PATH = ''
           $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
           $app = Start-Process -FilePath "$PWD/portable/pitunes-native.exe" -ArgumentList @("--demo","--window-size","1024x600","--screenshot","preview.png") -PassThru

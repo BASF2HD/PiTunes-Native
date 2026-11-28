@@ -13,6 +13,7 @@
 #include "ui/SettingsDialog.h"
 #include "ui/TouchKeyboard.h"
 #include <QScrollArea>
+#include <QSettings>
 #include "ui/TrackDrawer.h"
 #include <QBuffer>
 #include <QComboBox>
@@ -79,8 +80,16 @@ public:
 
 class NativeTests : public QObject {
     Q_OBJECT
+    QTemporaryDir m_settings;
 private slots:
-    void initTestCase() { QApplication::setStyle("Fusion"); }
+    void initTestCase() {
+        QVERIFY(m_settings.isValid());
+        QCoreApplication::setOrganizationName("PiTunes Native Tests");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, m_settings.path());
+        QApplication::setStyle("Fusion");
+    }
 #ifdef PITUNES_STANDALONE
     void standaloneIndexesAndDecodesWithoutAnAppliance() {
         QTemporaryDir temp;

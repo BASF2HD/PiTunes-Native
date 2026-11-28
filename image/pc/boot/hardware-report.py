@@ -2,6 +2,7 @@
 """Export allowlisted hardware and boot observations to the current boot disk."""
 from collections import Counter
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 import os
 from pathlib import Path
 import re
@@ -252,7 +253,8 @@ def install_wl(source, modules, release):
         staged.chmod(0o644)
         if (run("modinfo", "-F", "name", str(staged)) != "wl"
                 or run("modinfo", "-F", "vermagic", str(staged)).split(maxsplit=1)[:1] != [release]
-                or not any(alias.lower().startswith("pci:v000014e4d00004315sv")
+                or not any(alias.startswith("pci:") and
+                           fnmatchcase("pci:v000014e4d00004315sv00000000sd00000000bc02sc80i00", alias.lower())
                            for alias in run("modinfo", "-F", "alias", str(staged)).splitlines())):
             raise RuntimeError("wl is missing the running kernel ABI or the BCM4312 PCI alias.")
         target = modules / "updates" / "pitunes" / "wl.ko"

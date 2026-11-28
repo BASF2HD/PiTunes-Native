@@ -143,7 +143,7 @@ Simple mixer control 'Auto-Mute Mode',0
 
             def modinfo(*cmd):
                 return {"name": "wl", "vermagic": release + " SMP preempt mod_unload",
-                        "alias": "pci:v000014E4d00004315sv*sd*bc*sc*i*"}.get(cmd[2], "")
+                        "alias": "pci:v*d*sv*sd*bc02sc80i*"}.get(cmd[2], "")
 
             target = modules / "updates/pitunes/wl.ko"
             with patch.object(report, "run", return_value=""), self.assertRaisesRegex(RuntimeError, "kernel ABI"):
