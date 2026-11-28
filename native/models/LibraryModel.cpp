@@ -64,7 +64,7 @@ void LibraryModel::search(QString query) {
 }
 void LibraryModel::resetShelf() {
     ++m_generation;
-    m_retry.stop(); m_retryDelayMs = 3000;
+    m_retry.stop(); m_retryDelayMs = 3000; m_emptyRetryMs = 2000;
     m_loading = false;
     beginResetModel(); m_rows.clear(); m_total = 0; endResetModel();
     loadNext();
@@ -78,6 +78,7 @@ void LibraryModel::loadNext() {
     QUrlQuery query;
     if (paged) {
         query.addQueryItem("offset", QString::number(m_rows.size()));
+        if (m_kind == CoverEntry::AlbumCover) query.addQueryItem("indexed", "1");
         query.addQueryItem("limit", "200");
         query.addQueryItem("filter", m_filter);
         query.addQueryItem("sort", m_sort);
@@ -151,7 +152,10 @@ void LibraryModel::loadNext() {
             endInsertRows();
         } else {
             m_total = m_rows.size();
-            if (m_rows.isEmpty() && m_kind == CoverEntry::AlbumCover && !searching) m_retry.start(10000);
+            if (m_rows.isEmpty() && m_kind == CoverEntry::AlbumCover && !searching) {
+                m_retry.start(m_emptyRetryMs);
+                m_emptyRetryMs = qMin(10000, m_emptyRetryMs * 2);
+            }
         }
         emit pageLoaded();
     });

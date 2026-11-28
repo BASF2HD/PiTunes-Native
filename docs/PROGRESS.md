@@ -446,3 +446,14 @@ Artwork now adapts cache capacity to available Linux memory at startup. It
 allocates entries as needed with ceilings of 24 MiB for decoded art and
 16 MiB for projected side textures. Rendering resolution and animation
 settings are independent of the memory budget.
+
+A later physical test still reported 10–14 FPS. The photo shows a 62.89 ms mean
+at 1,663 MHz and with 639 MiB available. It also attributes about 61 of the 62
+seconds before the first cover to waiting for library rows. Native album
+browsing now requests incrementally committed SQLite albums without waiting
+for the MPD fallback. USB probing compares mounted system partition device
+numbers, and cold empty reads retry sooner with bounded backoff. The remote
+browser's existing fallback remains. The renderer also clips pixels hidden
+by opaque neighbors during movement. An alternative column-based rasterizer
+was slower on the development host and was discarded. See the
+[physical measurements](benchmarks/atom-n280-i386.md).

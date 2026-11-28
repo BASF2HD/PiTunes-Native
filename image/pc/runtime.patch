@@ -183,17 +183,3 @@ diff --git a/scripts/golden-image-cleanup.sh b/scripts/golden-image-cleanup.sh
  rm -f /var/lib/pitunes/firstboot.done
  
  echo "Removing SSH host keys (regenerated on first boot)..."
-diff --git a/scripts/mount-music-drive.sh b/scripts/mount-music-drive.sh
-index ebd1cdb..ffb33be 100755
---- a/scripts/mount-music-drive.sh
-+++ b/scripts/mount-music-drive.sh
-@@ -128,6 +128,9 @@ while IFS= read -r DEVICE; do
-   if mountpoint -q "${MOUNTPOINT}"; then
-     umount "${MOUNTPOINT}" 2>/dev/null || true
-   fi
-+  if findmnt -rn -S "${DEVICE}" -o TARGET | grep -qxE '/|/boot|/boot/efi|/boot/firmware'; then
-+    continue
-+  fi
-   echo "Trying local music device ${DEVICE}..."
-   if mount_device "${DEVICE}"; then
-     if music_found; then

@@ -292,7 +292,7 @@ def main():
     elif sys.argv[1:] == ["--install-b43"]:
         name = "b43-install.txt"
         try:
-            if not Path("/sys/module/b43").is_dir():
+            if not Path("/sys/module/b43").is_dir() and not bcm4312_present():
                 raise RuntimeError("The b43 driver is absent. Verify the PCI ID and select the matching firmware.")
             report = install_b43(destination / "INSTALL-B43", Path("/lib/firmware/b43")) + "\n"
         except (OSError, RuntimeError) as error:

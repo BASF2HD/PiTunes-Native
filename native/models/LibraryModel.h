@@ -48,6 +48,6 @@ private:
     int m_total = 0;
     bool m_loading = false;
     QTimer m_retry;
-    int m_retryDelayMs = 3000;
+    int m_retryDelayMs = 3000, m_emptyRetryMs = 2000;
 };
 } // namespace PiTunes

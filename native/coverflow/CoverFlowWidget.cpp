@@ -12,6 +12,13 @@
 
 namespace PiTunes {
 namespace {
+// Stay one pixel inside sloped edges so this can occlude an earlier cover
+// without changing the overlap or the rasterizer's edge coverage.
+QRect opaqueInterior(const QPolygonF &quad) {
+    return QRect(QPoint(qCeil(quad[0].x()) + 1, qCeil(qMax(quad[0].y(), quad[1].y())) + 1),
+                 QPoint(qFloor(quad[1].x()) - 1, qFloor(qMin(quad[2].y(), quad[3].y())) - 1));
+}
+
 void drawProjected(QPainter &painter, const QImage &image, const QPolygonF &quad) {
     if (image.isNull()) return;
     if (quad[0].y() == quad[1].y() && quad[3].y() == quad[2].y()) {
@@ -317,7 +324,7 @@ void CoverFlowWidget::paintEvent(QPaintEvent *) {
     }
     const double size = coverSize();
     const double top = coverTop();
-    paintCovers(painter, size, top, &m_hits);
+    paintCovers(painter, size, top, &m_hits, drawTime.isValid() ? &m_frames : nullptr);
     if (m_startup.firstPaintMs < 0) {
         const int centre = qRound(m_visualPosition);
         const auto *album = m_model->album(centre);
@@ -413,7 +420,7 @@ void CoverFlowWidget::paintArtworkBackdrop(QPainter &painter) const {
     painter.restore();
 }
 void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
-                                  QVector<QPair<int, QPolygonF>> *hits) const {
+                                  QVector<QPair<int, QPolygonF>> *hits, FrameSample *sample) const {
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     if (hits) hits->clear();
@@ -456,27 +463,63 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
         return normalTarget && card.art
             ? sideTexture(card.album->artUrl, *card.art, card.pose, size, devicePixelRatioF()) : nullptr;
     };
-    for (const auto &card : cards) {
-        const bool drawArt = card.art && !card.art->reflection.isNull();
-        if (!drawArt || card.art->reflection.hasAlphaChannel()) painter.drawPolygon(card.quads.reflection);
-        if (const auto *side = cached(card))
-            painter.drawImage(origin + QPointF(card.pose.x * size, 0.) + side->reflectionOffset, side->reflection);
-        else if (drawArt) drawProjected(painter, card.art->reflection, card.quads.reflection);
-    }
-    for (const auto &card : cards) {
-        const auto &poly = card.quads.face;
-        if (const auto *side = cached(card)) {
-            painter.drawImage(origin + QPointF(card.pose.x * size, 0.) + side->offset, side->face);
-        } else if (card.art && !card.art->cover.isNull()) {
-            drawProjected(painter, card.art->cover, poly);
-        } else {
-            painter.setBrush(QColor::fromHsv((card.row * 37 + 210) % 360, 65, 42));
-            painter.setPen(Qt::NoPen);
-            painter.drawPolygon(poly);
-            painter.setPen(QColor("#d8d8df"));
-            painter.drawText(poly.boundingRect().adjusted(8, 8, -8, -8), Qt::AlignCenter | Qt::TextWordWrap, card.album->title);
+    // Reflections and faces each preserve their own ordering. A cover
+    // behind an opaque neighbour need not sample the hidden source pixels.
+    const bool clipOverlaps = normalTarget && animating();
+    const auto paintLayer = [&](bool reflected) {
+        QRegion blocked;
+        QVarLengthArray<QRegion, 48> clips(clipOverlaps ? cards.size() : 0);
+        for (int index = clips.size() - 1; index >= 0; --index) {
+            const auto &card = cards[index];
+            const auto &poly = reflected ? card.quads.reflection : card.quads.face;
+            clips[index] = QRegion(poly.boundingRect().toAlignedRect().intersected(rect())).subtracted(blocked);
+            const bool opaque = reflected || !card.art || !card.art->cover.hasAlphaChannel();
+            if (opaque) blocked += opaqueInterior(poly);
         }
-        if (hits) hits->append({card.row, poly});
+        for (int index = 0; index < cards.size(); ++index) {
+            const auto &card = cards[index];
+            const auto &poly = reflected ? card.quads.reflection : card.quads.face;
+            if (clipOverlaps && clips[index].isEmpty()) continue;
+            const bool clipped = clipOverlaps &&
+                clips[index] != QRegion(poly.boundingRect().toAlignedRect().intersected(rect()));
+            if (clipped) {
+                painter.save();
+                painter.setClipRegion(clips[index], Qt::IntersectClip);
+            }
+            const auto *image = card.art ? (reflected ? &card.art->reflection : &card.art->cover) : nullptr;
+            if (reflected && image && image->hasAlphaChannel()) {
+                painter.setBrush(Qt::black);
+                painter.setPen(Qt::NoPen);
+                painter.drawPolygon(poly);
+            }
+            if (const auto *side = cached(card)) {
+                const auto position = origin + QPointF(card.pose.x * size, 0.);
+                painter.drawImage(position + (reflected ? side->reflectionOffset : side->offset),
+                                  reflected ? side->reflection : side->face);
+            } else if (image && !image->isNull()) {
+                drawProjected(painter, *image, poly);
+            } else {
+                painter.setBrush(reflected ? Qt::black : QColor::fromHsv((card.row * 37 + 210) % 360, 65, 42));
+                painter.setPen(Qt::NoPen);
+                painter.drawPolygon(poly);
+                if (!reflected) {
+                    painter.setPen(QColor("#d8d8df"));
+                    painter.drawText(poly.boundingRect().adjusted(8, 8, -8, -8),
+                                     Qt::AlignCenter | Qt::TextWordWrap, card.album->title);
+                }
+            }
+            if (clipped) painter.restore();
+        }
+    };
+    QElapsedTimer layers;
+    if (sample) layers.start();
+    paintLayer(true);
+    if (sample) sample->reflectionNs += layers.nsecsElapsed();
+    const auto beforeFaces = sample ? layers.nsecsElapsed() : 0;
+    paintLayer(false);
+    if (sample) sample->faceNs += layers.nsecsElapsed() - beforeFaces;
+    if (hits) {
+        for (const auto &card : cards) hits->append({card.row, card.quads.face});
     }
 }
 void CoverFlowWidget::keyPressEvent(QKeyEvent *e) {

@@ -135,10 +135,21 @@ if [ "${SOURCE}" = "internal" ]; then
   exit 0
 fi
 
+# The same boot partition may appear under different /dev aliases. Match
+# kernel device numbers before mounting or searching candidate USB volumes.
+boot_devices="$(
+  for path in / /boot /boot/efi /boot/firmware; do
+    findmnt -rn -M "${path}" -o MAJ:MIN || true
+  done
+)"
 while IFS= read -r DEVICE; do
   [ -n "${DEVICE}" ] || continue
   if mountpoint -q "${MOUNTPOINT}"; then
     umount "${MOUNTPOINT}" 2>/dev/null || true
+  fi
+  device_number="$(lsblk -dno MAJ:MIN "${DEVICE}" 2>/dev/null || true)"
+  if [[ -n "${device_number}" ]] && grep -Fxq "${device_number}" <<<"${boot_devices}"; then
+    continue
   fi
   echo "Trying local music device ${DEVICE}..."
   if mount_device "${DEVICE}"; then

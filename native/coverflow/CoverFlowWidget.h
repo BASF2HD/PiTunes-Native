@@ -23,6 +23,7 @@ struct FrameSample {
     qint64 totalNs = 0;
     qint64 peakNs = 0;
     qint64 activeNs = 0;
+    qint64 faceNs = 0, reflectionNs = 0;
 };
 
 class CoverFlowWidget : public QWidget {
@@ -79,7 +80,7 @@ private:
     void updateCaption();
     void updateCaptionLayout();
     void paintCovers(QPainter &painter, double size, double top,
-                     QVector<QPair<int, QPolygonF>> *hits = nullptr) const;
+                     QVector<QPair<int, QPolygonF>> *hits = nullptr, FrameSample *sample = nullptr) const;
     double coverSize() const;
     double coverTop() const { return height() * .012; }
     QPair<int, int> visibleRows(double position) const;

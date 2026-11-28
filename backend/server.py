@@ -163,7 +163,7 @@ def selected_music_available():
 
 def use_library():
     try:
-        return selected_music_available() and lib_queries.library_ready()
+        return lib_queries.library_ready() and selected_music_available()
     except Exception:
         return False
 
@@ -375,7 +375,9 @@ def compat_albums(query):
             sort=sort,
         )
 
-    if not selected_music_available():
+    # Native shelves wait for authoritative album IDs. A cold scan publishes
+    # albums incrementally, so keep their polling independent of MPD indexing.
+    if first_value(query.get("indexed")) == "1" or not selected_music_available():
         return {"albums": [], "total": 0, "offset": offset, "limit": limit}
 
     albums = api_albums()["albums"]

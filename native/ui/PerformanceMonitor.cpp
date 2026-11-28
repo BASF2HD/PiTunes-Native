@@ -9,6 +9,7 @@
 #include <QSaveFile>
 #include <QSysInfo>
 #include <array>
+#include <algorithm>
 #ifdef Q_OS_LINUX
 #include <unistd.h>
 #elif defined(Q_OS_WIN)
@@ -68,7 +69,7 @@ struct PerformanceMonitor::Sampler {
     QHash<QByteArray, Disk> previousDisks;
     std::array<Process, 4> processes;
     QString thermalPath;
-    QString model, system;
+    QString model, system, build;
     Counter pageKiB = 0, swapIn = -1, swapOut = -1;
     int discoveryCountdown = 0;
     bool memoryAvailable = false;
@@ -76,6 +77,11 @@ struct PerformanceMonitor::Sampler {
     Sampler() {
 #ifdef Q_OS_LINUX
         pageKiB = sysconf(_SC_PAGESIZE) / 1024;
+        const auto commit = oneLine("/opt/pitunes/config/.install-commit");
+        if (commit.size() == 40 &&
+            std::all_of(commit.cbegin(), commit.cend(), [](char ch) {
+                return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+            })) build = QString::fromLatin1(commit.left(7));
         processes[0].pid = QCoreApplication::applicationPid();
         auto info = oneLine("/sys/class/dmi/id/product_name");
         if (info.isEmpty()) info = oneLine("/proc/device-tree/model");
@@ -334,7 +340,7 @@ void PerformanceMonitor::startRecording(const QString &path) {
     if (path.isEmpty() || recording()) return;
     m_csvPath = path;
     m_rows = 0;
-    m_csv = "utc,cpu_pct,ram_used_kib,ram_total_kib,animation_fps,frame_count,active_animation_ms,avg_frame_ms,peak_frame_ms,disk_read_kib_s,disk_write_kib_s,swap_in_kib,swap_out_kib,first_cover_paint_ms,first_library_response_ms,first_library_rows_ms,first_art_request_ms,first_art_transfer_ms,first_art_decode_ms\n";
+    m_csv = "utc,cpu_pct,ram_used_kib,ram_total_kib,animation_fps,frame_count,active_animation_ms,avg_frame_ms,peak_frame_ms,disk_read_kib_s,disk_write_kib_s,swap_in_kib,swap_out_kib,first_cover_paint_ms,first_library_response_ms,first_library_rows_ms,first_art_request_ms,first_art_transfer_ms,first_art_decode_ms,avg_faces_ms,avg_reflections_ms\n";
     if (m_mode == MonitorMode::Off) setMode(MonitorMode::Compact);
     emit recordingChanged(true);
 }
@@ -393,13 +399,19 @@ void PerformanceMonitor::refresh() {
                 .arg(formatMetric(p.rssKiB < 0 ? -1. : p.rssKiB / 1024., " MiB"), formatMetric(p.cpu, "%"));
         }
         display += QString("\nCoverFlow %1  avg %2 ms  peak %3 ms").arg(frames, number(average, 2), number(peak, 2));
+        if (frame.count) {
+            display += QString("\nFaces %1 ms  reflections %2 ms")
+                .arg(number(frame.faceNs / (1.e6 * frame.count), 2),
+                     number(frame.reflectionNs / (1.e6 * frame.count), 2));
+        }
         display += QString("\nDisk %1 read  %2 write").arg(formatMetric(sample.reads, " KiB/s"), formatMetric(sample.writes, " KiB/s"));
         const auto timing = m_flow->startupTiming();
         const auto ms = [](qint64 value) { return formatMetric(value, " ms", 0); };
         display += "\nFirst cover " + ms(timing.firstPaintMs) + "  library " + ms(timing.libraryMs);
         display += "\nArtwork response " + ms(timing.transferMs) + "  decode " + ms(timing.decodeMs);
-        display += "\nUptime " + formatMetric(sample.uptime / 60., " min") + "\n" + m_sampler->system
-            + "\n" + (m_sampler->model.isEmpty() ? QString("Model unavailable") : m_sampler->model);
+        display += "\nUptime " + formatMetric(sample.uptime / 60., " min") + "\n" + m_sampler->system;
+        if (!m_sampler->build.isEmpty()) display += "  " + m_sampler->build;
+        display += "\n" + (m_sampler->model.isEmpty() ? QString("Model unavailable") : m_sampler->model);
     }
     if (recording()) display.prepend(QString("Recording %1 / %2 samples\n").arg(m_rows).arg(maxSamples));
     setText(display);
@@ -419,7 +431,9 @@ void PerformanceMonitor::refresh() {
             QString::fromLatin1(cell(sample.reads)), QString::fromLatin1(cell(sample.writes)),
             QString::fromLatin1(cell(sample.swapIn)), QString::fromLatin1(cell(sample.swapOut)),
             elapsed(timing.firstPaintMs), elapsed(timing.firstResponseMs), elapsed(timing.libraryMs),
-            elapsed(timing.artworkRequestMs), elapsed(timing.transferMs), elapsed(timing.decodeMs)}.join(',').toUtf8() + '\n';
+            elapsed(timing.artworkRequestMs), elapsed(timing.transferMs), elapsed(timing.decodeMs),
+            frame.count ? number(frame.faceNs / (1.e6 * frame.count), 2) : QString(),
+            frame.count ? number(frame.reflectionNs / (1.e6 * frame.count), 2) : QString()}.join(',').toUtf8() + '\n';
         if (++m_rows >= maxSamples) stopRecording();
     }
 }
