@@ -1,0 +1,10 @@
+[Unit]
+Description=Import owner-prepared Broadcom STA from the boot USB
+RequiresMountsFor=/boot/efi
+ConditionPathExists=/boot/efi/INSTALL-WL/wl.ko
+Before=pitunes-bcm4312-wl.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/pitunes-pc/hardware-report --install-wl
+TimeoutStartSec=20

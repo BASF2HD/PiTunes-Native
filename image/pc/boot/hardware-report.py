@@ -104,6 +104,12 @@ def collect():
     model = re.search(r"(?m)^model name\s*:\s*(.+)", read("/proc/cpuinfo", 4096))
     if model:
         yield "CPU: " + safe_component(model[1])
+    policy = Path("/sys/devices/system/cpu/cpufreq/policy0")
+    for name in ("scaling_driver", "scaling_governor", "scaling_available_governors",
+                 "cpuinfo_min_freq", "cpuinfo_max_freq", "scaling_min_freq", "scaling_max_freq",
+                 "cpuinfo_cur_freq", "scaling_cur_freq", "bios_limit"):
+        value = read(policy / name)
+        yield f"CPU {name}: {safe_component(value) if value else 'unavailable'}"
     memory = re.search(r"(?m)^MemTotal:\s+(\d+) kB", read("/proc/meminfo"))
     if memory:
         yield "MemTotal KiB: " + memory[1]
@@ -115,12 +121,20 @@ def collect():
         if line.startswith(("Startup finished in ", "graphical.target reached after ")) and re.fullmatch(r"[\w .()+=@-]+", line):
             yield line
 
+    api_log = run("journalctl", "-b", "-u", "pitunes-api.service", "--no-pager", "-o", "cat", "-n", "400")
+    for label in ("API ready", "startup source discovery", "first scan album commit", "scan completion"):
+        timing = re.search(r"^PiTunes " + label + r" ms: ([0-9]{1,10})$", api_log, re.M)
+        if timing:
+            yield f"{label} ms: {timing[1]}"
+
     yield "\nHardware and firmware messages (classified kernel journal counts)"
     for key, count in flags(run("journalctl", "-b", "-k", "--no-pager", "-o", "cat", "-n", "2500"),
                             KERNEL_EVENTS).items():
         yield f"{key}: {count}"
     for bus in ("pci", "usb"):
         yield from lines_for_bus(bus)
+    yield "wl module available for running kernel: " + str(bool(run("modinfo", "-n", "wl")))
+    yield "wl loaded: " + str(Path("/sys/module/wl").exists())
     yield "b43 loaded: " + str(Path("/sys/module/b43").exists())
     yield "b43 ucode15 file present: " + str(any(Path("/lib/firmware").glob("b43*/ucode15.fw*")))
     for rfkill in sorted(Path("/sys/class/rfkill").glob("rfkill*")):
@@ -214,10 +228,66 @@ def install_b43(source, destination):
     return "b43 firmware installed. Remove INSTALL-B43 and restart PiTunes to load it."
 
 
+def bcm4312_present(devices=Path("/sys/bus/pci/devices")):
+    return any(read(device / "vendor") == "0x14e4" and read(device / "device") == "0x4315"
+               for device in devices.iterdir())
+
+
+def install_wl(source, modules, release):
+    if source.parent.is_symlink() or not stat.S_ISREG(source.lstat().st_mode):
+        raise RuntimeError("INSTALL-WL/wl.ko must be a regular file.")
+    if not re.fullmatch(r"6\.1\.0-[0-9]+-686-pae", release) or not modules.is_dir():
+        raise RuntimeError("This is not a supported PiTunes i386 kernel.")
+    if not 1 <= source.stat().st_size <= 12 * 1024 * 1024:
+        raise RuntimeError("The Broadcom driver file size is invalid.")
+    with source.open("rb") as stream:
+        payload = stream.read(12 * 1024 * 1024 + 1)
+    # 32-bit little-endian relocatable ELF, e_machine = EM_386.
+    if (len(payload) > 12 * 1024 * 1024 or payload[:6] != b"\x7fELF\x01\x01"
+            or payload[16:20] != b"\x01\x00\x03\x00"):
+        raise RuntimeError("Expected an uncompressed 32-bit x86 kernel module.")
+    with tempfile.TemporaryDirectory(prefix=".pitunes-wl-", dir=modules) as temporary:
+        staged = Path(temporary) / "wl.ko"
+        staged.write_bytes(payload)
+        staged.chmod(0o644)
+        if (run("modinfo", "-F", "name", str(staged)) != "wl"
+                or run("modinfo", "-F", "vermagic", str(staged)).split(maxsplit=1)[:1] != [release]
+                or not any(alias.lower().startswith("pci:v000014e4d00004315sv")
+                           for alias in run("modinfo", "-F", "alias", str(staged)).splitlines())):
+            raise RuntimeError("wl is missing the running kernel ABI or the BCM4312 PCI alias.")
+        target = modules / "updates" / "pitunes" / "wl.ko"
+        local = run("modinfo", "-k", release, "-n", "wl")
+        if local and Path(local) != target:
+            raise RuntimeError("Another wl module is already installed. The existing driver was kept.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and target.read_bytes() != payload:
+            raise RuntimeError("A different PiTunes wl module is already installed.")
+        installed = not target.exists()
+        if installed:
+            staged.replace(target)
+        try:
+            subprocess.run(["depmod", "-a", release], check=True, capture_output=True, timeout=10)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if installed:
+                target.unlink(missing_ok=True)
+            raise RuntimeError("wl could not be indexed by depmod.") from None
+    return "wl installed for " + release + ". Remove INSTALL-WL from the boot partition."
+
+
 def main():
     destination = boot_partition()
     failed = False
-    if sys.argv[1:] == ["--install-b43"]:
+    if sys.argv[1:] == ["--install-wl"]:
+        name = "wl-install.txt"
+        try:
+            if not bcm4312_present():
+                raise RuntimeError("This PC does not report a Broadcom BCM4312 (14e4:4315).")
+            release = os.uname().release
+            report = install_wl(destination / "INSTALL-WL" / "wl.ko", Path("/lib/modules") / release, release) + "\n"
+        except (OSError, RuntimeError) as error:
+            failed = True
+            report = str(error) + "\n"
+    elif sys.argv[1:] == ["--install-b43"]:
         name = "b43-install.txt"
         try:
             if not Path("/sys/module/b43").is_dir():

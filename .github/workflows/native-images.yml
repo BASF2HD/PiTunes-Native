@@ -27,6 +27,15 @@ jobs:
         env:
           ARCH: ${{ inputs.arch }}
         run: sudo bash tools/build-native-image.sh "${ARCH}"
+      - name: Compile and inspect private BCM4312 driver for the image kernel
+        if: inputs.arch == 'i386'
+        continue-on-error: true
+        shell: bash
+        run: |
+          kernel=$(sed -n 's/^Kernel: //p' image/out/pitunes-native-i386.boot-partition.txt)
+          docker run --rm --platform linux/386 \
+            -v "$PWD/tools/prepare-bcm4312-wl.sh:/prepare-wl.sh:ro" debian:bookworm-slim \
+            bash /prepare-wl.sh "$kernel" /tmp/INSTALL-WL 2>&1 | tee image/out/pitunes-native-i386.wl-build.txt
       - uses: actions/upload-artifact@v4
         with:
           name: pitunes-native-${{ inputs.arch }}-development-${{ github.sha }}
@@ -35,6 +44,8 @@ jobs:
             image/out/pitunes-native-*.img.xz.sha256
             image/out/pitunes-native-*.img.build.txt
             image/out/pitunes-native-*.packages.tsv
+            image/out/pitunes-native-*.boot-partition.txt
+            image/out/pitunes-native-*.wl-build.txt
             image/out/pitunes-native-*.linked-libs.txt
             image/out/pitunes-native-*.rootfs-audit.json
           if-no-files-found: error

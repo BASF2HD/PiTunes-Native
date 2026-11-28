@@ -6,14 +6,14 @@ The 1 GB Intel Atom booted the i386 development image on physical hardware.
 Qt opened and the library found albums on the second USB drive. The photos show:
 
 - The kernel bound the `b43` driver on `ssb0:0` and reported `-2` for both
-  `b43/ucode15.fw` and `b43-open/ucode15.fw`. The exact PCI ID is still needed.
+  `b43/ucode15.fw` and `b43-open/ucode15.fw`. The owner later confirmed BCM4312 LP-PHY, PCI ID `14e4:4315`.
 - The BIOS reported ACPI `AE_ALREADY_EXISTS` in PCI `_OSC`. Boot continued to the
   player. Leave ACPI enabled and correlate graphics, suspend or PCI symptoms
   with a same-boot report before attempting BIOS or kernel changes.
 - Qt reported HTTP 502 on `/api/player/play`. That confirms a failed request.
   It cannot distinguish an ALSA open failure from an MPD queue or mount error.
 - Startup selected Off on systems with MemTotal at or below 1,100,000 KiB.
-  Lightweight now uses that threshold. It still turns and glides the covers.
+  That automatic setting was removed.
   The Mac trackpad reports and apparent animation quality require a retest
   with real gestures and artwork on each host.
 
@@ -113,9 +113,8 @@ hardware acceptance checks. There is no internal-disk write path in this build.
 ## Updated on-device workflow
 
 The regular template now opens in Full animation mode. Settings → System offers
-15, 20 and 30 FPS frame limits. The renderer keeps the chosen geometry and
-reduces temporary raster sampling density when a frame overruns its budget.
-The panel stops repainting at rest. 15/20/30 are limits.
+15, 20, 30 or 60 FPS limits. CoverFlow retains full-resolution artwork, projected
+reflections and stopped idle rendering. Saved Lightweight settings migrate to On.
 
 In PC Audio, select the analogue **Output device**. Automatic also resolves
 a detected built-in analogue PCM before the MPD service starts. Selecting the
@@ -137,22 +136,23 @@ wireless PCI IDs when a driver has failed to bind.
 
 Debian Bookworm's `broadcom-sta-dkms` lists BCM4312. Kernel modules compiled
 for antiX's 5.10 kernel cannot run against the Debian 12 PiTunes kernel.
-Prepare the module before the first PiTunes boot by using a disposable
-Debian Bookworm i386 system with network access. Enable Debian `non-free` only
-in that preparation system. Install `broadcom-sta-dkms` and the exact
-`linux-headers-<release>-686-pae` for the **PiTunes** image, then run
-`sudo dkms autoinstall -k <exact-release>`. Check the output with
-`modinfo -k <exact-release> -F vermagic wl`. The image's kernel release can be
-read from its Linux partition under `lib/modules/`.
+Prepare the private module once in a disposable networked Debian Bookworm i386
+environment. Copy the kernel release from `PITUNES-BUILD.txt` on the boot USB
+FAT partition or the image artifact's `.boot-partition.txt`. On Debian run:
 
-For an offline first boot, copy the resulting release-matched module into the
-same kernel's `lib/modules/<exact-release>/updates/` on the mounted PiTunes
-Linux **USB** partition from antiX/Debian. Run `sudo depmod -b <PiTunes mount>
-<exact-release>` to index it. Keep the primary disk untouched. This avoids
-installing the Debian package's global module blacklists into PiTunes. When a
-local `wl` is available, the i386 service can prefer it specifically on
-`14e4:4315` and restore that device's previous binding on failure. Other Wi-Fi
-devices keep their drivers. Validate the exact PCI ID on the Atom before use.
+```sh
+sudo bash tools/prepare-bcm4312-wl.sh <exact-release-686-pae> INSTALL-WL
+```
+
+Copy the resulting `INSTALL-WL` directory to the root of the PiTunes boot USB's
+`PITUNES_EFI` partition. This works from Debian or antiX if the Mac cannot mount
+the FAT partition. Use a module built only from the trusted Debian package.
+On boot, PiTunes checks the PCI ID, module architecture, ABI and PCI alias,
+installs the module on that USB, runs `depmod` and attempts to bind the BCM4312
+before NetworkManager. Read `wl-install.txt` on the FAT partition, then remove
+`INSTALL-WL` once the import succeeds. The module remains specific to the
+installed kernel ABI. The helper extracts the DKMS sources without installing
+Debian's global Broadcom blacklists.
 
 The public image does not contain the Broadcom STA binary. Debian distributes
 it in `non-free` under a separate licence that conditions redistribution on

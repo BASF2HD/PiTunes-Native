@@ -1,8 +1,8 @@
 # Benchmark evidence
 
-No native target hardware measurements have been collected. No RAM, frame-rate,
-boot-speed or audio-quality improvement is claimed yet. PERFORMANCE.md defines
-the comparison protocol; benchmark-linux.py is a sampler, not fabricated results.
+[Intel Atom N280 owner-reported physical baseline](atom-n280-i386.md) records
+the i386 measurements and their limitations. [Performance protocol](../PERFORMANCE.md)
+defines the matched comparison runs.
 
 Mac development measurements, if added, must identify the exact code commit,
 toolchain, demo/mock state, display backend and limitations. They cannot be used

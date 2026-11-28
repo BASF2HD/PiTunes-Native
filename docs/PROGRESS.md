@@ -412,3 +412,23 @@ Instrumented state recorded MPD using `plughw:CARD=Intel,DEV=0`, and an HTTP
 before music USB discovery. Startup and successful mounts now request MPD
 indexing, storage-refresh events leave an active mount intact, and the client
 can display the asynchronous MPD failure reason. Rebuild and retest the image.
+
+## Atom follow-up after confirmed speaker playback
+
+The owner confirmed physical i386 playback, measured 57.94 ms mean CoverFlow
+paint time and 11–14.8 FPS, and reported missing Broadcom BCM4312 Wi-Fi and a
+clipped keyboard at 1024×600. See the [physical benchmark baseline](benchmarks/atom-n280-i386.md).
+The preceding image at 81e7c81 also passed the [1 GiB BIOS/UEFI smoke test](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46131063745),
+including USB WAV playback and the retained remote web interface.
+
+The follow-up removes Lightweight, retains manual reduced motion, caches
+static perspective transforms, and keeps full-resolution rotation and
+reflection geometry. Settings panels scroll above the touch keyboard.
+Artwork CSV data separates library, request, transfer and decode milestones.
+API readiness is independent of the initial music directory walk. The i386
+builder records the exact kernel release and checks the public image for the
+offline Broadcom import service. The separate private DKMS test publishes
+evidence only. The earlier Windows Qt 5.15.2 x86 and x64 jobs built both
+executables but the tests failed without readable QtTest output. The workflow
+now captures the test report before packaging. Physical checks remain open
+for the new rendering, the BCM4312 import/connection and Windows 7.

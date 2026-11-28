@@ -26,6 +26,7 @@ if [[ "$(cat /etc/pitunes-pc-image)" = i386 ]]; then
   printf 'snd_hda_intel\n' >/etc/modules-load.d/pitunes-hda.conf
   install -D -m 0755 "${here}/bcm4312-wl.sh" /usr/local/libexec/pitunes-pc/bcm4312-wl
   install -D -m 0644 "${here}/bcm4312-wl.service" /etc/systemd/system/pitunes-bcm4312-wl.service
+  install -D -m 0644 "${here}/bcm4312-import.service" /etc/systemd/system/pitunes-bcm4312-import.service
   systemctl enable pitunes-bcm4312-wl.service
 fi
 

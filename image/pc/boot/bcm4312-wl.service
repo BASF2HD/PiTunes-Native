@@ -1,6 +1,7 @@
 [Unit]
 Description=Prefer locally installed Broadcom STA for BCM4312 LP-PHY
-After=systemd-udev-trigger.service systemd-modules-load.service
+Wants=pitunes-bcm4312-import.service
+After=pitunes-bcm4312-import.service systemd-udev-trigger.service systemd-modules-load.service
 Before=NetworkManager.service
 ConditionPathExists=/etc/pitunes-pc-image
 

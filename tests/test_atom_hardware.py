@@ -128,6 +128,40 @@ Simple mixer control 'Auto-Mute Mode',0
             self.assertIn("already installed", report.install_b43(source, destination))
             self.assertEqual((destination / "ucode15.fw").read_bytes(), b"fixture")
 
+    def test_wl_import_checks_kernel_alias_and_preserves_existing_driver(self):
+        report = self.hardware_report()
+        release = "6.1.0-100-686-pae"
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            modules = root / release
+            modules.mkdir()
+            bundle = root / "INSTALL-WL"
+            bundle.mkdir()
+            source = bundle / "wl.ko"
+            content = b"\x7fELF\x01\x01" + bytes(10) + b"\x01\x00\x03\x00" + b"fixture"
+            source.write_bytes(content)
+
+            def modinfo(*cmd):
+                return {"name": "wl", "vermagic": release + " SMP preempt mod_unload",
+                        "alias": "pci:v000014E4d00004315sv*sd*bc*sc*i*"}.get(cmd[2], "")
+
+            target = modules / "updates/pitunes/wl.ko"
+            with patch.object(report, "run", return_value=""), self.assertRaisesRegex(RuntimeError, "kernel ABI"):
+                report.install_wl(source, modules, release)
+            self.assertFalse(target.exists())
+            with patch.object(report, "run", side_effect=modinfo), patch.object(report.subprocess, "run") as depmod:
+                self.assertIn(release, report.install_wl(source, modules, release))
+                self.assertEqual(target.read_bytes(), content)
+                depmod.assert_called_once()
+                source.write_bytes(content + b"different")
+                with self.assertRaisesRegex(RuntimeError, "already installed"):
+                    report.install_wl(source, modules, release)
+                self.assertEqual(target.read_bytes(), content)
+            source.unlink()
+            source.symlink_to(target)
+            with self.assertRaisesRegex(RuntimeError, "regular file"):
+                report.install_wl(source, modules, release)
+
     @staticmethod
     def hardware_report():
         path = Path(__file__).resolve().parents[1] / "image/pc/boot/hardware-report.py"

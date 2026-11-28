@@ -147,7 +147,18 @@ install -d "${BOOT_SOURCE}"
 rsync -a "${ROOT}/image/pc/boot/" "${BOOT_SOURCE}/"
 run bash /tmp/pitunes-pc-boot/configure.sh "${LOOP}" "${SYSTEM}" "${EFI_TARGET}"
 rm -rf "${BOOT_SOURCE}"
-printf 'PiTunes PC USB\nArchitecture: %s\nSource commit: %s\n' "${ARCH}" "${COMMIT:-unknown}" \
+kernels=("${TARGET}"/boot/vmlinuz-*)
+[ "${#kernels[@]}" = 1 ] && test -s "${kernels[0]}"
+release="${kernels[0]##*/vmlinuz-}"
+if [[ "${ARCH}" = i386 ]]; then
+  test -s "${TARGET}/lib/modules/${release}/modules.alias"
+  test -s "${TARGET}/etc/systemd/system/pitunes-bcm4312-import.service"
+  if run modinfo -k "${release}" -n wl 2>/dev/null; then
+    echo "Unexpected Broadcom STA binary in public i386 image" >&2
+    exit 1
+  fi
+fi
+printf 'PiTunes PC USB\nArchitecture: %s\nSource commit: %s\nKernel: %s\n' "${ARCH}" "${COMMIT:-unknown}" "${release}" \
   >"${TARGET}/boot/efi/PITUNES-BUILD.txt"
 
 for unit in nginx.service mpd.service pitunes-api.service lightdm.service NetworkManager.service; do
@@ -163,6 +174,7 @@ run nginx -t
 run /opt/pitunes/scripts/golden-image-cleanup.sh
 python3 "${ROOT}/tools/audit-native-rootfs.py" --root "${TARGET}" --output "$(dirname "${OUTPUT}")" \
   --prefix "pitunes-native-${ARCH}"
+cp "${TARGET}/boot/efi/PITUNES-BUILD.txt" "${OUTPUT%.img}.boot-partition.txt"
 cp "${TARGET}/opt/pitunes/config/native-linked-libs.txt" "${OUTPUT%.img}.linked-libs.txt"
 ln -sf /etc/machine-id "${TARGET}/var/lib/dbus/machine-id"
 rm -f "${TARGET}/usr/sbin/policy-rc.d"

@@ -53,7 +53,7 @@ RAM. None of these can be established by mock API responses alone.
 
 ## Atom hardware and measurement
 
-- Native System Settings adds Full, Lightweight and Off CoverFlow animation,
+- Native System Settings adds CoverFlow animation On or Off with a single renderer,
   plus Compact and Detailed performance readings and CSV capture.
 - PC Audio settings now consume detected ALSA PCMs and list reported mixer
   controls. Raspberry Pi route and DAC HAT support remain in the backend.
