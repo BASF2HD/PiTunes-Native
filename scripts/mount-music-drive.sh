@@ -147,12 +147,23 @@ while IFS= read -r DEVICE; do
   if mountpoint -q "${MOUNTPOINT}"; then
     umount "${MOUNTPOINT}" 2>/dev/null || true
   fi
+  if findmnt -rn -S "${DEVICE}" -o TARGET | grep -qxE '/|/boot|/boot/efi|/boot/firmware'; then
+    continue
+  fi
   device_number="$(lsblk -dno MAJ:MIN "${DEVICE}" 2>/dev/null || true)"
   if [[ -n "${device_number}" ]] && grep -Fxq "${device_number}" <<<"${boot_devices}"; then
     continue
   fi
+  case "$(lsblk -dno LABEL "${DEVICE}" 2>/dev/null || true)" in
+    PITUNES_OS|PITUNES_EFI) continue ;;
+  esac
   echo "Trying local music device ${DEVICE}..."
   if mount_device "${DEVICE}"; then
+    # Guard against device-name or label changes during early USB enumeration.
+    if [ -f "${MOUNTPOINT}/etc/pitunes-pc-image" ] && [ -d "${MOUNTPOINT}/opt/pitunes" ]; then
+      umount "${MOUNTPOINT}"
+      continue
+    fi
     if music_found; then
       echo "Using local music device ${DEVICE}."
       notify_scan

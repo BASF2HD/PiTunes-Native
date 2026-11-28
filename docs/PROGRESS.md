@@ -457,3 +457,10 @@ browser's existing fallback remains. The renderer also clips pixels hidden
 by opaque neighbors during movement. An alternative column-based rasterizer
 was slower on the development host and was discarded. See the
 [physical measurements](benchmarks/atom-n280-i386.md).
+
+The i386 smoke run [46195028474](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46195028474)
+caught a boot-volume regression in `7efabfd`. The guest rendered an ALSA
+system-sound album instead of the USB fixture. The storage probe now keeps
+the original mount-source guard alongside the device numbers, refuses the
+PiTunes boot labels and rejects a PiTunes system root before searching files.
+The same source produced verified x86 and x64 Windows portable ZIPs.
