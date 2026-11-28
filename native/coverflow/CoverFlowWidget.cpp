@@ -30,7 +30,7 @@ void drawProjected(QPainter &painter, const QImage &image, const QPolygonF &quad
 }
 
 CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWidget *parent)
-    : QWidget(parent), m_model(model), m_artwork(artwork) {
+    : QWidget(parent), m_model(model), m_artwork(artwork), m_sides(artwork->budgetBytes() * 2 / 3) {
     m_startupClock.start();
     setFocusPolicy(Qt::StrongFocus); setAttribute(Qt::WA_AcceptTouchEvents);
     setAttribute(Qt::WA_OpaquePaintEvent);

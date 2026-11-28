@@ -432,3 +432,17 @@ evidence only. The earlier Windows Qt 5.15.2 x86 and x64 jobs built both
 executables but the tests failed without readable QtTest output. The workflow
 now captures the test report before packaging. Physical checks remain open
 for the new rendering, the BCM4312 import/connection and Windows 7.
+
+Image `f368bdb` passed [the 1 GiB i386 VM checks](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46170517532).
+The [image build log](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46169044205)
+records a successful private Broadcom STA compile for `6.1.0-57-686-pae`.
+Debian's manifest uses a wildcard PCI alias. The importer accepts the alias
+while still requiring physical vendor/device `14e4:4315`. A build-log copy
+failed on ownership of the artifact directory after the module check
+passed. The workflow now writes that evidence with the correct permissions.
+This build reports no confirmed BCM4312 connection on the real Atom.
+
+Artwork now adapts cache capacity to available Linux memory at startup. It
+allocates entries as needed with ceilings of 24 MiB for decoded art and
+16 MiB for projected side textures. Rendering resolution and animation
+settings are independent of the memory budget.

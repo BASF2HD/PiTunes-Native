@@ -35,7 +35,7 @@ jobs:
           kernel=$(sed -n 's/^Kernel: //p' image/out/pitunes-native-i386.boot-partition.txt)
           docker run --rm --platform linux/386 \
             -v "$PWD/tools/prepare-bcm4312-wl.sh:/prepare-wl.sh:ro" debian:bookworm-slim \
-            bash /prepare-wl.sh "$kernel" /tmp/INSTALL-WL 2>&1 | tee image/out/pitunes-native-i386.wl-build.txt
+            bash /prepare-wl.sh "$kernel" /tmp/INSTALL-WL 2>&1 | sudo tee image/out/pitunes-native-i386.wl-build.txt
       - uses: actions/upload-artifact@v4
         with:
           name: pitunes-native-${{ inputs.arch }}-development-${{ github.sha }}

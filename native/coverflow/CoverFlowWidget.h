@@ -105,7 +105,7 @@ private:
         QImage face, reflection;
         QPoint reflectionOffset;
     };
-    mutable QCache<QString, SideTexture> m_sides{8 * 1024 * 1024};
+    mutable QCache<QString, SideTexture> m_sides;
     mutable double m_sideSize = 0., m_sideDpr = 0.;
     const SideTexture *sideTexture(const QString &key, const Artwork &art,
                                    const CoverPose &pose, double size, double dpr) const;

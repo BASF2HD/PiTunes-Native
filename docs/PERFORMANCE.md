@@ -75,6 +75,10 @@ hardware report lists USB link speeds. ZRAM shows original and resident memory,
 separately from total swap. The first cover metric is time from construction of
 CoverFlow to its first paint with centred decoded artwork, including API time.
 This is distinct from complete cold boot and excludes firmware time.
+CSV separates the first usable library response and rows, then the artwork
+request, transfer and decode. Transfer includes server thumbnail processing
+and disk I/O. The boot report separately records API readiness, startup
+source discovery, first committed album and scan completion when available.
 
 Animation FPS counts completed CoverFlow paint events per second of actual
 transition time within the sample. This is widget rendering, independent of
@@ -118,3 +122,19 @@ A repeat in reversed order measured 5.80 ms mean / 13.12 ms peak in Full and
 process CPU respectively. Idle process CPU was 0.24% Off, 0.35% Compact and
 0.37% Detailed, with measured RSS growth of 272 KiB Compact and 1,344 KiB
 Detailed. Each active panel again caused one initial stage paint.
+
+### Cached side projection comparison
+
+Apple M5 Pro, Qt 5.15.19 Release, offscreen raster at DPR 1, 1024×600 widget.
+Twenty-four synthetic 320 px PNGs were predecoded in each run. The same twelve
+one-cover moves ran at a 30 FPS limit in baseline–candidate–candidate–baseline
+order. The baseline is `81e7c81`. Both variants kept an 18 MiB art cache within
+this harness and each run painted 144 animation frames.
+
+| Variant | Mean paint, two runs | Peak paint, two runs | Active FPS, two runs |
+|---|---:|---:|---:|
+| Baseline | 9.03 / 8.95 ms | 12.35 / 12.38 ms | 26.86 / 26.84 |
+| Cached sides | 5.29 / 5.20 ms | 7.52 / 6.73 ms | 27.75 / 27.73 |
+
+This measures warm widget paint time on the development Mac. Physical Atom
+measurements must include Xorg, USB, real artwork and the active audio path.

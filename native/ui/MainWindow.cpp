@@ -17,6 +17,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
+#include <QFile>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QListView>
@@ -37,6 +38,22 @@ constexpr int transportHeight = 35;
 constexpr int browseHeight = 40;
 constexpr int footerHeight = transportHeight + browseHeight;
 constexpr int headerControlSize = 24;
+
+int playerArtworkBudgetMiB() {
+#ifdef Q_OS_LINUX
+    QFile memory("/proc/meminfo");
+    if (memory.open(QIODevice::ReadOnly)) {
+        for (const auto &line : memory.read(4096).split('\n')) {
+            if (!line.startsWith("MemAvailable:")) continue;
+            const int availableKiB = line.simplified().split(' ').value(1).toInt();
+            // Keep a small share of free/reclaimable memory for useful images.
+            // Memory availability changes cache residency, never render quality.
+            return qBound(12, availableKiB / (24 * 1024), 24);
+        }
+    }
+#endif
+    return 12;
+}
 
 QString albumTracksPath(const QString &id) {
     const auto decoded = QUrl::fromPercentEncoding(id.toUtf8());
@@ -134,7 +151,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     const int savedMode = preferences.value("native/animationMode", defaultMode).toInt();
     const auto mode = reduced || savedMode == int(AnimationMode::Off) ? AnimationMode::Off : AnimationMode::Full;
     if (savedMode == 1) preferences.setValue("native/animationMode", int(AnimationMode::Full));
-    m_artwork = new ArtworkCache(m_api, 12, this);
+    m_artwork = new ArtworkCache(m_api, playerArtworkBudgetMiB(), this);
     m_flow = new CoverFlowWidget(m_library, m_artwork, this);
     m_flow->setAnimationMode(mode);
     m_flow->setFrameRate(preferences.value("native/animationFrameRate", 30).toInt());

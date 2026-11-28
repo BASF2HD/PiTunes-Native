@@ -79,17 +79,20 @@ jobs:
           $env:Path = "$mingw;$qt/bin;$env:Path"
           New-Item portable -ItemType Directory | Out-Null
           Copy-Item build/pitunes-native.exe, LICENSE, THIRD_PARTY_NOTICES.md, docs/WINDOWS_STANDALONE.md portable
-          & "$qt/bin/windeployqt.exe" --release --no-angle --no-opengl-sw --no-system-d3d-compiler --no-compiler-runtime --no-translations portable/pitunes-native.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($module in @("Core","Gui","Network","Sql","Svg","Widgets")) {
+            Copy-Item "$qt/bin/Qt5$module.dll" portable
+          }
+          New-Item portable/platforms, portable/sqldrivers, portable/imageformats -ItemType Directory | Out-Null
+          Copy-Item "$qt/plugins/platforms/qwindows.dll", "$qt/plugins/platforms/qoffscreen.dll" portable/platforms
+          Copy-Item "$qt/plugins/sqldrivers/qsqlite.dll" portable/sqldrivers
+          foreach ($format in @("qgif","qico","qjpeg","qsvg")) {
+            Copy-Item "$qt/plugins/imageformats/$format.dll" portable/imageformats
+          }
+          "[Paths]`nPlugins = ." | Set-Content portable/qt.conf -Encoding ascii
           foreach ($runtime in @("libstdc++-6.dll","libwinpthread-1.dll")) {
             Copy-Item "$mingw/$runtime" portable
           }
           Get-ChildItem "$mingw/libgcc_s_*-1.dll" | Copy-Item -Destination portable
-          if (!(Test-Path portable/sqldrivers/qsqlite.dll)) {
-            New-Item portable/sqldrivers -ItemType Directory -Force | Out-Null
-            Copy-Item "$qt/plugins/sqldrivers/qsqlite.dll" portable/sqldrivers
-          }
-          Copy-Item "$qt/plugins/platforms/qoffscreen.dll" portable/platforms -Force
           New-Item portable/licenses/taglib, portable/licenses/miniaudio, portable/licenses/qt -ItemType Directory -Force | Out-Null
           Copy-Item build/_deps/taglib-src/COPYING.* portable/licenses/taglib
           Copy-Item build/_deps/miniaudio-src/LICENSE portable/licenses/miniaudio
