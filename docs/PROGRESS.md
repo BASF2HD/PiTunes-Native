@@ -464,3 +464,17 @@ system-sound album instead of the USB fixture. The storage probe now keeps
 the original mount-source guard alongside the device numbers, refuses the
 PiTunes boot labels and rejects a PiTunes system root before searching files.
 The same source produced verified x86 and x64 Windows portable ZIPs.
+
+The corrected `4a34b5b` [i386 development image](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46197950848/artifacts/15284478427)
+passed the [exact-image 1 GiB smoke run](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46199145538).
+BIOS and UEFI showed the USB library, the detected ALSA PCM played the fixture,
+and the remote HTML, JS and CSS remained available. The guest report captured
+293 ms API readiness, 68 ms source discovery and 1,024 ms to the first scan
+album commit on its synthetic library. The public image includes the BCM4312
+importer without the optional STA binary. The Atom's physical connection and
+frame rate remain open.
+
+The [Windows workflow at 7efabfd](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46194090314)
+passed both SDK-free UI smoke starts. The downloaded x86 and x64 ZIPs matched
+their checksums, PE architectures and Qt platform and SQLite plugin manifests.
+The Windows 7 machine still needs a real startup and audio test.
