@@ -201,7 +201,10 @@ def install_b43(source, destination):
             return "b43 firmware is already installed. Remove INSTALL-B43 from the boot partition."
         raise RuntimeError("Existing b43 firmware directory is incomplete. Preserve it and repair it from Debian Live.")
 
-    files = sorted(source.iterdir())
+    files = sorted(
+        file for file in source.iterdir()
+        if not (file.name == ".DS_Store" or file.name.startswith("._"))
+    )
     if not 1 <= len(files) <= 128 or not any(file.name == "ucode15.fw" for file in files):
         raise RuntimeError("INSTALL-B43 must include ucode15.fw and its matching firmware files.")
     total = 0

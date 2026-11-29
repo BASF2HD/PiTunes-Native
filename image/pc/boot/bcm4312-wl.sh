@@ -18,8 +18,6 @@ for device in /sys/bus/pci/devices/*; do
   esac
 
   [[ -w "${device}/driver_override" ]] || continue
-  modprobe wl
-  [[ -w /sys/bus/pci/drivers/wl/bind ]] || continue
   address="${device##*/}"
   printf 'wl\n' >"${device}/driver_override"
   if [[ -n "${current}" && -w "${device}/driver/unbind" ]]; then
@@ -28,6 +26,9 @@ for device in /sys/bus/pci/devices/*; do
       exit 1
     fi
   fi
+  modprobe -r b43 b43legacy ssb bcma 2>/dev/null || true
+  modprobe wl
+  [[ -w /sys/bus/pci/drivers/wl/bind ]] || continue
   if [[ "$(readlink "${device}/driver" || true)" != */wl ]] &&
       ! printf '%s\n' "${address}" >/sys/bus/pci/drivers/wl/bind; then
     printf '\n' >"${device}/driver_override"

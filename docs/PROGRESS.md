@@ -478,3 +478,24 @@ The [Windows workflow at 7efabfd](https://github.com/BASF2HD/PiTunes-Native/acti
 passed both SDK-free UI smoke starts. The downloaded x86 and x64 ZIPs matched
 their checksums, PE architectures and Qt platform and SQLite plugin manifests.
 The Windows 7 machine still needs a real startup and audio test.
+
+## CoverFlow motion optimization and BCM4312 driver loading fixes
+
+- Allowed `CoverFlowWidget::sideTexture()` to cache fixed-angle side cover
+  projections during animation instead of returning `nullptr` while moving, and
+  disabled `QPainter::Antialiasing` and `QPainter::SmoothPixmapTransform` during
+  active motion while restoring both on the settled frame.
+- Updated `image/pc/boot/hardware-report.py` (`install_b43`) to ignore macOS
+  `.DS_Store` and `._*` metadata files on the FAT `PITUNES_EFI` partition.
+- Updated `image/pc/boot/b43-firmware.service` to run before
+  `pitunes-bcm4312-wl.service` and `NetworkManager.service` and reload `b43`
+  after installing `ucode15.fw` when `wl` is not installed.
+- Updated `image/pc/boot/bcm4312-wl.sh` to unbind the existing PCI driver and
+  unload conflicting `b43`/`b43legacy`/`ssb`/`bcma` modules before `modprobe wl`.
+- Added embedded MP3 (`ID3v2 APIC`) and FLAC (`Picture`) artwork extraction via
+  TagLib in `native/standalone/StandaloneBackend.cpp` when an album folder has
+  no external cover image file.
+- Local validation: `build/release/native-tests` (Qt 5.15.19 Release,
+  `QT_QPA_PLATFORM=offscreen`) passed 45/45; `tests/test_atom_hardware.py`
+  (Python 3.12) passed 10/10. Physical Atom N280 FPS and Wi-Fi connection
+  remain to be verified on a fresh i386 image.

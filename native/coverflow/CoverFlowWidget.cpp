@@ -314,8 +314,9 @@ void CoverFlowWidget::paintEvent(QPaintEvent *) {
     if (m_sampleFrames && m_timer.isActive()) drawTime.start();
     QPainter painter(this);
     painter.fillRect(rect(), Qt::black);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    const bool smooth = !animating();
+    painter.setRenderHint(QPainter::Antialiasing, smooth);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
     if (m_model->rowCount() == 0) {
         m_hits.clear();
         painter.setPen(QColor("#a8a8b4"));
@@ -383,9 +384,6 @@ const CoverFlowWidget::SideTexture *CoverFlowWidget::sideTexture(const QString &
     }
     const auto cacheKey = key + (pose.yaw < 0 ? 'L' : 'R');
     if (const auto *cached = m_sides.object(cacheKey)) return cached;
-    // A side travelling along its rail changes only screen X. Cache its full
-    // perspective transform at rest so hot frames only translate the image.
-    if (animating()) return nullptr;
     side.x = 0.;
     const auto polygons = projectCover(side, size, {});
     auto texture = std::make_unique<SideTexture>();
@@ -421,8 +419,10 @@ void CoverFlowWidget::paintArtworkBackdrop(QPainter &painter) const {
 }
 void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                                   QVector<QPair<int, QPolygonF>> *hits, FrameSample *sample) const {
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    const bool normalTarget = hits != nullptr;
+    const bool smooth = !(normalTarget && animating());
+    painter.setRenderHint(QPainter::Antialiasing, smooth);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
     if (hits) hits->clear();
     const auto [first, last] = visibleRows(m_visualPosition);
     const QPointF origin(width() / 2., top);
@@ -458,7 +458,6 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
     // pass so a sloping reflection never cuts through an adjacent cover face.
     painter.setPen(Qt::NoPen);
     painter.setBrush(Qt::black);
-    const bool normalTarget = hits != nullptr;
     const auto cached = [&](const Card &card) {
         return normalTarget && card.art
             ? sideTexture(card.album->artUrl, *card.art, card.pose, size, devicePixelRatioF()) : nullptr;

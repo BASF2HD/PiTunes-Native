@@ -18,6 +18,11 @@
 #include <QtConcurrent>
 #include <atomic>
 #include <fileref.h>
+#include <flac/flacfile.h>
+#include <flac/flacpicture.h>
+#include <mpeg/id3v2/frames/attachedpictureframe.h>
+#include <mpeg/id3v2/id3v2tag.h>
+#include <mpeg/mpegfile.h>
 #include <tag.h>
 #include <miniaudio.h>
 
@@ -122,6 +127,49 @@ QString scanLibrary(const QString &index, const QString &root) {
 QJsonObject error(const QString &message) { return {{"error", message}}; }
 QJsonObject okay(const QString &message = {}) { return {{"ok", true}, {"message", message}}; }
 QString artPath(int album) { return QString("/api/art?album_id=%1").arg(album); }
+
+QByteArray embeddedArt(const QString &file) {
+    if (file.isEmpty()) return {};
+    const auto suffix = QFileInfo(file).suffix().toLower();
+    auto toBytes = [](const TagLib::ByteVector &data) {
+        if (data.isEmpty() || data.size() > 4 * 1024 * 1024) return QByteArray();
+        return QByteArray(data.data(), int(data.size()));
+    };
+    if (suffix == "mp3") {
+#ifdef Q_OS_WIN
+        TagLib::MPEG::File mpeg(reinterpret_cast<const wchar_t *>(file.utf16()), false);
+#else
+        TagLib::MPEG::File mpeg(QFile::encodeName(file).constData(), false);
+#endif
+        if (!mpeg.isValid() || !mpeg.ID3v2Tag()) return {};
+        const auto &frames = mpeg.ID3v2Tag()->frameListMap()["APIC"];
+        const TagLib::ID3v2::AttachedPictureFrame *fallback = nullptr;
+        for (const auto *frame : frames) {
+            const auto *pic = dynamic_cast<const TagLib::ID3v2::AttachedPictureFrame *>(frame);
+            if (!pic || pic->picture().isEmpty()) continue;
+            if (pic->type() == TagLib::ID3v2::AttachedPictureFrame::FrontCover) return toBytes(pic->picture());
+            if (!fallback) fallback = pic;
+        }
+        return fallback ? toBytes(fallback->picture()) : QByteArray();
+    }
+    if (suffix == "flac") {
+#ifdef Q_OS_WIN
+        TagLib::FLAC::File flac(reinterpret_cast<const wchar_t *>(file.utf16()), false);
+#else
+        TagLib::FLAC::File flac(QFile::encodeName(file).constData(), false);
+#endif
+        if (!flac.isValid()) return {};
+        const auto &pictures = flac.pictureList();
+        const TagLib::FLAC::Picture *fallback = nullptr;
+        for (const auto *pic : pictures) {
+            if (!pic || pic->data().isEmpty()) continue;
+            if (pic->type() == TagLib::FLAC::Picture::FrontCover) return toBytes(pic->data());
+            if (!fallback) fallback = pic;
+        }
+        return fallback ? toBytes(fallback->data()) : QByteArray();
+    }
+    return {};
+}
 
 QJsonObject song(const QSqlQuery &q) {
     return {{"file", q.value(0).toString()}, {"albumId", q.value(1).toInt()}, {"title", q.value(2).toString()},
@@ -231,23 +279,34 @@ void StandaloneBackend::scan() {
 void StandaloneBackend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, ApiClient::BytesCallback callback) {
     if (!mutation && url.path() == "/api/art") {
         QString path;
+        QString trackPath;
         {
             Database db(m_index);
             QSqlQuery q(db.connection);
             q.prepare("SELECT art FROM albums WHERE id=?");
-            q.addBindValue(QUrlQuery(url).queryItemValue("album_id").toInt());
+            const int albumId = QUrlQuery(url).queryItemValue("album_id").toInt();
+            q.addBindValue(albumId);
             if (q.exec() && q.next()) path = q.value(0).toString();
+            if (path.isEmpty()) {
+                QSqlQuery tq(db.connection);
+                tq.prepare("SELECT file FROM tracks WHERE album_id=? ORDER BY track,title LIMIT 1");
+                tq.addBindValue(albumId);
+                if (tq.exec() && tq.next()) trackPath = tq.value(0).toString();
+            }
         }
         auto *watcher = new QFutureWatcher<QByteArray>(this);
         connect(watcher, &QFutureWatcher<QByteArray>::finished, this, [watcher, callback = std::move(callback)] {
             const auto bytes = watcher->result();
             watcher->deleteLater();
-            callback(bytes, bytes.isEmpty() ? QString("No folder artwork.") : QString());
+            callback(bytes, bytes.isEmpty() ? QString("No album artwork.") : QString());
         });
-        watcher->setFuture(QtConcurrent::run([path] {
-            QFile file(path);
-            return file.size() > 0 && file.size() <= 4 * 1024 * 1024 && file.open(QIODevice::ReadOnly)
-                ? file.read(4 * 1024 * 1024 + 1) : QByteArray();
+        watcher->setFuture(QtConcurrent::run([path, trackPath] {
+            if (!path.isEmpty()) {
+                QFile file(path);
+                return file.size() > 0 && file.size() <= 4 * 1024 * 1024 && file.open(QIODevice::ReadOnly)
+                    ? file.read(4 * 1024 * 1024 + 1) : QByteArray();
+            }
+            return embeddedArt(trackPath);
         }));
         return;
     }
