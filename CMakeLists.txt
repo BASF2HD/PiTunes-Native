@@ -59,6 +59,7 @@ if(PITUNES_STANDALONE)
     ${miniaudio_SOURCE_DIR} ${taglib_SOURCE_DIR}/taglib ${taglib_SOURCE_DIR}/taglib/toolkit
     ${taglib_SOURCE_DIR}/taglib/mpeg ${taglib_SOURCE_DIR}/taglib/mpeg/id3v2
     ${taglib_SOURCE_DIR}/taglib/mpeg/id3v2/frames ${taglib_SOURCE_DIR}/taglib/flac
+    ${taglib_SOURCE_DIR}/taglib/riff ${taglib_SOURCE_DIR}/taglib/riff/wav
     ${taglib_BINARY_DIR})
   target_compile_definitions(pitunes-standalone PUBLIC PITUNES_STANDALONE
     PRIVATE TAGLIB_STATIC MA_NO_ENGINE MA_NO_GENERATION MA_NO_ENCODING MA_NO_RESOURCE_MANAGER MA_NO_AVX2)

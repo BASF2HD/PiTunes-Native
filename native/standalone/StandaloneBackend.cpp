@@ -23,6 +23,7 @@
 #include <mpeg/id3v2/frames/attachedpictureframe.h>
 #include <mpeg/id3v2/id3v2tag.h>
 #include <mpeg/mpegfile.h>
+#include <riff/wav/wavfile.h>
 #include <tag.h>
 #include <miniaudio.h>
 
@@ -131,18 +132,13 @@ QString artPath(int album) { return QString("/api/art?album_id=%1").arg(album); 
 QByteArray embeddedArt(const QString &file) {
     if (file.isEmpty()) return {};
     const auto suffix = QFileInfo(file).suffix().toLower();
-    auto toBytes = [](const TagLib::ByteVector &data) {
+    const auto toBytes = [](const TagLib::ByteVector &data) {
         if (data.isEmpty() || data.size() > 4 * 1024 * 1024) return QByteArray();
         return QByteArray(data.data(), int(data.size()));
     };
-    if (suffix == "mp3") {
-#ifdef Q_OS_WIN
-        TagLib::MPEG::File mpeg(reinterpret_cast<const wchar_t *>(file.utf16()), false);
-#else
-        TagLib::MPEG::File mpeg(QFile::encodeName(file).constData(), false);
-#endif
-        if (!mpeg.isValid() || !mpeg.ID3v2Tag()) return {};
-        const auto &frames = mpeg.ID3v2Tag()->frameListMap()["APIC"];
+    const auto id3v2Picture = [&toBytes](const TagLib::ID3v2::Tag *tag) {
+        if (!tag) return QByteArray();
+        const auto &frames = tag->frameListMap()["APIC"];
         const TagLib::ID3v2::AttachedPictureFrame *fallback = nullptr;
         for (const auto *frame : frames) {
             const auto *pic = dynamic_cast<const TagLib::ID3v2::AttachedPictureFrame *>(frame);
@@ -151,6 +147,22 @@ QByteArray embeddedArt(const QString &file) {
             if (!fallback) fallback = pic;
         }
         return fallback ? toBytes(fallback->picture()) : QByteArray();
+    };
+    if (suffix == "mp3") {
+#ifdef Q_OS_WIN
+        TagLib::MPEG::File mpeg(reinterpret_cast<const wchar_t *>(file.utf16()), false);
+#else
+        TagLib::MPEG::File mpeg(QFile::encodeName(file).constData(), false);
+#endif
+        return mpeg.isValid() ? id3v2Picture(mpeg.ID3v2Tag()) : QByteArray();
+    }
+    if (suffix == "wav") {
+#ifdef Q_OS_WIN
+        TagLib::RIFF::WAV::File wav(reinterpret_cast<const wchar_t *>(file.utf16()), false);
+#else
+        TagLib::RIFF::WAV::File wav(QFile::encodeName(file).constData(), false);
+#endif
+        return wav.isValid() && wav.hasID3v2Tag() ? id3v2Picture(wav.ID3v2Tag()) : QByteArray();
     }
     if (suffix == "flac") {
 #ifdef Q_OS_WIN
