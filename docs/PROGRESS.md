@@ -546,3 +546,14 @@ bundle and real adapter connection remain separate from the public image
 build. The [Windows 7 photo measurements](benchmarks/atom-n280-i386.md) and
 target [wireless firmware instructions](ATOM_HARDWARE.md) document the
 validation boundary.
+
+Validation at `81d7db9`: both local Qt configurations passed, including
+the slow-paint scheduling test. The 12 Atom hardware fixtures and release
+checks passed. [Windows CI](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46271148506)
+confirmed x86 and x64 setup payload parity and clean launches; downloaded
+archives passed checksum and PE architecture checks. [Linux CI](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46271148284)
+passed. The [i386 build](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46271158079)
+compiled the separately checked STA module for `6.1.0-57-686-pae`; the public
+image excludes the proprietary payload. [The 1 GiB boot run](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46273032341)
+passed BIOS/UEFI, USB playback and remote web checks. Device activation and
+frame-rate targets still require the physical Atom.
