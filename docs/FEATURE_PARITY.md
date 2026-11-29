@@ -66,5 +66,5 @@ RAM. None of these can be established by mock API responses alone.
 The optional Windows standalone target reuses the native Qt interface and
 provides folder-based albums, local metadata/SQLite indexing, cover files and
 MP3/FLAC/WAV through WASAPI. The larger feature migration is tracked in
-[Windows standalone](WINDOWS_STANDALONE.md). The Linux appliance path remains
+[Windows app](WINDOWS_APP.md). The Linux appliance path remains
 available and uses MPD/ALSA.

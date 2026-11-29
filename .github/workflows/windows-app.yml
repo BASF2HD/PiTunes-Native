@@ -1,4 +1,4 @@
-name: Windows standalone packages
+name: Windows app
 on:
   push:
     branches: [main]
@@ -6,9 +6,9 @@ on:
       - 'native/**'
       - 'CMakeLists.txt'
       - 'tests/native/**'
-      - 'docs/WINDOWS_STANDALONE.md'
+      - 'docs/WINDOWS_APP.md'
       - 'tools/windows/**'
-      - '.github/workflows/windows-standalone.yml'
+      - '.github/workflows/windows-app.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -79,7 +79,7 @@ jobs:
           $mingw = "$PWD/sdk/Tools/$env:COMPILER/bin"
           $env:Path = "$mingw;$qt/bin;$env:Path"
           New-Item PiTunes -ItemType Directory | Out-Null
-          Copy-Item build/PiTunes.exe, LICENSE, THIRD_PARTY_NOTICES.md, docs/WINDOWS_STANDALONE.md PiTunes
+          Copy-Item build/PiTunes.exe, LICENSE, THIRD_PARTY_NOTICES.md, docs/WINDOWS_APP.md PiTunes
           foreach ($module in @("Core","Gui","Network","Sql","Svg","Widgets")) {
             Copy-Item "$qt/bin/Qt5$module.dll" PiTunes
           }

@@ -404,7 +404,7 @@ temporary WAV library and decoder playback into a silent test sink. This
 exercises the native scan, queue and decode path without a Python or MPD
 service. WASAPI routing and Windows 7 compatibility still require Windows
 testing. The independent ZIP workflow and same-hardware benchmark method are
-recorded in [Windows standalone](WINDOWS_STANDALONE.md).
+recorded in [Windows standalone](WINDOWS_APP.md).
 
 The first Atom follow-up QEMU runs booted successfully but failed playback.
 Instrumented state recorded MPD using `plughw:CARD=Intel,DEV=0`, and an HTTP
@@ -500,7 +500,8 @@ The Windows 7 machine still needs a real startup and audio test.
   `native/backend/AudioEngine.cpp`, `pitunes-backend`, `PITUNES_LOCAL_BACKEND`),
   Windows executable output (`PiTunes.exe` with `native/app/pitunes.rc` icon),
   and added an Inno Setup Windows installer/uninstaller (`tools/windows/PiTunes.iss`)
-  to `.github/workflows/windows-standalone.yml`.
+  and high-resolution `native/app/pitunes.ico` icon to
+  `.github/workflows/windows-app.yml`.
 - Local validation: `build/release/native-tests` (Qt 5.15.19 Release,
   `QT_QPA_PLATFORM=offscreen`) passed 45/45; `tests/test_atom_hardware.py`
   (Python 3.12) passed 10/10. Physical Atom N280 FPS and Wi-Fi connection
