@@ -1,14 +1,14 @@
 [Unit]
-Description=Prefer locally installed Broadcom STA for BCM4312 LP-PHY
-Wants=pitunes-bcm4312-import.service
-After=pitunes-bcm4312-import.service systemd-udev-trigger.service systemd-modules-load.service
+Description=Activate BCM4312 LP-PHY wireless
+Wants=pitunes-bcm4312-import.service pitunes-b43-firmware.service
+After=pitunes-bcm4312-import.service pitunes-b43-firmware.service systemd-udev-trigger.service systemd-modules-load.service
 Before=NetworkManager.service
 ConditionPathExists=/etc/pitunes-pc-image
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/libexec/pitunes-pc/bcm4312-wl
-TimeoutStartSec=8
+ExecStart=/usr/local/libexec/pitunes-pc/hardware-report --configure-bcm4312
+TimeoutStartSec=25
 
 [Install]
 WantedBy=NetworkManager.service

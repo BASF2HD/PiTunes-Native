@@ -1,14 +1,13 @@
 [Unit]
 Description=Install owner-supplied b43 firmware from the boot USB
 RequiresMountsFor=/boot/efi
-ConditionPathExists=/boot/efi/INSTALL-B43/ucode15.fw
+ConditionPathIsDirectory=/boot/efi/INSTALL-B43
 After=systemd-modules-load.service systemd-udev-trigger.service
 Before=pitunes-bcm4312-wl.service NetworkManager.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/libexec/pitunes-pc/hardware-report --install-b43
-ExecStartPost=/bin/sh -c 'if [ -f /lib/firmware/b43/ucode15.fw ] && ! /sbin/modinfo -n wl >/dev/null 2>&1; then /sbin/modprobe -r b43 2>/dev/null || true; /sbin/modprobe b43 || true; fi'
 TimeoutStartSec=20
 
 [Install]

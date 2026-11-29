@@ -166,3 +166,10 @@ firmware. Neither driver selection has been physically verified in PiTunes.
 
 [Debian Broadcom STA](https://packages.debian.org/bookworm/broadcom-sta-dkms)
 [Broadcom licence distributed by Debian](https://metadata.ftp-master.debian.org/changelogs/non-free/b/broadcom-sta/broadcom-sta_6.30.223.271-23_copyright)
+
+For BCM4312 LP-PHY (`14e4:4315`), include `ucode15.fw`,
+`lp0initvals15.fw` and `lp0bsinitvals15.fw` in `INSTALL-B43`. The i386 boot
+service waits for the import and checks whether the adapter already exposes a
+wireless interface. If STA fails it restores the device binding and tries
+b43 with the complete firmware. `b43-install.txt` records import results.
+`pitunes-hardware.txt` also records whether a driver produced an interface.

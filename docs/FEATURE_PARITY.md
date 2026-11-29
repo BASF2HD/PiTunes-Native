@@ -68,3 +68,9 @@ provides folder-based albums, local metadata/SQLite indexing, cover files and
 MP3/FLAC/WAV through WASAPI. The larger feature migration is tracked in
 [Windows app](WINDOWS_APP.md). The Linux appliance path remains
 available and uses MPD/ALSA.
+
+- Auto CoverFlow pacing uses the display refresh limit and the elapsed paint
+  interval. Manual caps retain real-time movement and idle painting stops.
+  Windows installer and ZIP payload parity is checked by the packaging workflow.
+- BCM4312 LP-PHY supports offline firmware repair and per-adapter STA-to-b43
+  fallback on the i386 image. Physical association is still pending.

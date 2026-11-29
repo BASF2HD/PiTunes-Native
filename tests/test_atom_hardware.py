@@ -132,6 +132,65 @@ Simple mixer control 'Auto-Mute Mode',0
             self.assertIn("already installed", report.install_b43(source, destination))
             self.assertEqual((destination / "ucode15.fw").read_bytes(), b"fixture")
 
+    def test_b43_import_repairs_partial_lp_phy_firmware(self):
+        report = self.hardware_report()
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            source = root / "INSTALL-B43"
+            source.mkdir()
+            destination = root / "b43"
+            destination.mkdir()
+            (destination / "ucode15.fw").write_bytes(b"already installed")
+            (source / "lp0initvals15.fw").write_bytes(b"initvals")
+            with self.assertRaisesRegex(RuntimeError, "lp0bsinitvals15"):
+                report.install_b43(source, destination, report.BCM4312_FIRMWARE)
+            (source / "lp0bsinitvals15.fw").write_bytes(b"band initvals")
+            report.install_b43(source, destination, report.BCM4312_FIRMWARE)
+            self.assertEqual((destination / "ucode15.fw").read_bytes(), b"already installed")
+            self.assertEqual((destination / "lp0bsinitvals15.fw").read_bytes(), b"band initvals")
+
+    def test_failed_wl_handoff_reprobes_only_the_bcm4312(self):
+        report = self.hardware_report()
+        with tempfile.TemporaryDirectory() as name:
+            pci = Path(name)
+            device = pci / "devices/0000:05:00.0"
+            device.mkdir(parents=True)
+            bridge = pci / "drivers/b43-pci-bridge"
+            bridge.mkdir(parents=True)
+            (device / "driver").symlink_to(bridge)
+            (device / "vendor").write_text("0x14e4")
+            (device / "device").write_text("0x4315")
+            (device / "driver_override").write_text("(null)\n")
+            module = pci / "wl.ko"
+            module.touch()
+            firmware = pci / "firmware"
+            firmware.mkdir()
+            for file in report.BCM4312_FIRMWARE:
+                (firmware / file).write_bytes(b"fixture")
+            actions = []
+            write = Path.write_text
+
+            def sysfs(path, value, *args, **kwargs):
+                if path.parent == bridge:
+                    self.assertEqual(value, device.name + "\n")
+                    actions.append(path.name)
+                    if path.name == "unbind":
+                        (device / "driver").unlink()
+                    else:
+                        (device / "driver").symlink_to(bridge)
+                        if actions.count("bind") == 2:
+                            (device / "ssb0:0/net/wlan0/wireless").mkdir(parents=True)
+                    return len(value)
+                return write(path, value, *args, **kwargs)
+
+            with patch.object(report, "run", return_value=str(module)), \
+                    patch.object(report, "load_module", side_effect=[False, True]) as load, \
+                    patch.object(Path, "write_text", sysfs), patch("builtins.print"):
+                self.assertTrue(report.configure_bcm4312(pci, firmware))
+            self.assertEqual(actions, ["unbind", "bind", "unbind", "bind"])
+            self.assertEqual([call.args[0] for call in load.call_args_list], ["wl", "b43"])
+            self.assertEqual((device / "driver_override").read_text().strip(), "")
+
     def test_wl_import_checks_kernel_alias_and_preserves_existing_driver(self):
         report = self.hardware_report()
         release = "6.1.0-100-686-pae"

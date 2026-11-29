@@ -12,9 +12,11 @@ import sys
 import tempfile
 
 BOOT = Path("/boot/efi")
+BCM4312_FIRMWARE = {"ucode15.fw", "lp0initvals15.fw", "lp0bsinitvals15.fw"}
 UNITS = (
     "lightdm.service", "pitunes-api.service", "mpd.service",
     "NetworkManager.service", "pitunes-mount.service", "nginx.service",
+    "pitunes-b43-firmware.service", "pitunes-bcm4312-import.service", "pitunes-bcm4312-wl.service",
 )
 MPD_EVENTS = {
     "audio-output-open-failed": r"failed to open (?:ALSA|audio|.*audio output|.*ALSA device)",
@@ -138,6 +140,11 @@ def collect():
     yield "wl loaded: " + str(Path("/sys/module/wl").exists())
     yield "b43 loaded: " + str(Path("/sys/module/b43").exists())
     yield "b43 ucode15 file present: " + str(any(Path("/lib/firmware").glob("b43*/ucode15.fw*")))
+    if bcm4312_present():
+        activation = run("journalctl", "-b", "-u", "pitunes-bcm4312-wl.service", "--no-pager", "-o", "cat")
+        for line in activation.splitlines():
+            if re.fullmatch(r"BCM4312 [A-Za-z0-9 .,:_-]{1,160}", line):
+                yield line
     for rfkill in sorted(Path("/sys/class/rfkill").glob("rfkill*")):
         if read(rfkill / "type") == "wlan":
             blocks = [read(rfkill / name) for name in ("soft", "hard")]
@@ -193,20 +200,20 @@ def collect():
         yield f"{key}: {count}"
 
 
-def install_b43(source, destination):
+def install_b43(source, destination, required=frozenset({"ucode15.fw"})):
     if source.is_symlink() or not source.is_dir():
         raise RuntimeError("INSTALL-B43 must be a directory of extracted firmware.")
-    if destination.exists() or destination.is_symlink():
-        if (destination / "ucode15.fw").is_file():
-            return "b43 firmware is already installed. Remove INSTALL-B43 from the boot partition."
-        raise RuntimeError("Existing b43 firmware directory is incomplete. Preserve it and repair it from Debian Live.")
-
-    files = sorted(
-        file for file in source.iterdir()
-        if not (file.name == ".DS_Store" or file.name.startswith("._"))
-    )
-    if not 1 <= len(files) <= 128 or not any(file.name == "ucode15.fw" for file in files):
-        raise RuntimeError("INSTALL-B43 must include ucode15.fw and its matching firmware files.")
+    if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
+        raise RuntimeError("The b43 firmware destination is not a regular directory.")
+    existing = {entry.name for entry in destination.glob("*.fw")
+                if entry.is_file() and not entry.is_symlink() and entry.stat().st_size > 0}
+    if required <= existing:
+        return "b43 firmware is already installed."
+    files = sorted(file for file in source.iterdir()
+                   if not (file.name == ".DS_Store" or file.name.startswith("._")))
+    if not 1 <= len(files) <= 128 or not required <= existing | {file.name for file in files}:
+        raise RuntimeError("INSTALL-B43 is missing firmware files: " +
+                           ", ".join(sorted(required - existing - {file.name for file in files})))
     total = 0
     for file in files:
         info = file.lstat()
@@ -228,13 +235,115 @@ def install_b43(source, destination):
             target = staged / file.name
             target.write_bytes(payload)
             target.chmod(0o644)
-        staged.rename(destination)
-    return "b43 firmware installed. Remove INSTALL-B43 and restart PiTunes to load it."
+        if not destination.exists():
+            staged.rename(destination)
+        else:
+            for file in staged.iterdir():
+                target = destination / file.name
+                if not target.exists() and not target.is_symlink():
+                    file.rename(target)
+    if not all((destination / name).is_file() and not (destination / name).is_symlink()
+               and (destination / name).stat().st_size > 0 for name in required):
+        raise RuntimeError("An invalid existing b43 firmware file must be repaired from Linux Live.")
+    return "b43 firmware installed. Remove INSTALL-B43 from the boot partition."
 
 
-def bcm4312_present(devices=Path("/sys/bus/pci/devices")):
-    return any(read(device / "vendor") == "0x14e4" and read(device / "device") == "0x4315"
-               for device in devices.iterdir())
+def bcm4312_devices(pci=Path("/sys/bus/pci")):
+    return [device for device in (pci / "devices").glob("*")
+            if read(device / "vendor") == "0x14e4" and read(device / "device") == "0x4315"]
+
+
+def bcm4312_present():
+    return bool(bcm4312_devices())
+
+
+def load_module(name):
+    try:
+        subprocess.run(["modprobe", name], check=True, capture_output=True, timeout=7)
+        return True
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return False
+
+
+def configure_bcm4312(pci=Path("/sys/bus/pci"), firmware=Path("/lib/firmware/b43")):
+    devices = bcm4312_devices(pci)
+    if not devices:
+        return True
+    wl = run("modinfo", "-n", "wl")
+    usable = True
+    for device in devices:
+        original = (device / "driver").resolve().name if (device / "driver").is_symlink() else ""
+        if original not in ("", "b43-pci-bridge", "ssb", "wl"):
+            continue
+
+        def driver():
+            path = device / "driver"
+            return path.resolve().name if path.is_symlink() else ""
+
+        def wifi_ready():
+            return any((entry / "wireless").is_dir() or (entry / "phy80211").is_dir()
+                       for entry in device.rglob("net/*"))
+
+        def bind(name, action):
+            (pci / "drivers" / name / action).write_text(device.name + "\n")
+
+        if wifi_ready():
+            print("BCM4312 already has a wireless interface.", flush=True)
+            continue
+        if wl and Path(wl).is_file():
+            override = device / "driver_override"
+            previous = read(override)
+            try:
+                override.write_text("wl\n")
+                if original and original != "wl":
+                    bind(original, "unbind")
+                if load_module("wl"):
+                    if driver() != "wl":
+                        bind("wl", "bind")
+                    if wifi_ready():
+                        print("BCM4312 activated with wl.", flush=True)
+                        continue
+            except OSError as error:
+                print(f"BCM4312 wl handoff failed: {error.strerror}.", flush=True)
+            finally:
+                try:
+                    override.write_text((previous if previous != "(null)" else "") + "\n")
+                except OSError as error:
+                    print(f"BCM4312 could not restore driver selection: {error.strerror}.", flush=True)
+
+            print("BCM4312 wl did not produce an interface. Restoring the kernel driver.", flush=True)
+            try:
+                if driver() == "wl":
+                    bind("wl", "unbind")
+                if original and original != "wl" and not driver():
+                    bind(original, "bind")
+            except OSError as error:
+                print(f"BCM4312 failed to restore its previous driver: {error.strerror}.", flush=True)
+
+        missing = sorted(name for name in BCM4312_FIRMWARE
+                         if not any((firmware / (name + suffix)).is_file() for suffix in ("", ".xz", ".zst")))
+        if missing:
+            print("BCM4312 b43 firmware missing: " + ", ".join(missing), flush=True)
+            usable = False
+            continue
+        if not wifi_ready():
+            try:
+                if not load_module("b43"):
+                    raise RuntimeError("could not load b43")
+                current = driver()
+                bridge = current if current in ("ssb", "b43-pci-bridge") else "b43-pci-bridge"
+                if current in ("ssb", "b43-pci-bridge"):
+                    bind(current, "unbind")
+                # A firmware-load failure can leave an attached PCI bridge
+                # with no SSB Wi-Fi interface. Rebind only this adapter.
+                if not driver():
+                    bind(bridge, "bind")
+            except (OSError, RuntimeError) as error:
+                print(f"BCM4312 b43 probe failed: {error}.", flush=True)
+        ready = wifi_ready()
+        print("BCM4312 activated with b43." if ready else "BCM4312 b43 probe left no wireless interface.", flush=True)
+        usable &= ready
+    return usable
 
 
 def install_wl(source, modules, release):
@@ -280,6 +389,8 @@ def install_wl(source, modules, release):
 
 
 def main():
+    if sys.argv[1:] == ["--configure-bcm4312"]:
+        sys.exit(0 if configure_bcm4312() else 1)
     destination = boot_partition()
     failed = False
     if sys.argv[1:] == ["--install-wl"]:
@@ -297,7 +408,8 @@ def main():
         try:
             if not Path("/sys/module/b43").is_dir() and not bcm4312_present():
                 raise RuntimeError("The b43 driver is absent. Verify the PCI ID and select the matching firmware.")
-            report = install_b43(destination / "INSTALL-B43", Path("/lib/firmware/b43")) + "\n"
+            required = BCM4312_FIRMWARE if bcm4312_present() else {"ucode15.fw"}
+            report = install_b43(destination / "INSTALL-B43", Path("/lib/firmware/b43"), required) + "\n"
         except (OSError, RuntimeError) as error:
             failed = True
             report = str(error) + "\n"

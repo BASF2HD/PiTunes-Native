@@ -519,3 +519,30 @@ The Windows 7 machine still needs a real startup and audio test.
 - Updated `backend/server.py` and `native/backend/Backend.cpp` to prefer
   embedded track artwork over folder images (`cover.jpg`/`folder.jpg`),
   falling back to folder art only when no embedded artwork is present.
+
+## CoverFlow pacing, Windows payload parity and BCM4312 fallback
+
+Auto now caps to the display refresh while scheduling one outstanding frame.
+Render and event dispatch time count against the interval. A slow paint can
+request a new frame without paying an additional full software delay. The CPU
+motion path precomputes inverse perspective by column and paints an
+untransformed scratch tile. Static artwork and the existing position and
+reflection geometry are preserved. The development-host comparison at
+1024×600 measured mean widget paint at 2.58–2.66 ms with the new raster path
+versus 2.87–2.97 ms at 5d9485e. The target Windows 7 and Linux Atom frame rates
+need physical measurement.
+
+The Windows setup uses the same build payload as the portable ZIP. CI now
+installs the setup package in a disposable directory, checks payload hashes
+and starts both forms. The optional post-install launch uses the original
+user, and detailed monitoring reports the application build and display scale.
+
+The BCM4312 boot service now waits for the firmware and STA imports. It can
+restore the previous binding if STA load or probe fails, then re-probe the
+affected PCI bridge using the complete LP-PHY firmware. No other wireless
+adapter's kernel module is unloaded. Firmware import can repair a partially
+populated LP-PHY directory while preserving existing files. The offline
+bundle and real adapter connection remain separate from the public image
+build. The [Windows 7 photo measurements](benchmarks/atom-n280-i386.md) and
+target [wireless firmware instructions](ATOM_HARDWARE.md) document the
+validation boundary.
