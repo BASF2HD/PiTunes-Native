@@ -2,7 +2,9 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QOffscreenSurface>
 #include <QOpenGLContext>
+#include <QOpenGLFramebufferObject>
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QScreen>
@@ -40,20 +42,39 @@ void drawProjected(QPainter &painter, const QImage &image, const QPolygonF &quad
     painter.restore();
 }
 
+bool isSoftwareGlRenderer(const char *renderer) {
+    if (!renderer || !*renderer) return true;
+    const QString name = QString::fromLatin1(renderer).toLower();
+    return name.contains("llvmpipe") || name.contains("softpipe") ||
+           name.contains("swrast") || name.contains("gdi generic") ||
+           name.contains("945gm") || name.contains("gma");
+}
+
 bool shouldTryGpuViewport() {
+#ifdef Q_OS_WIN
+    return false;
+#else
     if (qEnvironmentVariableIsSet("PITUNES_SOFTWARE_RENDER") ||
         QCoreApplication::testAttribute(Qt::AA_UseSoftwareOpenGL)) {
         return false;
     }
     const auto platform = QGuiApplication::platformName().toLower();
-    return platform != "offscreen" && platform != "minimal" && platform != "minimalegl";
-}
-
-bool isSoftwareGlRenderer(const char *renderer) {
-    if (!renderer || !*renderer) return true;
-    const QString name = QString::fromLatin1(renderer).toLower();
-    return name.contains("llvmpipe") || name.contains("softpipe") ||
-           name.contains("swrast") || name.contains("gdi generic");
+    if (platform == "offscreen" || platform == "minimal" || platform == "minimalegl") return false;
+    QOffscreenSurface surface;
+    surface.create();
+    if (!surface.isValid()) return false;
+    QOpenGLContext ctx;
+    if (!ctx.create() || !ctx.makeCurrent(&surface)) return false;
+    const auto fmt = ctx.format();
+    const bool hasFbo = QOpenGLFramebufferObject::hasOpenGLFramebufferObjects();
+    using GlGetStringFn = const unsigned char *(*)(unsigned int);
+    constexpr unsigned int kGlRenderer = 0x1F01u;
+    auto getString = reinterpret_cast<GlGetStringFn>(ctx.getProcAddress("glGetString"));
+    const char *renderer = getString ? reinterpret_cast<const char *>(getString(kGlRenderer)) : nullptr;
+    const bool ok = fmt.majorVersion() >= 2 && hasFbo && !isSoftwareGlRenderer(renderer);
+    ctx.doneCurrent();
+    return ok;
+#endif
 }
 
 class GlViewport final : public QOpenGLWidget {
