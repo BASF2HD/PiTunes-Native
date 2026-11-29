@@ -154,7 +154,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     m_artwork = new ArtworkCache(m_api, playerArtworkBudgetMiB(), this);
     m_flow = new CoverFlowWidget(m_library, m_artwork, this);
     m_flow->setAnimationMode(mode);
-    m_flow->setFrameRate(preferences.value("native/animationFrameRate", 30).toInt());
+    m_flow->setFrameRate(preferences.value("native/animationFrameRate", 0).toInt());
     m_monitor = new PerformanceMonitor(m_flow, this);
     m_flow->installEventFilter(this);
     const CaptionFontSizes defaults;

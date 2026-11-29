@@ -219,6 +219,50 @@ QJsonObject song(const QSqlQuery &q) {
 }
 
 const char joinedTracks[] = "SELECT t.*,a.title,a.year FROM tracks t JOIN albums a ON a.id=t.album_id";
+
+#ifdef Q_OS_WIN
+const GUID kMfNullGuid{};
+const GUID kMfMtMajorType{0x48eba18e, 0xf8c9, 0x4687, {0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}};
+const GUID kMfMtSubtype{0xf7e34c9a, 0x42e8, 0x4714, {0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}};
+const GUID kMfMediaTypeAudio{0x73647561, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+const GUID kMfAudioFormatFloat{0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
+const GUID kMfMtAudioNumChannels{0x37e48bf5, 0x645e, 0x4c5b, {0x89, 0xde, 0xad, 0xa9, 0xe2, 0x9b, 0x69, 0x6a}};
+const GUID kMfMtAudioSampleRate{0x5faeeae7, 0x0290, 0x4c31, {0x9e, 0x8a, 0xc5, 0x34, 0xf6, 0x8d, 0x9d, 0xba}};
+const GUID kMfPdDuration{0x6c990d33, 0xbb8e, 0x477a, {0x85, 0x98, 0x0d, 0x5d, 0x96, 0xcd, 0xd8, 0x8a}};
+constexpr DWORD kMfFirstAudioStream = 0xFFFFFFFDu;
+constexpr DWORD kMfMediaSource = 0xFFFFFFFFu;
+constexpr DWORD kMfEndOfStream = 0x00000002u;
+constexpr ULONG kMfVersion = 0x00020070u;
+constexpr DWORD kMfStartupLite = 0x0001u;
+
+struct MfApi {
+    using StartupFn = HRESULT(WINAPI *)(ULONG, DWORD);
+    using ShutdownFn = HRESULT(WINAPI *)();
+    using CreateMediaTypeFn = HRESULT(WINAPI *)(IMFMediaType **);
+    using CreateReaderFn = HRESULT(WINAPI *)(LPCWSTR, IMFAttributes *, IMFSourceReader **);
+    StartupFn startup = nullptr;
+    ShutdownFn shutdown = nullptr;
+    CreateMediaTypeFn createMediaType = nullptr;
+    CreateReaderFn createReader = nullptr;
+    bool loaded = false;
+
+    MfApi() {
+        HMODULE plat = LoadLibraryW(L"mfplat.dll");
+        HMODULE rw = LoadLibraryW(L"mfreadwrite.dll");
+        if (!plat || !rw) return;
+        startup = reinterpret_cast<StartupFn>(GetProcAddress(plat, "MFStartup"));
+        shutdown = reinterpret_cast<ShutdownFn>(GetProcAddress(plat, "MFShutdown"));
+        createMediaType = reinterpret_cast<CreateMediaTypeFn>(GetProcAddress(plat, "MFCreateMediaType"));
+        createReader = reinterpret_cast<CreateReaderFn>(GetProcAddress(rw, "MFCreateSourceReaderFromURL"));
+        loaded = startup && shutdown && createMediaType && createReader;
+    }
+};
+
+const MfApi &mf() {
+    static const MfApi api;
+    return api;
+}
+#endif
 }
 
 struct Backend::Data {
@@ -281,8 +325,8 @@ struct Backend::Data {
                 data->mfOffset = 0;
                 DWORD flags = 0;
                 IMFSample *sample = nullptr;
-                const HRESULT hr = data->mfReader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, nullptr, &sample);
-                if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) || !sample) {
+                const HRESULT hr = data->mfReader->ReadSample(kMfFirstAudioStream, 0, nullptr, &flags, nullptr, &sample);
+                if (FAILED(hr) || (flags & kMfEndOfStream) || !sample) {
                     if (sample) sample->Release();
                     std::memset(out + written * ch, 0, (count - written) * ch * sizeof(float));
                     data->eof.store(true, std::memory_order_release);
@@ -349,7 +393,7 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
 Backend::~Backend() {
     stop();
 #ifdef Q_OS_WIN
-    if (m_data->mfStarted) MFShutdown();
+    if (m_data->mfStarted && mf().shutdown) mf().shutdown();
 #endif
     if (m_data->haveContext) ma_context_uninit(&m_data->context);
 }
@@ -380,17 +424,15 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
         QString trackPath;
         {
             Database db(m_index);
+            const int albumId = QUrlQuery(url).queryItemValue("album_id").toInt();
+            QSqlQuery tq(db.connection);
+            tq.prepare("SELECT file FROM tracks WHERE album_id=? ORDER BY track,title LIMIT 1");
+            tq.addBindValue(albumId);
+            if (tq.exec() && tq.next()) trackPath = tq.value(0).toString();
             QSqlQuery q(db.connection);
             q.prepare("SELECT art FROM albums WHERE id=?");
-            const int albumId = QUrlQuery(url).queryItemValue("album_id").toInt();
             q.addBindValue(albumId);
             if (q.exec() && q.next()) path = q.value(0).toString();
-            if (path.isEmpty()) {
-                QSqlQuery tq(db.connection);
-                tq.prepare("SELECT file FROM tracks WHERE album_id=? ORDER BY track,title LIMIT 1");
-                tq.addBindValue(albumId);
-                if (tq.exec() && tq.next()) trackPath = tq.value(0).toString();
-            }
         }
         auto *watcher = new QFutureWatcher<QByteArray>(this);
         connect(watcher, &QFutureWatcher<QByteArray>::finished, this, [watcher, callback = std::move(callback)] {
@@ -399,12 +441,16 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
             callback(bytes, bytes.isEmpty() ? QString("No album artwork.") : QString());
         });
         watcher->setFuture(QtConcurrent::run([path, trackPath] {
+            if (!trackPath.isEmpty()) {
+                const auto embedded = embeddedArt(trackPath);
+                if (!embedded.isEmpty()) return embedded;
+            }
             if (!path.isEmpty()) {
                 QFile file(path);
                 return file.size() > 0 && file.size() <= 4 * 1024 * 1024 && file.open(QIODevice::ReadOnly)
                     ? file.read(4 * 1024 * 1024 + 1) : QByteArray();
             }
-            return embeddedArt(trackPath);
+            return QByteArray();
         }));
         return;
     }
@@ -562,7 +608,7 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             PROPVARIANT pos{};
             pos.vt = VT_I8;
             pos.hVal.QuadPart = LONGLONG(targetSec * 10000000.0);
-            seekOk = SUCCEEDED(m_data->mfReader->SetCurrentPosition(GUID_NULL, pos));
+            seekOk = SUCCEEDED(m_data->mfReader->SetCurrentPosition(kMfNullGuid, pos));
         } else
 #endif
         {
@@ -632,24 +678,24 @@ void Backend::play(int position) {
     double decodedSeconds = d.track["duration"].toDouble();
 #ifdef Q_OS_WIN
     if (QFileInfo(file).suffix().toLower() == "m4a") {
-        if (!d.mfStarted) d.mfStarted = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
+        if (!d.mfStarted && mf().loaded) d.mfStarted = SUCCEEDED(mf().startup(kMfVersion, kMfStartupLite));
         IMFSourceReader *reader = nullptr;
         IMFMediaType *reqType = nullptr, *outType = nullptr;
         bool ok = d.mfStarted &&
-            SUCCEEDED(MFCreateSourceReaderFromURL(reinterpret_cast<const wchar_t *>(file.utf16()), nullptr, &reader)) &&
-            SUCCEEDED(MFCreateMediaType(&reqType)) &&
-            SUCCEEDED(reqType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) &&
-            SUCCEEDED(reqType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float)) &&
-            SUCCEEDED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, reqType)) &&
-            SUCCEEDED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &outType));
+            SUCCEEDED(mf().createReader(reinterpret_cast<const wchar_t *>(file.utf16()), nullptr, &reader)) &&
+            SUCCEEDED(mf().createMediaType(&reqType)) &&
+            SUCCEEDED(reqType->SetGUID(kMfMtMajorType, kMfMediaTypeAudio)) &&
+            SUCCEEDED(reqType->SetGUID(kMfMtSubtype, kMfAudioFormatFloat)) &&
+            SUCCEEDED(reader->SetCurrentMediaType(kMfFirstAudioStream, nullptr, reqType)) &&
+            SUCCEEDED(reader->GetCurrentMediaType(kMfFirstAudioStream, &outType));
         if (reqType) reqType->Release();
         UINT32 ch = 0, sr = 0;
-        if (ok && SUCCEEDED(outType->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &ch)) &&
-            SUCCEEDED(outType->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr)) && ch > 0 && sr > 0) {
+        if (ok && SUCCEEDED(outType->GetUINT32(kMfMtAudioNumChannels, &ch)) &&
+            SUCCEEDED(outType->GetUINT32(kMfMtAudioSampleRate, &sr)) && ch > 0 && sr > 0) {
             d.channels = ch;
             d.sampleRate = sr;
             PROPVARIANT dur{};
-            if (SUCCEEDED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &dur)) &&
+            if (SUCCEEDED(reader->GetPresentationAttribute(kMfMediaSource, kMfPdDuration, &dur)) &&
                 dur.vt == VT_UI8) {
                 decodedSeconds = dur.uhVal.QuadPart / 10000000.0;
             }

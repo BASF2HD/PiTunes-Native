@@ -1472,6 +1472,7 @@ def get_art_file(query):
     album_artist = ""
     album_cache_key = ""
 
+    folder_art_path = None
     if album_id and str(album_id).isdigit():
         revision = query.get("rev", [""])[0] or "current"
         album_cache_key = cache_key(f"album-art:{album_id}:rev:{revision}")
@@ -1484,11 +1485,12 @@ def get_art_file(query):
             album_artist = item.get("albumArtist") or item.get("artist") or ""
         art_source = lib_queries.album_art_source(int(album_id))
         if art_source:
-            art_path = Path(art_source)
-            if art_path.is_absolute() and art_path.is_file():
-                return thumb_from_file(art_path, cache_key(f"folder-art:{art_path}"), max_px)
-            uri = art_source
-        else:
+            candidate = Path(art_source)
+            if candidate.is_absolute() and candidate.is_file():
+                folder_art_path = candidate
+            else:
+                uri = art_source
+        if not uri:
             uri = lib_queries.album_first_track_path(int(album_id)) or uri
 
     if album and not uri:
@@ -1498,8 +1500,14 @@ def get_art_file(query):
                 album_title = item.get("title", "") or album
                 album_artist = item.get("albumArtist") or item.get("artist") or ""
                 uri = lib_queries.album_first_track_path(int(item["id"]))
-        uri = find_album_first_file(album)
+        if not uri:
+            uri = find_album_first_file(album)
 
+    embedded = embedded_thumb_from_track(uri, max_px, preferred_key=album_cache_key or None)
+    if embedded:
+        return embedded
+    if folder_art_path and folder_art_path.is_file():
+        return thumb_from_file(folder_art_path, cache_key(f"folder-art:{folder_art_path}"), max_px)
     if uri:
         try:
             track_path = safe_music_path(uri)
@@ -1508,9 +1516,6 @@ def get_art_file(query):
                 return thumb_from_file(folder_art, cache_key(f"folder-art:{folder_art}"), max_px)
         except ApiError:
             pass
-    embedded = embedded_thumb_from_track(uri, max_px, preferred_key=album_cache_key or None)
-    if embedded:
-        return embedded
     if not album_title and uri:
         album_title = Path(uri).parent.name or Path(uri).stem
     return virtual_cover_file(album_title, album_artist, max_px)

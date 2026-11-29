@@ -422,8 +422,10 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             emit animationModeChanged(AnimationMode(modes->itemData(index).toInt()));
         });
         auto *rate = comboBox(system);
+        rate->addItem("Auto (Dynamic)", 0);
         for (const int fps : {15, 20, 30, 60}) rate->addItem(QString("%1 FPS").arg(fps), fps);
-        rate->setCurrentIndex(rate->findData(animationFrameRate));
+        const int rateIdx = rate->findData(animationFrameRate);
+        rate->setCurrentIndex(rateIdx >= 0 ? rateIdx : 0);
         rate->setEnabled(!forceReducedMotion && animation != AnimationMode::Off);
         system->addRow("CoverFlow frame limit", rate);
         connect(rate, QOverload<int>::of(&QComboBox::activated), this, [this, rate](int index) {

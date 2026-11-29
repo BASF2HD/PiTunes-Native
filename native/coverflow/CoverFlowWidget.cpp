@@ -1,9 +1,14 @@
 #include "CoverFlowWidget.h"
+#include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QOpenGLContext>
+#include <QOpenGLWidget>
 #include <QPainter>
+#include <QScreen>
 #include <QTouchEvent>
 #include <QWheelEvent>
+#include <QWindow>
 #include <QVarLengthArray>
 #include <memory>
 #include <QtMath>
@@ -34,6 +39,59 @@ void drawProjected(QPainter &painter, const QImage &image, const QPolygonF &quad
     painter.drawImage(QPointF(0, 0), image);
     painter.restore();
 }
+
+bool shouldTryGpuViewport() {
+    if (qEnvironmentVariableIsSet("PITUNES_SOFTWARE_RENDER") ||
+        QCoreApplication::testAttribute(Qt::AA_UseSoftwareOpenGL)) {
+        return false;
+    }
+    const auto platform = QGuiApplication::platformName().toLower();
+    return platform != "offscreen" && platform != "minimal" && platform != "minimalegl";
+}
+
+bool isSoftwareGlRenderer(const char *renderer) {
+    if (!renderer || !*renderer) return true;
+    const QString name = QString::fromLatin1(renderer).toLower();
+    return name.contains("llvmpipe") || name.contains("softpipe") ||
+           name.contains("swrast") || name.contains("gdi generic");
+}
+
+class GlViewport final : public QOpenGLWidget {
+public:
+    GlViewport(CoverFlowWidget *owner, std::function<void(QPainter &)> paintCb,
+               std::function<void()> fallbackCb)
+        : QOpenGLWidget(owner), m_paint(std::move(paintCb)), m_fallback(std::move(fallbackCb)) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setFocusPolicy(Qt::NoFocus);
+        setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
+    }
+
+protected:
+    void initializeGL() override {
+        auto *ctx = QOpenGLContext::currentContext();
+#ifdef Q_OS_WIN
+        using GlGetStringFn = const unsigned char *(__stdcall *)(unsigned int);
+#else
+        using GlGetStringFn = const unsigned char *(*)(unsigned int);
+#endif
+        constexpr unsigned int kGlRenderer = 0x1F01u;
+        auto getString = ctx ? reinterpret_cast<GlGetStringFn>(ctx->getProcAddress("glGetString")) : nullptr;
+        const char *renderer = getString ? reinterpret_cast<const char *>(getString(kGlRenderer)) : nullptr;
+        if (isSoftwareGlRenderer(renderer)) {
+            QTimer::singleShot(0, this, [cb = m_fallback] { cb(); });
+        }
+    }
+
+    void paintGL() override {
+        QPainter painter(this);
+        m_paint(painter);
+    }
+
+private:
+    std::function<void(QPainter &)> m_paint;
+    std::function<void()> m_fallback;
+};
 }
 
 CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWidget *parent)
@@ -42,6 +100,14 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
     setFocusPolicy(Qt::StrongFocus); setAttribute(Qt::WA_AcceptTouchEvents);
     setAttribute(Qt::WA_OpaquePaintEvent);
     setMinimumSize(240, 150); setAccessibleName("Album CoverFlow");
+    if (shouldTryGpuViewport()) {
+        m_glViewport = new GlViewport(
+            this,
+            [this](QPainter &painter) { paintScene(painter); },
+            [this] { disableGpuViewport(); });
+        m_glViewport->setGeometry(rect());
+        m_glViewport->lower();
+    }
     updateCaptionLayout();
     m_timer.setTimerType(Qt::PreciseTimer);
     setAnimationMode(AnimationMode::Full);
@@ -66,24 +132,24 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
         m_wheelRemainder = 0.;
         m_wheelAxis = 0;
         settle();
-        update();
+        requestRepaint();
     });
     connect(model, &QAbstractItemModel::rowsInserted, this, [this] {
         if (m_startup.libraryMs < 0) m_startup.libraryMs = m_startupClock.elapsed();
         updateCaption();
         prefetch();
-        update();
+        requestRepaint();
     });
     connect(model, &LibraryModel::pageResponseReceived, this, [this] {
         if (m_startup.firstResponseMs < 0) m_startup.firstResponseMs = m_startupClock.elapsed();
     });
-    connect(model, &LibraryModel::pageLoaded, this, QOverload<>::of(&CoverFlowWidget::update));
-    connect(model, &LibraryModel::error, this, [this](const QString &) { update(); });
+    connect(model, &LibraryModel::pageLoaded, this, [this] { requestRepaint(); });
+    connect(model, &LibraryModel::error, this, [this](const QString &) { requestRepaint(); });
     connect(artwork, &ArtworkCache::ready, this, [this](const QString &key) {
         m_sides.remove(key + 'L');
         m_sides.remove(key + 'R');
         if (m_timer.isActive()) return;
-        update();
+        requestRepaint();
         emit artworkBackdropChanged();
     });
 }
@@ -170,13 +236,15 @@ void CoverFlowWidget::select(int index, bool animate) {
         m_target = index;
         m_clock.restart();
         if (!m_timer.isActive()) {
+            m_dynamicFps = screenMaxFps();
+            applyTimerInterval(m_frameRate == 0 ? m_dynamicFps : m_frameRate);
             m_timer.start();
             if (m_sampleFrames) m_activeFrameWindow.start();
         }
     } else {
         m_target = index;
         settle();
-        update();
+        requestRepaint();
     }
     if (changed) emit selectionChanged(index);
 }
@@ -209,17 +277,65 @@ void CoverFlowWidget::setAnimationMode(AnimationMode mode) {
     setFrameRate(m_frameRate);
     if (reducedMotion() && m_timer.isActive()) {
         settle();
-        update();
+        requestRepaint();
         emit navigationSettled();
     } else {
         prefetch();
-        update();
+        requestRepaint();
         emit artworkBackdropChanged();
     }
 }
 void CoverFlowWidget::setFrameRate(int framesPerSecond) {
-    m_frameRate = framesPerSecond == 15 || framesPerSecond == 20 || framesPerSecond == 60 ? framesPerSecond : 30;
-    m_timer.setInterval(qRound(1000. / m_frameRate));
+    if (framesPerSecond == 0 || framesPerSecond == 15 || framesPerSecond == 20 ||
+        framesPerSecond == 30 || framesPerSecond == 60) {
+        m_frameRate = framesPerSecond;
+    } else {
+        m_frameRate = 0;
+    }
+    m_dynamicFps = screenMaxFps();
+    applyTimerInterval(m_frameRate == 0 ? m_dynamicFps : m_frameRate);
+}
+
+int CoverFlowWidget::screenMaxFps() const {
+    const auto *win = window();
+    const auto *scr = (win && win->windowHandle()) ? win->windowHandle()->screen() : QGuiApplication::primaryScreen();
+    const double hz = scr ? scr->refreshRate() : 60.0;
+    return hz > 1.0 ? qBound(30, qRound(hz), 120) : 60;
+}
+
+void CoverFlowWidget::applyTimerInterval(int fps) {
+    const int clamped = qBound(15, fps, 120);
+    m_timer.setInterval(qMax(1, qRound(1000.0 / clamped)));
+}
+
+void CoverFlowWidget::adaptFrameRate(qint64 drawNs) {
+    if (m_frameRate != 0 || drawNs <= 0) return;
+    const int maxFps = screenMaxFps();
+    const double paintMs = drawNs / 1.e6;
+    const double budgetMs = 1000.0 / qMax(15, m_dynamicFps);
+    int nextFps = m_dynamicFps;
+    if (paintMs > budgetMs * 0.80) {
+        nextFps = qBound(15, qFloor(900.0 / qMax(1.0, paintMs)), maxFps);
+    } else if (paintMs < budgetMs * 0.50 && m_dynamicFps < maxFps) {
+        nextFps = qMin(maxFps, m_dynamicFps + 10);
+    }
+    if (nextFps != m_dynamicFps) {
+        m_dynamicFps = nextFps;
+        applyTimerInterval(m_dynamicFps);
+    }
+}
+
+void CoverFlowWidget::requestRepaint() {
+    if (m_glViewport && m_glViewport->isVisible()) m_glViewport->update();
+    else update();
+}
+
+void CoverFlowWidget::disableGpuViewport() {
+    if (!m_glViewport) return;
+    m_glViewport->hide();
+    m_glViewport->deleteLater();
+    m_glViewport = nullptr;
+    update();
 }
 
 void CoverFlowWidget::setFrameSampling(bool enabled) {
@@ -304,17 +420,22 @@ void CoverFlowWidget::prefetch() {
 }
 void CoverFlowWidget::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
+    if (m_glViewport) m_glViewport->setGeometry(rect());
     updateCaptionLayout();
     prefetch();
     emit captionLayoutChanged();
 }
 void CoverFlowWidget::paintEvent(QPaintEvent *) {
+    if (m_glViewport && m_glViewport->isVisible()) return;
+    QPainter painter(this);
+    paintScene(painter);
+}
+void CoverFlowWidget::paintScene(QPainter &painter) {
     ++m_paints;
     QElapsedTimer drawTime;
-    if (m_sampleFrames && m_timer.isActive()) drawTime.start();
-    QPainter painter(this);
+    if ((m_sampleFrames || m_frameRate == 0) && m_timer.isActive()) drawTime.start();
     painter.fillRect(rect(), Qt::black);
-    const bool smooth = !animating();
+    const bool smooth = !animating() || m_glViewport != nullptr;
     painter.setRenderHint(QPainter::Antialiasing, smooth);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
     if (m_model->rowCount() == 0) {
@@ -362,12 +483,19 @@ void CoverFlowWidget::paintEvent(QPaintEvent *) {
     painter.end();
     if (drawTime.isValid()) {
         const auto ns = drawTime.nsecsElapsed();
-        ++m_frames.count;
-        m_frames.totalNs += ns;
-        m_frames.peakNs = qMax(m_frames.peakNs, ns);
+        if (m_sampleFrames) {
+            ++m_frames.count;
+            m_frames.totalNs += ns;
+            m_frames.peakNs = qMax(m_frames.peakNs, ns);
+        }
+        adaptFrameRate(ns);
     }
 }
 void CoverFlowWidget::repaintMotion() {
+    if (m_glViewport && m_glViewport->isVisible()) {
+        m_glViewport->update();
+        return;
+    }
     const int reflectionBottom = qCeil(coverTop() + coverSize() * 1.505) + 2;
     const QRect picture(0, 0, width(), qMin(height(), reflectionBottom));
     update(QRegion(picture) | captionRect());

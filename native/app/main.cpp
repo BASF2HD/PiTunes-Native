@@ -22,10 +22,12 @@ int main(int argc, char **argv) {
     parser.addOption({"music-folder", "Use a local, USB or network music folder", "folder"});
 #endif
     parser.addOption({"reduced-motion", "Disable cover transitions"});
+    parser.addOption({"software", "Force CPU software rendering instead of GPU OpenGL"});
     parser.addOption({"screenshot", "Write a development screenshot and exit", "path"});
     parser.addOption({"screenshot-delay", "Milliseconds before the development screenshot", "ms", "2000"});
     parser.addOption({"window-size", "Development window dimensions, for example 800x480", "WxH"});
     parser.process(app);
+    if (parser.isSet("software")) qputenv("PITUNES_SOFTWARE_RENDER", "1");
     const QUrl api(parser.value("api"));
     if (!api.isValid() || !QStringList({"http", "https"}).contains(api.scheme()) || api.host().isEmpty() || !api.userInfo().isEmpty())
         parser.showHelp(2);

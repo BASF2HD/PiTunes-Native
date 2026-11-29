@@ -9,6 +9,8 @@
 #include <QWidget>
 #include <array>
 
+class QOpenGLWidget;
+
 namespace PiTunes {
 // Preserve the persisted Off value. Legacy value 1 now maps to Full.
 enum class AnimationMode { Full = 0, Off = 2 };
@@ -81,6 +83,12 @@ private:
     void updateCaptionLayout();
     void paintCovers(QPainter &painter, double size, double top,
                      QVector<QPair<int, QPolygonF>> *hits = nullptr, FrameSample *sample = nullptr) const;
+    void paintScene(QPainter &painter);
+    int screenMaxFps() const;
+    void applyTimerInterval(int fps);
+    void adaptFrameRate(qint64 drawNs);
+    void requestRepaint();
+    void disableGpuViewport();
     double coverSize() const;
     double coverTop() const { return height() * .012; }
     QPair<int, int> visibleRows(double position) const;
@@ -111,7 +119,9 @@ private:
     const SideTexture *sideTexture(const QString &key, const Artwork &art,
                                    const CoverPose &pose, double size, double dpr) const;
     void repaintMotion();
-    int m_frameRate = 30;
+    QOpenGLWidget *m_glViewport = nullptr;
+    int m_frameRate = 0;
+    int m_dynamicFps = 60;
     PlayerState m_captionPlayback;
     QStringList m_playingCaption;
     QStringList m_caption;

@@ -506,3 +506,16 @@ The Windows 7 machine still needs a real startup and audio test.
   `QT_QPA_PLATFORM=offscreen`) passed 45/45; `tests/test_atom_hardware.py`
   (Python 3.12) passed 10/10. Physical Atom N280 FPS and Wi-Fi connection
   remain to be verified on a fresh i386 image.
+- Switched Windows Media Foundation (`mfplat.dll` / `mfreadwrite.dll`) loading
+  to runtime `LoadLibraryW`/`GetProcAddress` with explicit standard GUIDs in
+  `native/backend/Backend.cpp` to resolve MinGW 8.1 header/import-lib build
+  failures.
+- Added dynamic CoverFlow frame rate (`Auto (Dynamic)` default, adapting to
+  screen refresh rate and measured paint time) and optional hardware GPU
+  acceleration via an internal `QOpenGLWidget` viewport in
+  `native/coverflow/CoverFlowWidget.{h,cpp}` (automatically falling back to
+  CPU raster `QWidget` on software GL renderers such as `llvmpipe`,
+  `offscreen`, or `--software`).
+- Updated `backend/server.py` and `native/backend/Backend.cpp` to prefer
+  embedded track artwork over folder images (`cover.jpg`/`folder.jpg`),
+  falling back to folder art only when no embedded artwork is present.
