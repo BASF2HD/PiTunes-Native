@@ -573,3 +573,11 @@ with their availability. It validates endpoint selection before saving it.
 The controls support shared and exclusive WASAPI, app software volume,
 endpoint hardware volume where reported, and no app attenuation.
 Linux appliance audio keeps its existing ALSA options and request contract.
+
+Validation at `b52664d`: both macOS Qt configurations passed CTest, including
+the Windows audio settings fixture. Release checks also passed.
+[Windows CI](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46288429243)
+passed x86 and x64 regression, portable launch, and installer payload and launch
+checks. Both downloaded editions passed their checksums and source marker
+checks. [Linux CI](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46288429333)
+passed. Windows 7 playback and physical USB DAC enumeration remain to be tested.
