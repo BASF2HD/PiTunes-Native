@@ -1129,6 +1129,36 @@ private slots:
             }
         }
     }
+    void dynamicDoesNotAddAnotherIntervalAfterSlowPaint() {
+        struct SlowPaint : QObject {
+            bool eventFilter(QObject *object, QEvent *event) override {
+                if (event->type() == QEvent::Paint && static_cast<CoverFlowWidget *>(object)->animating()) {
+                    ++frames;
+                    QThread::msleep(36);
+                }
+                return false;
+            }
+            int frames = 0;
+        };
+        ApiClient api(QUrl("http://127.0.0.1:8080"));
+        LibraryModel library(&api);
+        ArtworkCache artwork(&api);
+        CoverFlowWidget flow(&library, &artwork);
+        library.setDemo();
+        flow.resize(800, 480);
+        flow.show();
+        SlowPaint delay;
+        flow.installEventFilter(&delay);
+        flow.setFrameRate(0);
+        flow.select(1);
+        QTRY_VERIFY_WITH_TIMEOUT(!flow.animating(), 3000);
+        QCOMPARE(flow.currentIndex(), 1);
+        QVERIFY2(delay.frames >= 8, qPrintable(QString("Only %1 frames with simulated 36 ms paint").arg(delay.frames)));
+        const auto paints = flow.paintCount();
+        QTest::qWait(140);
+        QCOMPARE(flow.paintCount(), paints);
+    }
+
     void fullAnimationPaintsAndMonitorStopsWhenOff() {
         HttpFixture server;
         MainWindow window(server.url(), true);

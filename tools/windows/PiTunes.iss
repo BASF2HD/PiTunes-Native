@@ -9,6 +9,7 @@
 AppId={{8D6B2A1E-5B7C-4F62-9A2E-9D4E1A2B3C4D}
 AppName=PiTunes
 AppVersion=0.1.0
+MinVersion=6.1sp1
 AppPublisher=BASF2HD
 AppPublisherURL=https://github.com/BASF2HD/PiTunes-Native
 AppSupportURL=https://github.com/BASF2HD/PiTunes-Native
@@ -37,9 +38,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\PiTunes"; Filename: "{app}\PiTunes.exe"
+Name: "{group}\PiTunes"; Filename: "{app}\PiTunes.exe"; WorkingDir: "{app}"
 Name: "{group}\Uninstall PiTunes"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\PiTunes"; Filename: "{app}\PiTunes.exe"; Tasks: desktopicon
+Name: "{autodesktop}\PiTunes"; Filename: "{app}\PiTunes.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\PiTunes.exe"; Description: "{cm:LaunchProgram,PiTunes}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\PiTunes.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,PiTunes}"; Flags: nowait postinstall skipifsilent runasoriginaluser unchecked

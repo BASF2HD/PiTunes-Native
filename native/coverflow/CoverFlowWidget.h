@@ -44,7 +44,7 @@ public:
     void setFrameSampling(bool enabled);
     FrameSample takeFrameSample();
     CoverStartup startupTiming() const { return m_startup; }
-    bool animating() const { return m_timer.isActive(); }
+    bool animating() const { return m_moving; }
     int visibleCoverCount() const;
     quint64 paintCount() const { return m_paints; }
     QRect centreCoverRect() const;
@@ -85,8 +85,7 @@ private:
                      QVector<QPair<int, QPolygonF>> *hits = nullptr, FrameSample *sample = nullptr) const;
     void paintScene(QPainter &painter);
     int screenMaxFps() const;
-    void applyTimerInterval(int fps);
-    void adaptFrameRate(qint64 drawNs);
+    void scheduleNextFrame();
     void requestRepaint();
     void disableGpuViewport();
     double coverSize() const;
@@ -96,7 +95,8 @@ private:
     ArtworkCache *m_artwork;
     QTimer m_timer;
     QTimer m_wheelIdle;
-    QElapsedTimer m_clock, m_activeFrameWindow, m_startupClock;
+    QElapsedTimer m_clock, m_frameClock, m_activeFrameWindow, m_startupClock;
+    bool m_moving = false, m_framePending = false;
     CoverStartup m_startup;
     QHash<int, CoverPose> m_startPoses;
     double m_visualPosition = 0., m_startPosition = 0., m_seconds = 0.;
@@ -115,13 +115,14 @@ private:
         QPoint reflectionOffset;
     };
     mutable QCache<QString, SideTexture> m_sides;
+    mutable QImage m_motionProjection;
     mutable double m_sideSize = 0., m_sideDpr = 0.;
     const SideTexture *sideTexture(const QString &key, const Artwork &art,
                                    const CoverPose &pose, double size, double dpr) const;
     void repaintMotion();
     QOpenGLWidget *m_glViewport = nullptr;
     int m_frameRate = 0;
-    int m_dynamicFps = 60;
+    int m_displayFps = 60;
     PlayerState m_captionPlayback;
     QStringList m_playingCaption;
     QStringList m_caption;

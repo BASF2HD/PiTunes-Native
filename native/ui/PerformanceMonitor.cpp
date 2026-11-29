@@ -6,6 +6,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSysInfo>
 #include <array>
@@ -77,11 +78,6 @@ struct PerformanceMonitor::Sampler {
     Sampler() {
 #ifdef Q_OS_LINUX
         pageKiB = sysconf(_SC_PAGESIZE) / 1024;
-        const auto commit = oneLine("/opt/pitunes/config/.install-commit");
-        if (commit.size() == 40 &&
-            std::all_of(commit.cbegin(), commit.cend(), [](char ch) {
-                return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
-            })) build = QString::fromLatin1(commit.left(7));
         processes[0].pid = QCoreApplication::applicationPid();
         auto info = oneLine("/sys/class/dmi/id/product_name");
         if (info.isEmpty()) info = oneLine("/proc/device-tree/model");
@@ -107,6 +103,13 @@ struct PerformanceMonitor::Sampler {
             }
         }
 #endif
+#ifdef Q_OS_WIN
+        const auto marker = oneLine(QCoreApplication::applicationDirPath() + "/BUILD.txt");
+#else
+        const auto marker = oneLine("/opt/pitunes/config/.install-commit");
+#endif
+        static const QRegularExpression sourceSha(QStringLiteral(R"((?:^| )([0-9a-f]{40})$)"));
+        build = sourceSha.match(QString::fromLatin1(marker)).captured(1).left(7);
         system = QSysInfo::prettyProductName() + " (" + QSysInfo::currentCpuArchitecture() + ')';
     }
 
@@ -399,6 +402,9 @@ void PerformanceMonitor::refresh() {
                 .arg(formatMetric(p.rssKiB < 0 ? -1. : p.rssKiB / 1024., " MiB"), formatMetric(p.cpu, "%"));
         }
         display += QString("\nCoverFlow %1  avg %2 ms  peak %3 ms").arg(frames, number(average, 2), number(peak, 2));
+        display += QString("\nLimit %1  stage %2×%3 at %4×")
+            .arg(m_flow->frameRate() ? QString::number(m_flow->frameRate()) : QString("Auto"))
+            .arg(m_flow->width()).arg(m_flow->height()).arg(number(m_flow->devicePixelRatioF(), 1));
         if (frame.count) {
             display += QString("\nFaces %1 ms  reflections %2 ms")
                 .arg(number(frame.faceNs / (1.e6 * frame.count), 2),

@@ -26,7 +26,67 @@ QRect opaqueInterior(const QPolygonF &quad) {
                  QPoint(qFloor(quad[1].x()) - 1, qFloor(qMin(quad[2].y(), quad[3].y())) - 1));
 }
 
-void drawProjected(QPainter &painter, const QImage &image, const QPolygonF &quad) {
+// Vertical-axis rotation leaves both side edges vertical. The perspective
+// denominator is constant down each destination column, so compute the
+// source column and vertical step once. Match the raster motion path's
+// nearest sampling without approximating the projected outline.
+bool drawRasterMotion(QPainter &painter, const QImage &source, const QPolygonF &quad,
+                      const QTransform &projection, const QRect &viewport, QImage &scratch) {
+    if (quad[0].x() != quad[3].x() || quad[1].x() != quad[2].x() ||
+        (source.format() != QImage::Format_RGB32 && source.format() != QImage::Format_ARGB32_Premultiplied))
+        return false;
+    const QRect bounds = quad.boundingRect().toAlignedRect().intersected(viewport);
+    if (bounds.isEmpty()) return true;
+    if (bounds.width() > 1024 || bounds.height() > 1024) return false;
+    bool invertible = false;
+    const auto inverse = projection.inverted(&invertible);
+    if (!invertible) return false;
+    if (scratch.width() < bounds.width() || scratch.height() < bounds.height()) {
+        scratch = QImage(qMax(scratch.width(), (bounds.width() + 31) & ~31),
+                         qMax(scratch.height(), (bounds.height() + 31) & ~31),
+                         QImage::Format_ARGB32_Premultiplied);
+    }
+    if (scratch.isNull()) return false;
+
+    struct Column { int x, start, end, y, step; };
+    QVarLengthArray<Column, 512> columns(bounds.width());
+    const double width = quad[1].x() - quad[0].x();
+    if (width <= 0.) return false;
+    constexpr int fixedUnit = 1 << 16;
+    for (int x = 0; x < bounds.width(); ++x) {
+        const double screenX = bounds.left() + x + .5;
+        const double fraction = (screenX - quad[0].x()) / width;
+        if (fraction < 0. || fraction >= 1.) {
+            columns[x] = {0, 0, 0, 0, 0};
+            continue;
+        }
+        const double top = quad[0].y() + fraction * (quad[1].y() - quad[0].y());
+        const double bottom = quad[3].y() + fraction * (quad[2].y() - quad[3].y());
+        if (bottom - top < 1.) return false;
+        const double step = source.height() * double(fixedUnit) / (bottom - top);
+        columns[x] = {qBound(0, int(inverse.map(QPointF(screenX, top)).x()), source.width() - 1),
+                      qCeil(top - .5) - bounds.top(), qCeil(bottom - .5) - bounds.top(),
+                      qRound((bounds.top() + .5 - top) * step), qRound(step)};
+    }
+
+    const auto *input = reinterpret_cast<const QRgb *>(source.constBits());
+    const int stride = source.bytesPerLine() / int(sizeof(QRgb));
+    const int maxY = (source.height() - 1) * fixedUnit;
+    for (int y = 0; y < bounds.height(); ++y) {
+        auto *output = reinterpret_cast<QRgb *>(scratch.scanLine(y));
+        for (auto &column : columns) {
+            const int sample = column.y;
+            column.y += column.step;
+            *output++ = y >= column.start && y < column.end
+                ? input[(qBound(0, sample, maxY) >> 16) * stride + column.x] : 0;
+        }
+    }
+    painter.drawImage(bounds.topLeft(), scratch, QRect(QPoint(), bounds.size()));
+    return true;
+}
+
+void drawProjected(QPainter &painter, const QImage &image, const QPolygonF &quad,
+                   QImage *scratch = nullptr, const QRect &viewport = {}) {
     if (image.isNull()) return;
     if (quad[0].y() == quad[1].y() && quad[3].y() == quad[2].y()) {
         painter.drawImage(QRectF(quad[0], quad[2]), image);
@@ -36,6 +96,7 @@ void drawProjected(QPainter &painter, const QImage &image, const QPolygonF &quad
         QPointF(image.width(), image.height()), QPointF(0, image.height())});
     QTransform projection;
     if (!QTransform::quadToQuad(source, quad, projection)) return;
+    if (scratch && drawRasterMotion(painter, image, quad, projection, viewport, *scratch)) return;
     painter.save();
     painter.setTransform(projection, true);
     painter.drawImage(QPointF(0, 0), image);
@@ -131,6 +192,7 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
     }
     updateCaptionLayout();
     m_timer.setTimerType(Qt::PreciseTimer);
+    m_timer.setSingleShot(true);
     setAnimationMode(AnimationMode::Full);
     connect(&m_timer, &QTimer::timeout, this, [this] {
         sampleMotion();
@@ -138,9 +200,12 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
             updateCaption();
             prefetch();
         }
-        if (m_seconds >= coverMoveDuration) {
+        if (m_seconds >= coverMoveDuration || !isVisible()) {
             settle();
             emit navigationSettled();
+        } else {
+            m_frameClock.start();
+            m_framePending = true;
         }
         repaintMotion();
     });
@@ -169,7 +234,7 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
     connect(artwork, &ArtworkCache::ready, this, [this](const QString &key) {
         m_sides.remove(key + 'L');
         m_sides.remove(key + 'R');
-        if (m_timer.isActive()) return;
+        if (animating()) return;
         requestRepaint();
         emit artworkBackdropChanged();
     });
@@ -240,8 +305,8 @@ QPair<int, int> CoverFlowWidget::visibleRows(double position) const {
 void CoverFlowWidget::select(int index, bool animate) {
     index = qBound(0, index, qMax(0, m_model->rowCount() - 1));
     const bool moving = animate && !reducedMotion() && isVisible();
-    if (index == m_target && (moving || !m_timer.isActive())) return;
-    if (m_timer.isActive()) sampleMotion();
+    if (index == m_target && (moving || !animating())) return;
+    if (animating()) sampleMotion();
     const bool changed = m_target != index;
     if (moving) {
         // Retarget each cover from its current pose, as in the NaviGlassPlayer
@@ -256,10 +321,10 @@ void CoverFlowWidget::select(int index, bool animate) {
         m_seconds = 0.;
         m_target = index;
         m_clock.restart();
-        if (!m_timer.isActive()) {
-            m_dynamicFps = screenMaxFps();
-            applyTimerInterval(m_frameRate == 0 ? m_dynamicFps : m_frameRate);
-            m_timer.start();
+        if (!animating()) {
+            m_displayFps = screenMaxFps();
+            m_moving = true;
+            m_timer.start(0);
             if (m_sampleFrames) m_activeFrameWindow.start();
         }
     } else {
@@ -271,7 +336,7 @@ void CoverFlowWidget::select(int index, bool animate) {
 }
 CoverPose CoverFlowWidget::poseAt(int row) const {
     const auto to = coverPose(row - m_target);
-    if (!m_timer.isActive()) return to;
+    if (!animating()) return to;
     return animateCover(m_startPoses.value(row, coverPose(row - m_startPosition)), to, m_seconds);
 }
 void CoverFlowWidget::sampleMotion() {
@@ -284,6 +349,7 @@ void CoverFlowWidget::settle() {
         m_activeFrameWindow.invalidate();
     }
     m_timer.stop();
+    m_moving = m_framePending = false;
     m_startPoses.clear();
     m_visualPosition = m_target;
     updateCaption();
@@ -296,7 +362,7 @@ void CoverFlowWidget::setReducedMotion(bool reduced) {
 void CoverFlowWidget::setAnimationMode(AnimationMode mode) {
     m_animationMode = mode;
     setFrameRate(m_frameRate);
-    if (reducedMotion() && m_timer.isActive()) {
+    if (reducedMotion() && animating()) {
         settle();
         requestRepaint();
         emit navigationSettled();
@@ -313,8 +379,7 @@ void CoverFlowWidget::setFrameRate(int framesPerSecond) {
     } else {
         m_frameRate = 0;
     }
-    m_dynamicFps = screenMaxFps();
-    applyTimerInterval(m_frameRate == 0 ? m_dynamicFps : m_frameRate);
+    m_displayFps = screenMaxFps();
 }
 
 int CoverFlowWidget::screenMaxFps() const {
@@ -324,26 +389,12 @@ int CoverFlowWidget::screenMaxFps() const {
     return hz > 1.0 ? qBound(30, qRound(hz), 120) : 60;
 }
 
-void CoverFlowWidget::applyTimerInterval(int fps) {
-    const int clamped = qBound(15, fps, 120);
-    m_timer.setInterval(qMax(1, qRound(1000.0 / clamped)));
-}
-
-void CoverFlowWidget::adaptFrameRate(qint64 drawNs) {
-    if (m_frameRate != 0 || drawNs <= 0) return;
-    const int maxFps = screenMaxFps();
-    const double paintMs = drawNs / 1.e6;
-    const double budgetMs = 1000.0 / qMax(15, m_dynamicFps);
-    int nextFps = m_dynamicFps;
-    if (paintMs > budgetMs * 0.80) {
-        nextFps = qBound(15, qFloor(900.0 / qMax(1.0, paintMs)), maxFps);
-    } else if (paintMs < budgetMs * 0.50 && m_dynamicFps < maxFps) {
-        nextFps = qMin(maxFps, m_dynamicFps + 10);
-    }
-    if (nextFps != m_dynamicFps) {
-        m_dynamicFps = nextFps;
-        applyTimerInterval(m_dynamicFps);
-    }
+void CoverFlowWidget::scheduleNextFrame() {
+    if (!m_framePending) return;
+    m_framePending = false;
+    const int fps = m_frameRate ? m_frameRate : m_displayFps;
+    const qint64 remaining = 1'000'000'000 / fps - m_frameClock.nsecsElapsed();
+    m_timer.start(remaining > 0 ? int((remaining + 500'000) / 1'000'000) : 0);
 }
 
 void CoverFlowWidget::requestRepaint() {
@@ -454,7 +505,7 @@ void CoverFlowWidget::paintEvent(QPaintEvent *) {
 void CoverFlowWidget::paintScene(QPainter &painter) {
     ++m_paints;
     QElapsedTimer drawTime;
-    if ((m_sampleFrames || m_frameRate == 0) && m_timer.isActive()) drawTime.start();
+    if (m_sampleFrames && m_framePending) drawTime.start();
     painter.fillRect(rect(), Qt::black);
     const bool smooth = !animating() || m_glViewport != nullptr;
     painter.setRenderHint(QPainter::Antialiasing, smooth);
@@ -463,6 +514,7 @@ void CoverFlowWidget::paintScene(QPainter &painter) {
         m_hits.clear();
         painter.setPen(QColor("#a8a8b4"));
         painter.drawText(rect(), Qt::AlignCenter, m_model->loading() ? "Loading library…" : "No albums · choose a source in Settings");
+        scheduleNextFrame();
         return;
     }
     const double size = coverSize();
@@ -504,13 +556,11 @@ void CoverFlowWidget::paintScene(QPainter &painter) {
     painter.end();
     if (drawTime.isValid()) {
         const auto ns = drawTime.nsecsElapsed();
-        if (m_sampleFrames) {
-            ++m_frames.count;
-            m_frames.totalNs += ns;
-            m_frames.peakNs = qMax(m_frames.peakNs, ns);
-        }
-        adaptFrameRate(ns);
+        ++m_frames.count;
+        m_frames.totalNs += ns;
+        m_frames.peakNs = qMax(m_frames.peakNs, ns);
     }
+    scheduleNextFrame();
 }
 void CoverFlowWidget::repaintMotion() {
     if (m_glViewport && m_glViewport->isVisible()) {
@@ -651,7 +701,8 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                 painter.drawImage(position + (reflected ? side->reflectionOffset : side->offset),
                                   reflected ? side->reflection : side->face);
             } else if (image && !image->isNull()) {
-                drawProjected(painter, *image, poly);
+                auto *scratch = useMotionArt && devicePixelRatioF() == 1. ? &m_motionProjection : nullptr;
+                drawProjected(painter, *image, poly, scratch, clipped ? clips[index].boundingRect() : rect());
             } else {
                 painter.setBrush(reflected ? Qt::black : QColor::fromHsv((card.row * 37 + 210) % 360, 65, 42));
                 painter.setPen(Qt::NoPen);

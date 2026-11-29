@@ -121,6 +121,26 @@ jobs:
           }
           & $iscc "/DArch=$env:PACKAGE_ARCH" "/DSourceDir=$PWD\PiTunes" "/O$PWD" "tools\windows\PiTunes.iss"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installDir = "$PWD\installed-test"
+          $setup = Start-Process -FilePath "$PWD\PiTunes-Setup-$env:PACKAGE_ARCH.exe" -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installDir`""
+          ) -PassThru
+          if (!$setup.WaitForExit(60000)) { $setup.Kill(); throw "Windows installer timed out" }
+          if ($setup.ExitCode -ne 0) { throw "Windows installer exited $($setup.ExitCode)" }
+          $payloadRoot = (Resolve-Path PiTunes).Path
+          foreach ($file in Get-ChildItem -LiteralPath $payloadRoot -File -Recurse) {
+            $relative = $file.FullName.Substring($payloadRoot.Length + 1)
+            $installed = Join-Path $installDir $relative
+            if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $installed).Hash) {
+              throw "Installer payload differs: $relative"
+            }
+          }
+          $installedApp = Start-Process -FilePath "$installDir\PiTunes.exe" -WorkingDirectory $installDir `
+            -ArgumentList @("--demo","--window-size","1024x600","--screenshot","installed-preview.png") -PassThru
+          if (!$installedApp.WaitForExit(20000)) { $installedApp.Kill(); throw "Installed Windows UI startup timed out" }
+          if ($installedApp.ExitCode -ne 0 -or !(Test-Path "$installDir\installed-preview.png")) {
+            throw "Installed Windows UI smoke failed"
+          }
           (Get-FileHash "PiTunes-Setup-$env:PACKAGE_ARCH.exe" -Algorithm SHA256).Hash |
             Set-Content "PiTunes-Setup-$env:PACKAGE_ARCH.exe.sha256"
       - uses: actions/upload-artifact@v4
