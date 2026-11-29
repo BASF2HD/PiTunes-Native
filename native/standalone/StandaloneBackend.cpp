@@ -17,20 +17,35 @@
 #include <QUuid>
 #include <QtConcurrent>
 #include <atomic>
+#include <cstring>
+#include <vector>
 #include <fileref.h>
 #include <flac/flacfile.h>
 #include <flac/flacpicture.h>
+#include <mp4/mp4coverart.h>
+#include <mp4/mp4file.h>
+#include <mp4/mp4tag.h>
 #include <mpeg/id3v2/frames/attachedpictureframe.h>
 #include <mpeg/id3v2/id3v2tag.h>
 #include <mpeg/mpegfile.h>
 #include <riff/wav/wavfile.h>
 #include <tag.h>
 #include <miniaudio.h>
+#ifdef Q_OS_WIN
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <objbase.h>
+#endif
 
 namespace PiTunes {
 namespace {
 constexpr int libraryLimit = 50000;
+#ifdef Q_OS_WIN
+const QStringList audioExtensions{"wav", "flac", "mp3", "m4a"};
+#else
 const QStringList audioExtensions{"wav", "flac", "mp3"};
+#endif
 const QStringList artworkNames{"cover.jpg", "folder.jpg", "front.jpg", "cover.png", "folder.png"};
 
 class Database {
@@ -180,6 +195,19 @@ QByteArray embeddedArt(const QString &file) {
         }
         return fallback ? toBytes(fallback->data()) : QByteArray();
     }
+    if (suffix == "m4a") {
+#ifdef Q_OS_WIN
+        TagLib::MP4::File mp4(reinterpret_cast<const wchar_t *>(file.utf16()), false);
+#else
+        TagLib::MP4::File mp4(QFile::encodeName(file).constData(), false);
+#endif
+        if (!mp4.isValid() || !mp4.tag()) return {};
+        const auto item = mp4.tag()->item("covr");
+        if (!item.isValid()) return {};
+        for (const auto &cover : item.toCoverArtList()) {
+            if (!cover.data().isEmpty()) return toBytes(cover.data());
+        }
+    }
     return {};
 }
 
@@ -198,6 +226,13 @@ struct StandaloneBackend::Data {
     ma_decoder decoder{};
     ma_device device{};
     bool haveContext = false, haveDecoder = false, haveDevice = false;
+    ma_uint32 sampleRate = 0, channels = 0;
+#ifdef Q_OS_WIN
+    bool mfStarted = false;
+    IMFSourceReader *mfReader = nullptr;
+    std::vector<float> mfBuffer;
+    size_t mfOffset = 0;
+#endif
     bool playing = false, paused = false, silent = false;
     int position = -1, volume = 60;
     bool shuffle = false;
@@ -228,6 +263,54 @@ struct StandaloneBackend::Data {
 
     static void render(ma_device *device, void *output, const void *, ma_uint32 count) {
         auto *data = static_cast<Data *>(device->pUserData);
+#ifdef Q_OS_WIN
+        if (data->mfReader) {
+            auto *out = static_cast<float *>(output);
+            const ma_uint32 ch = data->channels ? data->channels : 2;
+            ma_uint32 written = 0;
+            while (written < count) {
+                if (data->mfOffset < data->mfBuffer.size()) {
+                    const size_t availFrames = (data->mfBuffer.size() - data->mfOffset) / ch;
+                    const ma_uint32 take = qMin(count - written, ma_uint32(availFrames));
+                    std::memcpy(out + written * ch, data->mfBuffer.data() + data->mfOffset, take * ch * sizeof(float));
+                    data->mfOffset += take * ch;
+                    written += take;
+                    continue;
+                }
+                data->mfBuffer.clear();
+                data->mfOffset = 0;
+                DWORD flags = 0;
+                IMFSample *sample = nullptr;
+                const HRESULT hr = data->mfReader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, nullptr, &sample);
+                if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM) || !sample) {
+                    if (sample) sample->Release();
+                    std::memset(out + written * ch, 0, (count - written) * ch * sizeof(float));
+                    data->eof.store(true, std::memory_order_release);
+                    break;
+                }
+                IMFMediaBuffer *buffer = nullptr;
+                if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buffer)) && buffer) {
+                    BYTE *bytes = nullptr;
+                    DWORD byteLen = 0;
+                    if (SUCCEEDED(buffer->Lock(&bytes, nullptr, &byteLen)) && byteLen >= sizeof(float) * ch) {
+                        const size_t floats = byteLen / sizeof(float);
+                        data->mfBuffer.resize(floats);
+                        std::memcpy(data->mfBuffer.data(), bytes, floats * sizeof(float));
+                        buffer->Unlock();
+                    }
+                    buffer->Release();
+                }
+                sample->Release();
+                if (data->mfBuffer.empty()) {
+                    std::memset(out + written * ch, 0, (count - written) * ch * sizeof(float));
+                    data->eof.store(true, std::memory_order_release);
+                    break;
+                }
+            }
+            data->frames.fetch_add(written, std::memory_order_relaxed);
+            return;
+        }
+#endif
         ma_uint64 read = 0;
         const auto result = ma_decoder_read_pcm_frames(&data->decoder, output, count, &read);
         data->frames.fetch_add(read, std::memory_order_relaxed);
@@ -265,6 +348,9 @@ StandaloneBackend::StandaloneBackend(QString initialFolder, QObject *parent, QSt
 
 StandaloneBackend::~StandaloneBackend() {
     stop();
+#ifdef Q_OS_WIN
+    if (m_data->mfStarted) MFShutdown();
+#endif
     if (m_data->haveContext) ma_context_uninit(&m_data->context);
 }
 
@@ -465,16 +551,32 @@ QJsonObject StandaloneBackend::mutate(const QString &path, const QJsonObject &bo
         m_data->volume = qBound(0, body["volume"].toInt(), 100);
         if (m_data->haveDevice) ma_device_set_master_volume(&m_data->device, m_data->volume / 100.f);
     } else if (path == "/api/player/seek" && m_data->haveDevice) {
-        const auto frame = ma_uint64(qBound(0., body["seconds"].toDouble(), m_data->seconds) * m_data->decoder.outputSampleRate);
+        const double targetSec = qBound(0., body["seconds"].toDouble(), m_data->seconds);
+        const auto frame = ma_uint64(targetSec * m_data->sampleRate);
         if (m_data->playing) ma_device_stop(&m_data->device);
-        const auto rc = ma_decoder_seek_to_pcm_frame(&m_data->decoder, frame);
-        if (rc == MA_SUCCESS) m_data->frames.store(frame);
+        bool seekOk = false;
+#ifdef Q_OS_WIN
+        if (m_data->mfReader) {
+            m_data->mfBuffer.clear();
+            m_data->mfOffset = 0;
+            PROPVARIANT pos;
+            PropVariantInit(&pos);
+            pos.vt = VT_I8;
+            pos.hVal.QuadPart = LONGLONG(targetSec * 10000000.0);
+            seekOk = SUCCEEDED(m_data->mfReader->SetCurrentPosition(GUID_NULL, pos));
+            PropVariantClear(&pos);
+        } else
+#endif
+        {
+            seekOk = ma_decoder_seek_to_pcm_frame(&m_data->decoder, frame) == MA_SUCCESS;
+        }
+        if (seekOk) m_data->frames.store(frame);
         m_data->eof.store(false);
         if (m_data->playing && ma_device_start(&m_data->device) != MA_SUCCESS) {
             stop();
             return error("Could not resume playback after seeking.");
         }
-        if (rc != MA_SUCCESS) return error("Could not seek in this file.");
+        if (!seekOk) return error("Could not seek in this file.");
     } else if (path == "/api/player/options") {
         if (body.contains("repeatMode")) m_data->repeatMode = body["repeatMode"].toString();
         if (body.contains("shuffle")) m_data->shuffle = body["shuffle"].toBool();
@@ -484,7 +586,7 @@ QJsonObject StandaloneBackend::mutate(const QString &path, const QJsonObject &bo
 
 QJsonObject StandaloneBackend::status() const {
     const auto &d = *m_data;
-    const double elapsed = d.haveDecoder ? double(d.frames.load()) / d.decoder.outputSampleRate : 0;
+    const double elapsed = d.sampleRate ? double(d.frames.load()) / d.sampleRate : 0;
     return {{"inputSource", "local"},
             {"status", QJsonObject{{"state", d.playing ? "play" : d.paused ? "pause" : "stop"},
                                   {"elapsed", elapsed}, {"duration", d.seconds}, {"playlistlength", d.queue.size()},
@@ -498,6 +600,13 @@ void StandaloneBackend::stop() {
     m_finishPlayback.stop();
     if (d.haveDevice) { ma_device_uninit(&d.device); d.haveDevice = false; }
     if (d.haveDecoder) { ma_decoder_uninit(&d.decoder); d.haveDecoder = false; }
+#ifdef Q_OS_WIN
+    if (d.mfReader) { d.mfReader->Release(); d.mfReader = nullptr; }
+    d.mfBuffer.clear();
+    d.mfOffset = 0;
+#endif
+    d.sampleRate = 0;
+    d.channels = 0;
     d.playing = d.paused = false;
     d.frames.store(0);
     d.eof.store(false);
@@ -522,18 +631,61 @@ void StandaloneBackend::play(int position) {
         return;
     }
     if (!d.openContext()) { d.problem = "Could not initialise the local sound system."; return; }
-    auto decoder = ma_decoder_config_init(ma_format_f32, 0, 0);
+    double decodedSeconds = d.track["duration"].toDouble();
 #ifdef Q_OS_WIN
-    const auto opened = ma_decoder_init_file_w(reinterpret_cast<const wchar_t *>(file.utf16()), &decoder, &d.decoder);
-#else
-    const auto opened = ma_decoder_init_file(QFile::encodeName(file).constData(), &decoder, &d.decoder);
+    if (QFileInfo(file).suffix().toLower() == "m4a") {
+        if (!d.mfStarted) d.mfStarted = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET));
+        IMFSourceReader *reader = nullptr;
+        IMFMediaType *reqType = nullptr, *outType = nullptr;
+        bool ok = d.mfStarted &&
+            SUCCEEDED(MFCreateSourceReaderFromURL(reinterpret_cast<const wchar_t *>(file.utf16()), nullptr, &reader)) &&
+            SUCCEEDED(MFCreateMediaType(&reqType)) &&
+            SUCCEEDED(reqType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio)) &&
+            SUCCEEDED(reqType->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float)) &&
+            SUCCEEDED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, reqType)) &&
+            SUCCEEDED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &outType));
+        if (reqType) reqType->Release();
+        UINT32 ch = 0, sr = 0;
+        if (ok && SUCCEEDED(outType->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &ch)) &&
+            SUCCEEDED(outType->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr)) && ch > 0 && sr > 0) {
+            d.channels = ch;
+            d.sampleRate = sr;
+            PROPVARIANT dur;
+            PropVariantInit(&dur);
+            if (SUCCEEDED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &dur)) &&
+                dur.vt == VT_UI8) {
+                decodedSeconds = dur.uhVal.QuadPart / 10000000.0;
+            }
+            PropVariantClear(&dur);
+            d.mfReader = reader;
+            reader = nullptr;
+        } else {
+            ok = false;
+        }
+        if (outType) outType->Release();
+        if (reader) reader->Release();
+        if (!ok) { d.problem = "The selected file could not be decoded."; return; }
+    } else
 #endif
-    if (opened != MA_SUCCESS) { d.problem = "The selected file could not be decoded."; return; }
-    d.haveDecoder = true;
+    {
+        auto decoder = ma_decoder_config_init(ma_format_f32, 0, 0);
+#ifdef Q_OS_WIN
+        const auto opened = ma_decoder_init_file_w(reinterpret_cast<const wchar_t *>(file.utf16()), &decoder, &d.decoder);
+#else
+        const auto opened = ma_decoder_init_file(QFile::encodeName(file).constData(), &decoder, &d.decoder);
+#endif
+        if (opened != MA_SUCCESS) { d.problem = "The selected file could not be decoded."; return; }
+        d.haveDecoder = true;
+        d.channels = d.decoder.outputChannels;
+        d.sampleRate = d.decoder.outputSampleRate;
+        ma_uint64 frames = 0;
+        if (ma_decoder_get_length_in_pcm_frames(&d.decoder, &frames) == MA_SUCCESS)
+            decodedSeconds = double(frames) / d.sampleRate;
+    }
     auto config = ma_device_config_init(ma_device_type_playback);
     config.playback.format = ma_format_f32;
-    config.playback.channels = d.decoder.outputChannels;
-    config.sampleRate = d.decoder.outputSampleRate;
+    config.playback.channels = d.channels;
+    config.sampleRate = d.sampleRate;
     config.dataCallback = Data::render;
     config.pUserData = &d;
 #ifdef Q_OS_WIN
@@ -555,9 +707,7 @@ void StandaloneBackend::play(int position) {
     }
     d.haveDevice = true;
     ma_device_set_master_volume(&d.device, d.volume / 100.f);
-    ma_uint64 frames = 0;
-    d.seconds = ma_decoder_get_length_in_pcm_frames(&d.decoder, &frames) == MA_SUCCESS
-        ? double(frames) / d.decoder.outputSampleRate : d.track["duration"].toDouble();
+    d.seconds = decodedSeconds;
     if (ma_device_start(&d.device) != MA_SUCCESS) {
         stop();
         d.problem = "Could not start the selected output device.";

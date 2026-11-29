@@ -492,10 +492,10 @@ The Windows 7 machine still needs a real startup and audio test.
   after installing `ucode15.fw` when `wl` is not installed.
 - Updated `image/pc/boot/bcm4312-wl.sh` to unbind the existing PCI driver and
   unload conflicting `b43`/`b43legacy`/`ssb`/`bcma` modules before `modprobe wl`.
-- Added embedded MP3 (`ID3v2 APIC`), WAV (`RIFF ID3v2 APIC`), and FLAC
-  (`Picture`) artwork extraction via TagLib in
-  `native/standalone/StandaloneBackend.cpp` when an album folder has no external
-  cover image file.
+- Added embedded MP3 (`ID3v2 APIC`), WAV (`RIFF ID3v2 APIC`), FLAC
+  (`Picture`), and M4A (`MP4 covr`) artwork extraction via TagLib in
+  `native/standalone/StandaloneBackend.cpp`, plus `.m4a` indexing and Windows
+  Media Foundation (`IMFSourceReader`) decoding/seeking on `Q_OS_WIN`.
 - Local validation: `build/release/native-tests` (Qt 5.15.19 Release,
   `QT_QPA_PLATFORM=offscreen`) passed 45/45; `tests/test_atom_hardware.py`
   (Python 3.12) passed 10/10. Physical Atom N280 FPS and Wi-Fi connection

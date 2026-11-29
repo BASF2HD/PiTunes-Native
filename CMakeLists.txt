@@ -60,12 +60,13 @@ if(PITUNES_STANDALONE)
     ${taglib_SOURCE_DIR}/taglib/mpeg ${taglib_SOURCE_DIR}/taglib/mpeg/id3v2
     ${taglib_SOURCE_DIR}/taglib/mpeg/id3v2/frames ${taglib_SOURCE_DIR}/taglib/flac
     ${taglib_SOURCE_DIR}/taglib/riff ${taglib_SOURCE_DIR}/taglib/riff/wav
-    ${taglib_BINARY_DIR})
+    ${taglib_SOURCE_DIR}/taglib/mp4 ${taglib_BINARY_DIR})
   target_compile_definitions(pitunes-standalone PUBLIC PITUNES_STANDALONE
     PRIVATE TAGLIB_STATIC MA_NO_ENGINE MA_NO_GENERATION MA_NO_ENCODING MA_NO_RESOURCE_MANAGER MA_NO_AVX2)
   target_link_libraries(pitunes-standalone PUBLIC pitunes-core Qt5::Sql PRIVATE tag)
   if(WIN32)
     target_compile_definitions(pitunes-standalone PRIVATE _WIN32_WINNT=0x0601 NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_link_libraries(pitunes-standalone PRIVATE mfplat mfreadwrite mfuuid ole32)
   endif()
   target_link_libraries(pitunes-native PRIVATE pitunes-standalone)
   if(BUILD_TESTING)
