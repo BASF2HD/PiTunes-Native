@@ -33,6 +33,9 @@
 #include <miniaudio.h>
 #ifdef Q_OS_WIN
 #include <objbase.h>
+#include <mmdeviceapi.h>
+#include <propsys.h>
+#include <endpointvolume.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -262,6 +265,99 @@ const MfApi &mf() {
     static const MfApi api;
     return api;
 }
+
+constexpr CLSID endpointEnumeratorClass{0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
+constexpr IID endpointEnumeratorInterface{0xa95664d2, 0x9614, 0x4f35, {0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}};
+constexpr IID endpointVolumeInterface{0x5cdf2c82, 0x841e, 0x4546, {0x97, 0x22, 0x0c, 0xf7, 0x40, 0x78, 0x22, 0x9a}};
+constexpr PROPERTYKEY endpointName{{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
+
+template<class T>
+struct AudioCom {
+    T *value = nullptr;
+    ~AudioCom() { if (value) value->Release(); }
+    T *operator->() const { return value; }
+};
+
+struct EndpointEnumerator {
+    HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    AudioCom<IMMDeviceEnumerator> enumerator;
+    EndpointEnumerator() {
+        if (SUCCEEDED(apartment) || apartment == RPC_E_CHANGED_MODE)
+            CoCreateInstance(endpointEnumeratorClass, nullptr, CLSCTX_INPROC_SERVER,
+                             endpointEnumeratorInterface, reinterpret_cast<void **>(&enumerator.value));
+    }
+    ~EndpointEnumerator() {
+        if (enumerator.value) enumerator.value->Release();
+        enumerator.value = nullptr;
+        if (SUCCEEDED(apartment)) CoUninitialize();
+    }
+    bool endpoint(const QString &id, IMMDevice **device) const {
+        if (!enumerator.value) return false;
+        return SUCCEEDED(id.isEmpty() ? enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device)
+                                     : enumerator->GetDevice(reinterpret_cast<LPCWSTR>(id.utf16()), device));
+    }
+};
+
+bool hardwareVolume(IMMDevice *device, AudioCom<IAudioEndpointVolume> &volume) {
+    DWORD capability = 0;
+    return SUCCEEDED(device->Activate(endpointVolumeInterface, CLSCTX_INPROC_SERVER, nullptr,
+                                      reinterpret_cast<void **>(&volume.value))) &&
+           SUCCEEDED(volume->QueryHardwareSupport(&capability)) && (capability & ENDPOINT_HARDWARE_SUPPORT_VOLUME);
+}
+
+bool controlHardwareVolume(const QString &id, int *readVolume = nullptr, int setVolume = -1) {
+    EndpointEnumerator enumerator;
+    AudioCom<IMMDevice> device;
+    AudioCom<IAudioEndpointVolume> volume;
+    if (!enumerator.endpoint(id, &device.value) || !hardwareVolume(device.value, volume)) return false;
+    if (setVolume >= 0) return SUCCEEDED(volume->SetMasterVolumeLevelScalar(setVolume / 100.f, nullptr));
+    if (!readVolume) return true;
+    float scalar = 0;
+    if (FAILED(volume->GetMasterVolumeLevelScalar(&scalar))) return false;
+    *readVolume = qRound(scalar * 100.f);
+    return true;
+}
+
+QJsonArray windowsEndpoints(QString &message) {
+    EndpointEnumerator windows;
+    AudioCom<IMMDeviceCollection> devices;
+    UINT count = 0;
+    if (!windows.enumerator.value ||
+        FAILED(windows.enumerator->EnumAudioEndpoints(eRender, DEVICE_STATEMASK_ALL, &devices.value)) ||
+        FAILED(devices->GetCount(&count))) {
+        message = "Could not list Windows playback devices. Check Sound in Control Panel.";
+        return {};
+    }
+    QJsonArray result;
+    bool anyActive = false;
+    for (UINT i = 0; i < count; ++i) {
+        AudioCom<IMMDevice> device;
+        LPWSTR identifier = nullptr;
+        DWORD state = 0;
+        if (FAILED(devices->Item(i, &device.value)) || FAILED(device->GetState(&state)) ||
+            FAILED(device->GetId(&identifier))) continue;
+        const auto id = QString::fromWCharArray(identifier);
+        CoTaskMemFree(identifier);
+        QString label = "Audio output";
+        AudioCom<IPropertyStore> properties;
+        if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties.value))) {
+            PROPVARIANT name{};
+            if (SUCCEEDED(properties->GetValue(endpointName, &name)) && name.vt == VT_LPWSTR && name.pwszVal)
+                label = QString::fromWCharArray(name.pwszVal);
+            PropVariantClear(&name);
+        }
+        const bool active = state == DEVICE_STATE_ACTIVE;
+        const QString availability = active ? QString() : state == DEVICE_STATE_DISABLED ? QString("Disabled")
+            : state == DEVICE_STATE_UNPLUGGED ? QString("Unplugged") : QString("Not connected");
+        AudioCom<IAudioEndpointVolume> volume;
+        result.append(QJsonObject{{"alsa", id}, {"label", label}, {"available", active},
+                                  {"availability", availability},
+                                  {"hardware_volume", active && hardwareVolume(device.value, volume)}});
+        anyActive |= active;
+    }
+    if (!anyActive) message = "Windows reports no active audio outputs. Check the DAC driver and Sound in Control Panel.";
+    return result;
+}
 #endif
 }
 
@@ -282,7 +378,7 @@ struct Backend::Data {
     bool shuffle = false;
     double seconds = 0;
     QString repeatMode = "off";
-    QString output;
+    QString output, mixer = "software", outputMode = "shared";
     QString problem;
     QString scanError;
     QStringList queue;
@@ -366,7 +462,14 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
     : QObject(parent), m_data(std::make_unique<Data>()) {
     m_data->silent = silentOutput;
     QSettings preferences;
-    if (!silentOutput) m_data->output = preferences.value("windows/audioOutput").toString();
+    if (!silentOutput) {
+        m_data->output = preferences.value("windows/audioOutput").toString();
+#ifdef Q_OS_WIN
+        const auto mixer = preferences.value("windows/mixer", "software").toString();
+        if (mixer == "hardware" || mixer == "none") m_data->mixer = mixer;
+        if (preferences.value("windows/outputMode").toString() == "exclusive") m_data->outputMode = "exclusive";
+#endif
+    }
     m_folder = initialFolder.isEmpty()
         ? preferences.value("windows/musicDirectory", QStandardPaths::writableLocation(QStandardPaths::MusicLocation)).toString()
         : QDir(initialFolder).absolutePath();
@@ -466,20 +569,19 @@ QJsonObject Backend::query(const QUrl &url) {
     if (path == "/api/library/favourites") return {{"tracks", QJsonArray{}}, {"albums", QJsonArray{}}};
     if (path == "/api/library/playlists") return {{"playlists", QJsonArray{}}};
     if (path == "/api/audio/devices") {
-        QJsonArray devices{QJsonObject{{"alsa", "default"}, {"label", "Windows default output"}}};
+        QJsonArray devices;
+        QString message;
+        bool defaultHardware = false;
 #ifdef Q_OS_WIN
-        ma_device_info *info = nullptr;
-        ma_uint32 count = 0;
-        if (!m_data->silent && m_data->openContext() &&
-            ma_context_get_devices(&m_data->context, &info, &count, nullptr, nullptr) == MA_SUCCESS) {
-            for (ma_uint32 i = 0; i < count; ++i) {
-                devices.append(QJsonObject{{"alsa", QString::fromWCharArray(info[i].id.wasapi)},
-                                           {"label", QString::fromUtf8(info[i].name)}});
-            }
+        if (!m_data->silent) {
+            devices = windowsEndpoints(message);
+            defaultHardware = controlHardwareVolume({});
         }
 #endif
-        return {{"platform", "windows"}, {"devices", devices},
-                {"current", QJsonObject{{"device", m_data->output.isEmpty() ? QString("default") : m_data->output}}},
+        return {{"platform", "windows"}, {"devices", devices}, {"message", message},
+                {"default_hardware_volume", defaultHardware},
+                {"current", QJsonObject{{"device", m_data->output.isEmpty() ? QString("default") : m_data->output},
+                                        {"mixer", m_data->mixer}, {"wasapi_mode", m_data->outputMode}}},
                 {"routes", QJsonArray{QJsonObject{{"id", "wasapi"}, {"label", "WASAPI"}}}}};
     }
     const bool albums = path == "/api/library/albums" || path == "/api/search";
@@ -550,9 +652,34 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
     }
     if (path == "/api/audio/output") {
         if (m_data->playing || m_data->paused) return error("Stop playback before switching output.");
-        m_data->output = body["alsa"].toString();
-        if (m_data->output == "default") m_data->output.clear();
-        QSettings().setValue("windows/audioOutput", m_data->output);
+        auto output = body["alsa"].toString();
+        if (output == "default") output.clear();
+        const auto mixer = body["mixer"].toString(m_data->mixer);
+        const auto mode = body["wasapi_mode"].toString(m_data->outputMode);
+        if ((mixer != "software" && mixer != "hardware" && mixer != "none") ||
+            (mode != "shared" && mode != "exclusive")) return error("Invalid Windows audio settings.");
+#ifdef Q_OS_WIN
+        if (!m_data->silent && !output.isEmpty()) {
+            EndpointEnumerator enumerator;
+            AudioCom<IMMDevice> device;
+            DWORD state = 0;
+            if (!enumerator.endpoint(output, &device.value) || FAILED(device->GetState(&state)) ||
+                state != DEVICE_STATE_ACTIVE) return error("The selected Windows audio device is unavailable.");
+        }
+        if (mixer == "hardware" && (m_data->silent || !controlHardwareVolume(output)))
+            return error("The selected device does not report hardware volume control.");
+#else
+        if (mixer == "hardware") return error("Hardware volume is unavailable.");
+#endif
+        m_data->output = output;
+        m_data->mixer = mixer;
+        m_data->outputMode = mode;
+        if (!m_data->silent) {
+            QSettings settings;
+            settings.setValue("windows/audioOutput", output);
+            settings.setValue("windows/mixer", mixer);
+            settings.setValue("windows/outputMode", mode);
+        }
         return okay("Audio output saved.");
     }
     m_data->problem.clear();
@@ -594,8 +721,15 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         if (next >= m_data->queue.size()) stop();
         else play(qMax(0, next));
     } else if (path == "/api/player/volume") {
-        m_data->volume = qBound(0, body["volume"].toInt(), 100);
-        if (m_data->haveDevice) ma_device_set_master_volume(&m_data->device, m_data->volume / 100.f);
+        const int volume = qBound(0, body["volume"].toInt(), 100);
+        if (m_data->mixer == "none") return error("Use the Windows or DAC volume control.");
+#ifdef Q_OS_WIN
+        if (m_data->mixer == "hardware" && !controlHardwareVolume(m_data->output, nullptr, volume))
+            return error("Could not change the selected device's hardware volume.");
+#endif
+        m_data->volume = volume;
+        if (m_data->mixer == "software" && m_data->haveDevice)
+            ma_device_set_master_volume(&m_data->device, volume / 100.f);
     } else if (path == "/api/player/seek" && m_data->haveDevice) {
         const double targetSec = qBound(0., body["seconds"].toDouble(), m_data->seconds);
         const auto frame = ma_uint64(targetSec * m_data->sampleRate);
@@ -634,7 +768,7 @@ QJsonObject Backend::status() const {
     return {{"inputSource", "local"},
             {"status", QJsonObject{{"state", d.playing ? "play" : d.paused ? "pause" : "stop"},
                                   {"elapsed", elapsed}, {"duration", d.seconds}, {"playlistlength", d.queue.size()},
-                                  {"volume", d.volume}, {"repeat", d.repeatMode != "off"}, {"single", d.repeatMode == "song"},
+                                  {"volume", d.mixer == "none" ? -1 : d.volume}, {"repeat", d.repeatMode != "off"}, {"single", d.repeatMode == "song"},
                                   {"random", d.shuffle}}},
             {"song", d.track}};
 }
@@ -732,6 +866,13 @@ void Backend::play(int position) {
     config.pUserData = &d;
 #ifdef Q_OS_WIN
     ma_device_id id{};
+    if (!d.silent && d.outputMode == "exclusive")
+        config.playback.shareMode = ma_share_mode_exclusive;
+    if (d.mixer == "hardware" && !controlHardwareVolume(d.output, &d.volume)) {
+        stop();
+        d.problem = "Hardware volume control is unavailable. Choose Software mixing in Settings.";
+        return;
+    }
     if (!d.output.isEmpty()) {
         if (d.output.size() >= int(sizeof(id.wasapi) / sizeof(id.wasapi[0]))) {
             stop();
@@ -744,11 +885,13 @@ void Backend::play(int position) {
 #endif
     if (ma_device_init(&d.context, &config, &d.device) != MA_SUCCESS) {
         stop();
-        d.problem = "Could not open the selected output device.";
+        d.problem = d.outputMode == "exclusive"
+            ? "Could not open exclusive WASAPI. Close other audio apps or choose Shared in Settings."
+            : "Could not open the selected output device.";
         return;
     }
     d.haveDevice = true;
-    ma_device_set_master_volume(&d.device, d.volume / 100.f);
+    if (d.mixer == "software") ma_device_set_master_volume(&d.device, d.volume / 100.f);
     d.seconds = decodedSeconds;
     if (ma_device_start(&d.device) != MA_SUCCESS) {
         stop();

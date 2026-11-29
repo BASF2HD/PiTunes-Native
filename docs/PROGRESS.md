@@ -557,3 +557,19 @@ compiled the separately checked STA module for `6.1.0-57-686-pae`; the public
 image excludes the proprietary payload. [The 1 GiB boot run](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46273032341)
 passed BIOS/UEFI, USB playback and remote web checks. Device activation and
 frame-rate targets still require the physical Atom.
+
+## Owner-prepared i386 image and Windows output settings
+
+Prepared a private flashable derivative of the smoke-tested `81d7db9` i386
+image. Verified the base artifact and its image checksum, preserved its MBR
+and root partition, preloaded the locally extracted LP-PHY files onto its FAT
+partition, then read all three firmware files back from the completed image.
+The owner can flash that image directly. The public GitHub artifact and
+repository remain free of the proprietary firmware. Physical connection
+remains to be tested.
+
+Windows local audio now enumerates the operating system's playback endpoints
+with their availability. It validates endpoint selection before saving it.
+The controls support shared and exclusive WASAPI, app software volume,
+endpoint hardware volume where reported, and no app attenuation.
+Linux appliance audio keeps its existing ALSA options and request contract.

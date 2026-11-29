@@ -12,7 +12,12 @@ M4A) and captures artist, album, title, year, duration and track number using
 TagLib. The Windows file picker accepts local folders, attached drives and
 Windows-managed shares. **F11** switches window mode; **F12** toggles the
 performance overlay. **Settings → Audio** selects the default Windows device or
-a detected endpoint. Windows sign-in startup is opt-in.
+a detected endpoint by its Windows name, including HDMI and USB DAC outputs.
+Disabled and disconnected endpoints are visible with their current state.
+Connect or enable the device in Windows Sound, then use **Refresh outputs**.
+Choose Shared or Exclusive WASAPI and PiTunes software volume, hardware
+volume when the device reports it, or no PiTunes volume adjustment.
+Windows sign-in startup is opt-in.
 
 ## Architecture and scope
 
@@ -22,9 +27,11 @@ listener, Python, MPD, browser, additional service, or development environment
 is needed for local playback. The Windows app holds its QSettings and SQLite
 index in normal per-user storage, independently of the install or ZIP location.
 Metadata scans run off the UI thread within the index limit. miniaudio decodes
-MP3, FLAC, and WAV locally and uses WASAPI shared mode; Windows Media Foundation
+MP3, FLAC, and WAV locally and defaults to WASAPI shared mode. Windows Media Foundation
 handles M4A decoding and seeking. WAV and FLAC do not undergo lossy re-encoding.
-Windows still controls the device mix format, so bit-perfect output is
+Shared mode uses the Windows mix format. Exclusive mode bypasses shared
+mixing when the endpoint and its driver accept the request. The player can
+still convert samples to the endpoint format. Bit-perfect output is
 unverified.
 
 Pass `--music-folder <path>` to open a particular library, or use
@@ -33,8 +40,8 @@ The Linux and Raspberry Pi builds still default to their existing API,
 scanner, MPD and ALSA. Their images have no local backend dependency.
 
 The Windows app focuses on local albums, song browsing/search, embedded/folder
-artwork, and playback. Playlists, favourites, radio, full artist browsing, and
-exclusive WASAPI remain feature-parity work. The monitor reports Windows CPU,
+artwork, and playback. Playlists, favourites, radio, and full artist browsing
+remain feature-parity work. The monitor reports Windows CPU,
 physical RAM, process working set, uptime and actual CoverFlow frame timing.
 Windows-specific temperature, per-core and disk metrics are not supplied.
 

@@ -28,6 +28,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QStyleOptionSpinBox>
 #include <QTabBar>
 #include <QTabWidget>
@@ -514,11 +515,19 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         auto *route = comboBox(audio); auto *device = comboBox(audio); auto *hat = comboBox(audio);
         device->setObjectName("applianceAudioDevice");
         auto *mixer = comboBox(audio); mixer->addItems({"software", "hardware", "none"});
+        mixer->setObjectName("audioMixer");
+        auto *wasapiMode = comboBox(audio);
+        wasapiMode->setObjectName("windowsOutputMode");
+        wasapiMode->addItem("Shared (Windows mixer)", "shared");
+        wasapiMode->addItem("Exclusive (direct output)", "exclusive");
         route->setObjectName("applianceAudioRoute");
         audio->addRow("Output", route);
         auto *deviceLabel = new QLabel("ALSA device");
         audio->addRow(deviceLabel, device);
         audio->addRow("Pi DAC HAT", hat);
+        audio->addRow("WASAPI mode", wasapiMode);
+        wasapiMode->hide();
+        audio->labelForField(wasapiMode)->hide();
         audio->addRow("Mixer", mixer);
         auto *mixerControl = comboBox(audio);
         auto *mixerLabel = new QLabel("Volume control");
@@ -614,16 +623,34 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         connect(device, QOverload<int>::of(&QComboBox::currentIndexChanged), this, refreshControls);
         connect(mixer, &QComboBox::currentTextChanged, this, refreshControls);
         auto *applyOutput = button(audio, "Apply output", [=] {
-            api->post("/api/audio/output", {{"output", route->currentData().toString()}, {"alsa", device->currentData().toString()},
-                {"dac_hat", hat->currentData().toString()}, {"mixer", mixer->currentText()},
-                {"mixer_control", mixerControl->isHidden() ? QString() : mixerControl->currentData().toString()}},
-                [guard, result](QJsonObject o, QString error) {
+            const bool windows = !wasapiMode->isHidden();
+            QJsonObject settings{{"output", route->currentData().toString()}, {"alsa", device->currentData().toString()},
+                {"dac_hat", hat->currentData().toString()},
+                {"mixer", windows ? mixer->currentData().toString() : mixer->currentText()},
+                {"mixer_control", mixerControl->isHidden() ? QString() : mixerControl->currentData().toString()}};
+            if (windows) settings.insert("wasapi_mode", wasapiMode->currentData().toString());
+            api->post("/api/audio/output", settings, [guard, result](QJsonObject o, QString error) {
                     result(o, error);
                     if (guard && error.isEmpty() && boolValue(o["reboot_required"]))
                         QMessageBox::information(guard, "Audio output", "Output saved. Restart the appliance to complete this change.");
                 }, 90000);
         });
         applyOutput->setEnabled(false);
+        const auto updateWindowsMixer = [=] {
+            if (wasapiMode->isHidden()) return;
+            auto *items = qobject_cast<QStandardItemModel *>(mixer->model());
+            const int hardware = mixer->findData("hardware");
+            if (!items || hardware < 0) return;
+            const bool supported = device->currentData(Qt::UserRole + 3).toBool();
+            auto *option = items->item(hardware);
+            option->setEnabled(supported);
+            option->setToolTip(supported ? QString() : QString("Windows did not report hardware volume for this device."));
+            if (!supported && mixer->currentIndex() == hardware)
+                mixer->setCurrentIndex(mixer->findData("software"));
+            const auto available = device->currentData(Qt::UserRole + 4);
+            applyOutput->setEnabled(!preview && device->currentIndex() >= 0 && (!available.isValid() || available.toBool()));
+        };
+        connect(device, QOverload<int>::of(&QComboBox::currentIndexChanged), this, updateWindowsMixer);
         auto *refreshOutputs = new QPushButton("Refresh outputs", this);
         audio->addRow(refreshOutputs);
         const auto readOutputs = [=] {
@@ -639,8 +666,14 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             route->setVisible(!pc && !windows);
             audio->labelForField(hat)->setVisible(!pc && !windows);
             hat->setVisible(!pc && !windows);
-            audio->labelForField(mixer)->setVisible(!windows);
-            mixer->setVisible(!windows);
+            audio->labelForField(wasapiMode)->setVisible(windows);
+            wasapiMode->setVisible(windows);
+            if (windows && mixer->findData("software") < 0) {
+                mixer->clear();
+                mixer->addItem("Software (PiTunes volume)", "software");
+                mixer->addItem("Hardware (device volume)", "hardware");
+                mixer->addItem("None (use Windows or DAC volume)", "none");
+            }
             deviceLabel->setText(pc || windows ? "Output device" : "ALSA device");
             if (pc) route->addItem("ALSA playback", "pc-alsa");
             for (const auto &v : pc ? QJsonArray{} : o["routes"].toArray()) {
@@ -648,11 +681,23 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
                 route->addItem(r.isEmpty() ? textValue(v) : textValue(r["label"]), r.isEmpty() ? textValue(v) : textValue(r["id"]));
             }
             device->addItem(windows ? "Windows default output" : pc ? "Automatic (prefer built-in audio)" : "ALSA default", "default");
+            if (windows) device->setItemData(0, boolValue(o["default_hardware_volume"]), Qt::UserRole + 3);
             for (const auto &v : o["devices"].toArray()) {
                 const auto d = v.toObject();
                 const auto id = textValue(d["alsa"]);
                 if (id == "default") continue;
-                device->addItem(textValue(d["label"]), id);
+                const auto availability = textValue(d["availability"]);
+                auto label = textValue(d["label"]);
+                if (windows && !availability.isEmpty()) label += " · " + availability;
+                device->addItem(label, id);
+                if (windows) {
+                    const int item = device->count() - 1;
+                    const bool available = !d.contains("available") || boolValue(d["available"]);
+                    device->setItemData(item, boolValue(d["hardware_volume"]), Qt::UserRole + 3);
+                    device->setItemData(item, available, Qt::UserRole + 4);
+                    if (auto *items = qobject_cast<QStandardItemModel *>(device->model()))
+                        items->item(item)->setEnabled(available);
+                }
                 device->setItemData(device->count() - 1, d["controls"].toArray(), Qt::UserRole + 1);
                 device->setItemData(device->count() - 1, textValue(d["kind"]), Qt::UserRole + 2);
             }
@@ -674,11 +719,16 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
                     }
                 }
             }
-            mixer->setCurrentText(textValue(current["mixer"]));
+            if (windows) {
+                mixer->setCurrentIndex(qMax(0, mixer->findData(textValue(current["mixer"]))));
+                wasapiMode->setCurrentIndex(qMax(0, wasapiMode->findData(textValue(current["wasapi_mode"]))));
+            } else mixer->setCurrentText(textValue(current["mixer"]));
             refreshControls();
             const int control = mixerControl->findData(textValue(current["mixer_control"]));
             if (control >= 0) mixerControl->setCurrentIndex(control);
             applyOutput->setEnabled(!preview && route->count() > 0);
+            updateWindowsMixer();
+            if (windows && !textValue(o["message"]).isEmpty()) result(o, {});
             }, 20000);
         };
         connect(refreshOutputs, &QPushButton::clicked, this, readOutputs);

@@ -74,3 +74,8 @@ available and uses MPD/ALSA.
   Windows installer and ZIP payload parity is checked by the packaging workflow.
 - BCM4312 LP-PHY supports offline firmware repair and per-adapter STA-to-b43
   fallback on the i386 image. Physical association is still pending.
+
+- Windows local audio lists active and inactive playback endpoints by their
+  Windows names. Shared and exclusive WASAPI, software volume, supported
+  device hardware volume and disabled in-app volume are exposed. Physical
+  HDMI and USB DAC routing remains to be checked on the test PC.

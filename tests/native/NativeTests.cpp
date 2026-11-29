@@ -14,6 +14,7 @@
 #include "ui/TouchKeyboard.h"
 #include <QScrollArea>
 #include <QSettings>
+#include <QStandardItemModel>
 #include "ui/TrackDrawer.h"
 #include <QBuffer>
 #include <QComboBox>
@@ -345,6 +346,56 @@ private slots:
         QCOMPARE(tabs->currentIndex(), 3);
         QVERIFY(!popup->isVisible());
     }
+    void windowsAudioShowsDacAvailabilityAndMixerCapabilities() {
+        HttpFixture server;
+        QJsonObject applied;
+        server.respond = [&](const QByteArray &request) {
+            if (request.startsWith("GET /api/audio/devices "))
+                return HttpFixture::Response{R"({
+                    "platform":"windows","routes":[{"id":"wasapi","label":"WASAPI"}],
+                    "devices":[{"alsa":"hdmi1","label":"HDMI","available":true},
+                               {"alsa":"dac1","label":"USB DAC","available":true,"hardware_volume":true},
+                               {"alsa":"dac2","label":"USB DAC 2","available":false,"availability":"Disabled"}],
+                    "current":{"device":"hdmi1","mixer":"software","wasapi_mode":"shared"}
+                })"};
+            if (request.startsWith("POST /api/audio/output "))
+                applied = QJsonDocument::fromJson(request.mid(request.indexOf("\r\n\r\n") + 4)).object();
+            return HttpFixture::Response{"{}"};
+        };
+        ApiClient api(server.url());
+        SettingsDialog dialog(&api, {});
+        dialog.open();
+        dialog.findChild<QTabWidget *>()->setCurrentIndex(2);
+        QTRY_VERIFY(dialog.findChild<QComboBox *>("applianceAudioDevice"));
+        auto *devices = dialog.findChild<QComboBox *>("applianceAudioDevice");
+        auto *mixer = dialog.findChild<QComboBox *>("audioMixer");
+        auto *wasapi = dialog.findChild<QComboBox *>("windowsOutputMode");
+        QVERIFY(devices && mixer && wasapi);
+        QTRY_COMPARE(devices->count(), 4);
+        QVERIFY(mixer->isVisible() && wasapi->isVisible());
+        const auto *deviceModel = qobject_cast<QStandardItemModel *>(devices->model());
+        const auto *mixerModel = qobject_cast<QStandardItemModel *>(mixer->model());
+        QVERIFY(deviceModel && mixerModel);
+        const int hardware = mixer->findData("hardware");
+        QVERIFY(hardware >= 0);
+        QVERIFY(!mixerModel->item(hardware)->isEnabled());
+        QVERIFY(!deviceModel->item(devices->findData("dac2"))->isEnabled());
+        QVERIFY(devices->itemText(devices->findData("dac2")).contains("Disabled"));
+        devices->setCurrentIndex(devices->findData("dac1"));
+        QVERIFY(mixerModel->item(hardware)->isEnabled());
+        mixer->setCurrentIndex(hardware);
+        wasapi->setCurrentIndex(wasapi->findData("exclusive"));
+        const auto buttons = dialog.findChildren<QPushButton *>();
+        const auto it = std::find_if(buttons.cbegin(), buttons.cend(), [](const auto *button) {
+            return button->text() == "Apply output";
+        });
+        QVERIFY(it != buttons.cend());
+        (*it)->click();
+        QTRY_COMPARE(applied["alsa"].toString(), QString("dac1"));
+        QCOMPARE(applied["mixer"].toString(), QString("hardware"));
+        QCOMPARE(applied["wasapi_mode"].toString(), QString("exclusive"));
+    }
+
     void settingsKeyboardFitsDisplay_data() {
         QTest::addColumn<QSize>("display");
         QTest::newRow("800x480") << QSize(800, 480);
