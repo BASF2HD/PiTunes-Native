@@ -9,6 +9,7 @@
 namespace PiTunes {
 struct Artwork {
     QImage cover, reflection;
+    QImage motionCover, motionReflection;
     qint64 requestedAtMs = -1, transferMs = -1, decodeMs = -1;
 };
 class ArtworkCache : public QObject {

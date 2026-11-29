@@ -533,6 +533,7 @@ const CoverFlowWidget::SideTexture *CoverFlowWidget::sideTexture(const QString &
     }
     const auto cacheKey = key + (pose.yaw < 0 ? 'L' : 'R');
     if (const auto *cached = m_sides.object(cacheKey)) return cached;
+    if (animating()) return nullptr;
     side.x = 0.;
     const auto polygons = projectCover(side, size, {});
     auto texture = std::make_unique<SideTexture>();
@@ -634,7 +635,12 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                 painter.save();
                 painter.setClipRegion(clips[index], Qt::IntersectClip);
             }
-            const auto *image = card.art ? (reflected ? &card.art->reflection : &card.art->cover) : nullptr;
+            const bool useMotionArt = normalTarget && animating() && !m_glViewport;
+            const auto *image = card.art
+                ? (useMotionArt
+                    ? (reflected ? &card.art->motionReflection : &card.art->motionCover)
+                    : (reflected ? &card.art->reflection : &card.art->cover))
+                : nullptr;
             if (reflected && image && image->hasAlphaChannel()) {
                 painter.setBrush(Qt::black);
                 painter.setPen(Qt::NoPen);

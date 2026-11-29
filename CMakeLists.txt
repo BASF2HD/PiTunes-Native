@@ -20,7 +20,7 @@ if(APPLE)
   target_link_libraries(pitunes-core PUBLIC "${CORE_AUDIO_FRAMEWORK}" "${CORE_FOUNDATION_FRAMEWORK}")
 endif()
 target_compile_options(pitunes-core PRIVATE -Wall -Wextra -Wpedantic)
-if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86_64|amd64)$")
+if(NOT WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86_64|amd64)$")
   # Debian 12's non-SSE2 Qt baseline is retained; never inherit the build host CPU.
   target_compile_options(pitunes-core PUBLIC -march=i686 -mtune=generic -mfpmath=387)
 endif()

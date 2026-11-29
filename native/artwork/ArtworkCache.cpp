@@ -44,8 +44,8 @@ ArtworkCache::ArtworkCache(ApiClient *api, int budgetMiB, QObject *parent, int t
 ArtworkCache::~ArtworkCache() { m_workers.waitForDone(); }
 const Artwork *ArtworkCache::find(const QString &key) const { return m_cache.object(key); }
 int ArtworkCache::prefetchCapacity() const {
-    // Four bytes per cover pixel plus a reflection at half height.
-    return qMax(1, m_cache.maxCost() / (m_edge * m_edge * 6));
+    // Four bytes per cover pixel plus a reflection at half height and half-res motion copies.
+    return qMax(1, m_cache.maxCost() / (m_edge * m_edge * 8));
 }
 void ArtworkCache::prefetch(const QStringList &keys) {
     // A desired window must itself fit in cache, or eviction would continuously
@@ -56,7 +56,8 @@ void ArtworkCache::prefetch(const QStringList &keys) {
     pump();
 }
 void ArtworkCache::insert(const QString &key, Artwork artwork) {
-    const auto cost = artwork.cover.sizeInBytes() + artwork.reflection.sizeInBytes();
+    const auto cost = artwork.cover.sizeInBytes() + artwork.reflection.sizeInBytes() +
+                      artwork.motionCover.sizeInBytes() + artwork.motionReflection.sizeInBytes();
     if (cost > 0 && cost <= m_cache.maxCost()) m_cache.insert(key, new Artwork(std::move(artwork)), int(cost));
 }
 Artwork ArtworkCache::decode(const QByteArray &data, int size) {
@@ -97,6 +98,13 @@ Artwork ArtworkCache::decode(const QByteArray &data, int size) {
     fade.setColorAt(1, Qt::black);
     painter.fillRect(result.reflection.rect(), fade);
     painter.end();
+    const int motionEdge = qMax(64, edge / 2);
+    result.motionCover = result.cover.width() > motionEdge || result.cover.height() > motionEdge
+        ? result.cover.scaled(motionEdge, motionEdge, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+        : result.cover;
+    result.motionReflection = result.reflection.width() > motionEdge || result.reflection.height() > motionEdge / 2
+        ? result.reflection.scaled(motionEdge, qMax(1, motionEdge / 2), Qt::KeepAspectRatio, Qt::SmoothTransformation)
+        : result.reflection;
     return result;
 }
 void ArtworkCache::pump() {

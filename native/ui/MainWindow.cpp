@@ -914,7 +914,7 @@ void MainWindow::selectAlbumOnStrip(int row) {
         return;
     }
     m_pendingAlbumRow = -1;
-    m_flow->select(row, !m_albumStrip->isSliderDown());
+    m_flow->select(row, true);
 }
 int MainWindow::playingAlbumRow() const {
     for (int row = 0; row < m_library->rowCount(); ++row) {
