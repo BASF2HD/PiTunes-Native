@@ -1,6 +1,6 @@
 #include "ui/MainWindow.h"
-#ifdef PITUNES_STANDALONE
-#include "standalone/StandaloneBackend.h"
+#ifdef PITUNES_LOCAL_BACKEND
+#include "backend/Backend.h"
 #endif
 #include <QApplication>
 #include <QCommandLineParser>
@@ -18,7 +18,7 @@ int main(int argc, char **argv) {
     parser.addOption({"api", "API server (loopback by default)", "url", "http://127.0.0.1:8080"});
     parser.addOption({"demo", "Explicit offline UI demonstration; no audio"});
     parser.addOption({"fullscreen", "Run the player fullscreen"});
-#ifdef PITUNES_STANDALONE
+#ifdef PITUNES_LOCAL_BACKEND
     parser.addOption({"music-folder", "Use a local, USB or network music folder", "folder"});
 #endif
     parser.addOption({"reduced-motion", "Disable cover transitions"});
@@ -46,17 +46,17 @@ int main(int argc, char **argv) {
         "QTabBar::tab{padding:10px;}QTabBar::tab:selected{border-bottom:2px solid white;}"
         "QSlider::groove:horizontal{height:3px;background:#555;}QSlider::handle:horizontal{background:white;width:12px;margin:-5px 0;border-radius:6px;}");
     PiTunes::ApiClient::LocalDispatch transport;
-#ifdef PITUNES_STANDALONE
-    std::unique_ptr<PiTunes::StandaloneBackend> standalone;
+#ifdef PITUNES_LOCAL_BACKEND
+    std::unique_ptr<PiTunes::Backend> backend;
     if (!parser.isSet("api") && !parser.isSet("demo")) {
-        standalone = std::make_unique<PiTunes::StandaloneBackend>(parser.value("music-folder"));
-        transport = standalone->transport();
+        backend = std::make_unique<PiTunes::Backend>(parser.value("music-folder"));
+        transport = backend->transport();
     }
 #endif
     PiTunes::MainWindow window(api, parser.isSet("demo"), parser.isSet("reduced-motion"), std::move(transport));
-#ifdef PITUNES_STANDALONE
-    if (standalone) QObject::connect(standalone.get(), &PiTunes::StandaloneBackend::libraryChanged,
-                                    &window, &PiTunes::MainWindow::reloadStandaloneLibrary);
+#ifdef PITUNES_LOCAL_BACKEND
+    if (backend) QObject::connect(backend.get(), &PiTunes::Backend::libraryChanged,
+                                  &window, &PiTunes::MainWindow::reloadStandaloneLibrary);
 #endif
     if (parser.isSet("window-size")) {
         const auto parts = parser.value("window-size").split('x');

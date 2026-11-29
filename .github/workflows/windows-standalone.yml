@@ -7,6 +7,7 @@ on:
       - 'CMakeLists.txt'
       - 'tests/native/**'
       - 'docs/WINDOWS_STANDALONE.md'
+      - 'tools/windows/**'
       - '.github/workflows/windows-standalone.yml'
   workflow_dispatch:
 permissions:
@@ -57,7 +58,7 @@ jobs:
           $mingw = "$PWD/sdk/Tools/$env:COMPILER/bin"
           $env:Path = "$mingw;$qt/bin;$env:Path"
           $cpu = if ($env:PACKAGE_ARCH -eq 'x86') { '-march=i686 -msse2 -mno-avx -mno-avx2' } else { '-mno-avx -mno-avx2' }
-          cmake -S . -B build -G Ninja "-DCMAKE_CXX_FLAGS=$cpu" "-DCMAKE_C_FLAGS=$cpu" "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_CXX_COMPILER=$mingw/g++.exe" -DCMAKE_BUILD_TYPE=Release -DPITUNES_STANDALONE=ON
+          cmake -S . -B build -G Ninja "-DCMAKE_CXX_FLAGS=$cpu" "-DCMAKE_C_FLAGS=$cpu" "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_CXX_COMPILER=$mingw/g++.exe" -DCMAKE_BUILD_TYPE=Release -DPITUNES_LOCAL_BACKEND=ON
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -67,7 +68,7 @@ jobs:
           $testExit = $LASTEXITCODE
           if (Test-Path native-tests.txt) { Get-Content native-tests.txt }
           if ($testExit) { exit $testExit }
-      - name: Package the portable application
+      - name: Package the Windows application and installer
         shell: pwsh
         env:
           PACKAGE_ARCH: ${{ matrix.arch }}
@@ -77,44 +78,55 @@ jobs:
           $qt = "$PWD/sdk/5.15.2/$env:PLATFORM"
           $mingw = "$PWD/sdk/Tools/$env:COMPILER/bin"
           $env:Path = "$mingw;$qt/bin;$env:Path"
-          New-Item portable -ItemType Directory | Out-Null
-          Copy-Item build/pitunes-native.exe, LICENSE, THIRD_PARTY_NOTICES.md, docs/WINDOWS_STANDALONE.md portable
+          New-Item PiTunes -ItemType Directory | Out-Null
+          Copy-Item build/PiTunes.exe, LICENSE, THIRD_PARTY_NOTICES.md, docs/WINDOWS_STANDALONE.md PiTunes
           foreach ($module in @("Core","Gui","Network","Sql","Svg","Widgets")) {
-            Copy-Item "$qt/bin/Qt5$module.dll" portable
+            Copy-Item "$qt/bin/Qt5$module.dll" PiTunes
           }
-          New-Item portable/platforms, portable/sqldrivers, portable/imageformats -ItemType Directory | Out-Null
-          Copy-Item "$qt/plugins/platforms/qwindows.dll", "$qt/plugins/platforms/qoffscreen.dll" portable/platforms
-          Copy-Item "$qt/plugins/sqldrivers/qsqlite.dll" portable/sqldrivers
+          New-Item PiTunes/platforms, PiTunes/sqldrivers, PiTunes/imageformats -ItemType Directory | Out-Null
+          Copy-Item "$qt/plugins/platforms/qwindows.dll", "$qt/plugins/platforms/qoffscreen.dll" PiTunes/platforms
+          Copy-Item "$qt/plugins/sqldrivers/qsqlite.dll" PiTunes/sqldrivers
           foreach ($format in @("qgif","qico","qjpeg","qsvg")) {
-            Copy-Item "$qt/plugins/imageformats/$format.dll" portable/imageformats
+            Copy-Item "$qt/plugins/imageformats/$format.dll" PiTunes/imageformats
           }
-          "[Paths]`nPlugins = ." | Set-Content portable/qt.conf -Encoding ascii
+          "[Paths]`nPlugins = ." | Set-Content PiTunes/qt.conf -Encoding ascii
           foreach ($runtime in @("libstdc++-6.dll","libwinpthread-1.dll")) {
-            Copy-Item "$mingw/$runtime" portable
+            Copy-Item "$mingw/$runtime" PiTunes
           }
-          Get-ChildItem "$mingw/libgcc_s_*-1.dll" | Copy-Item -Destination portable
-          New-Item portable/licenses/taglib, portable/licenses/miniaudio, portable/licenses/qt -ItemType Directory -Force | Out-Null
-          Copy-Item build/_deps/taglib-src/COPYING.* portable/licenses/taglib
-          Copy-Item build/_deps/miniaudio-src/LICENSE portable/licenses/miniaudio
+          Get-ChildItem "$mingw/libgcc_s_*-1.dll" | Copy-Item -Destination PiTunes
+          New-Item PiTunes/licenses/taglib, PiTunes/licenses/miniaudio, PiTunes/licenses/qt -ItemType Directory -Force | Out-Null
+          Copy-Item build/_deps/taglib-src/COPYING.* PiTunes/licenses/taglib
+          Copy-Item build/_deps/miniaudio-src/LICENSE PiTunes/licenses/miniaudio
           foreach ($license in @("LICENSE.LGPL3","LICENSE.GPL3")) {
-            Invoke-WebRequest "https://raw.githubusercontent.com/qt/qtbase/v5.15.2/$license" -OutFile "portable/licenses/qt/$license"
+            Invoke-WebRequest "https://raw.githubusercontent.com/qt/qtbase/v5.15.2/$license" -OutFile "PiTunes/licenses/qt/$license"
           }
-          foreach ($entry in Get-ChildItem portable -Recurse -Filter *.dll) {
+          foreach ($entry in Get-ChildItem PiTunes -Recurse -Filter *.dll) {
             if ($entry.Name -match "webengine|webkit|chromium|libEGL|libGLES|opengl32sw") { throw "Unexpected renderer: $($entry.Name)" }
           }
           $env:QT_QPA_PLATFORM = 'offscreen'
           $env:QT_QPA_FONTDIR = "$env:SystemRoot/Fonts"
           $env:QT_PLUGIN_PATH = ''
           $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
-          $app = Start-Process -FilePath "$PWD/portable/pitunes-native.exe" -ArgumentList @("--demo","--window-size","1024x600","--screenshot","preview.png") -PassThru
-          if (!$app.WaitForExit(20000)) { $app.Kill(); throw "Portable UI startup timed out" }
-          if ($app.ExitCode -ne 0 -or !(Test-Path preview.png)) { throw "Portable UI smoke failed" }
-          "[PiTunes Native] source commit: $env:GITHUB_SHA" | Set-Content portable/BUILD.txt
-          Compress-Archive -Path portable/* -DestinationPath "PiTunes-Native-Windows-$env:PACKAGE_ARCH.zip"
-          (Get-FileHash "PiTunes-Native-Windows-$env:PACKAGE_ARCH.zip" -Algorithm SHA256).Hash |
-            Set-Content "PiTunes-Native-Windows-$env:PACKAGE_ARCH.zip.sha256"
+          $app = Start-Process -FilePath "$PWD/PiTunes/PiTunes.exe" -ArgumentList @("--demo","--window-size","1024x600","--screenshot","preview.png") -PassThru
+          if (!$app.WaitForExit(20000)) { $app.Kill(); throw "Windows UI startup timed out" }
+          if ($app.ExitCode -ne 0 -or !(Test-Path preview.png)) { throw "Windows UI smoke failed" }
+          "[PiTunes Native] source commit: $env:GITHUB_SHA" | Set-Content PiTunes/BUILD.txt
+          Compress-Archive -Path PiTunes/* -DestinationPath "PiTunes-Windows-$env:PACKAGE_ARCH.zip"
+          (Get-FileHash "PiTunes-Windows-$env:PACKAGE_ARCH.zip" -Algorithm SHA256).Hash |
+            Set-Content "PiTunes-Windows-$env:PACKAGE_ARCH.zip.sha256"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          & $iscc "/DArch=$env:PACKAGE_ARCH" "/DSourceDir=$PWD\PiTunes" "/O$PWD" "tools\windows\PiTunes.iss"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Get-FileHash "PiTunes-Setup-$env:PACKAGE_ARCH.exe" -Algorithm SHA256).Hash |
+            Set-Content "PiTunes-Setup-$env:PACKAGE_ARCH.exe.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: PiTunes-Native-Windows-${{ matrix.arch }}
-          path: PiTunes-Native-Windows-${{ matrix.arch }}.zip*
+          name: PiTunes-Windows-${{ matrix.arch }}
+          path: |
+            PiTunes-Windows-${{ matrix.arch }}.zip*
+            PiTunes-Setup-${{ matrix.arch }}.exe*
           if-no-files-found: error

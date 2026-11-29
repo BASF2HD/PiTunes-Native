@@ -1,4 +1,4 @@
-#include "StandaloneBackend.h"
+#include "Backend.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -32,10 +32,10 @@
 #include <tag.h>
 #include <miniaudio.h>
 #ifdef Q_OS_WIN
+#include <objbase.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
-#include <objbase.h>
 #endif
 
 namespace PiTunes {
@@ -221,7 +221,7 @@ QJsonObject song(const QSqlQuery &q) {
 const char joinedTracks[] = "SELECT t.*,a.title,a.year FROM tracks t JOIN albums a ON a.id=t.album_id";
 }
 
-struct StandaloneBackend::Data {
+struct Backend::Data {
     ma_context context{};
     ma_decoder decoder{};
     ma_device device{};
@@ -318,7 +318,7 @@ struct StandaloneBackend::Data {
     }
 };
 
-StandaloneBackend::StandaloneBackend(QString initialFolder, QObject *parent, QString indexPath, bool silentOutput)
+Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool silentOutput)
     : QObject(parent), m_data(std::make_unique<Data>()) {
     m_data->silent = silentOutput;
     QSettings preferences;
@@ -343,10 +343,10 @@ StandaloneBackend::StandaloneBackend(QString initialFolder, QObject *parent, QSt
         if (following < m_data->queue.size()) play(following);
         else stop();
     });
-    QTimer::singleShot(0, this, &StandaloneBackend::scan);
+    QTimer::singleShot(0, this, &Backend::scan);
 }
 
-StandaloneBackend::~StandaloneBackend() {
+Backend::~Backend() {
     stop();
 #ifdef Q_OS_WIN
     if (m_data->mfStarted) MFShutdown();
@@ -354,13 +354,13 @@ StandaloneBackend::~StandaloneBackend() {
     if (m_data->haveContext) ma_context_uninit(&m_data->context);
 }
 
-ApiClient::LocalDispatch StandaloneBackend::transport() {
+ApiClient::LocalDispatch Backend::transport() {
     return [this](const QUrl &url, bool mutation, QByteArray body, ApiClient::BytesCallback callback) {
         dispatch(url, mutation, body, std::move(callback));
     };
 }
 
-void StandaloneBackend::scan() {
+void Backend::scan() {
     if (m_scanning || m_folder.isEmpty()) return;
     m_scanning = true;
     auto *watcher = new QFutureWatcher<QString>(this);
@@ -374,7 +374,7 @@ void StandaloneBackend::scan() {
     watcher->setFuture(QtConcurrent::run([index, folder] { return scanLibrary(index, folder); }));
 }
 
-void StandaloneBackend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, ApiClient::BytesCallback callback) {
+void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, ApiClient::BytesCallback callback) {
     if (!mutation && url.path() == "/api/art") {
         QString path;
         QString trackPath;
@@ -412,7 +412,7 @@ void StandaloneBackend::dispatch(const QUrl &url, bool mutation, const QByteArra
     callback(QJsonDocument(result).toJson(QJsonDocument::Compact), {});
 }
 
-QJsonObject StandaloneBackend::query(const QUrl &url) {
+QJsonObject Backend::query(const QUrl &url) {
     const auto path = url.path();
     if (path == "/api/player/state") return status();
     if (path == "/api/settings")
@@ -490,7 +490,7 @@ QJsonObject StandaloneBackend::query(const QUrl &url) {
             {"scanning", m_scanning}, {"scanError", m_data->scanError}};
 }
 
-QJsonObject StandaloneBackend::mutate(const QString &path, const QJsonObject &body) {
+QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
     if (path == "/api/settings" || path == "/api/library/rescan" || path == "/api/library/rebuild-cache") {
         if (m_scanning) return error("A scan is already in progress.");
         if (path == "/api/settings") {
@@ -559,12 +559,10 @@ QJsonObject StandaloneBackend::mutate(const QString &path, const QJsonObject &bo
         if (m_data->mfReader) {
             m_data->mfBuffer.clear();
             m_data->mfOffset = 0;
-            PROPVARIANT pos;
-            PropVariantInit(&pos);
+            PROPVARIANT pos{};
             pos.vt = VT_I8;
             pos.hVal.QuadPart = LONGLONG(targetSec * 10000000.0);
             seekOk = SUCCEEDED(m_data->mfReader->SetCurrentPosition(GUID_NULL, pos));
-            PropVariantClear(&pos);
         } else
 #endif
         {
@@ -584,7 +582,7 @@ QJsonObject StandaloneBackend::mutate(const QString &path, const QJsonObject &bo
     return m_data->problem.isEmpty() ? status() : error(m_data->problem);
 }
 
-QJsonObject StandaloneBackend::status() const {
+QJsonObject Backend::status() const {
     const auto &d = *m_data;
     const double elapsed = d.sampleRate ? double(d.frames.load()) / d.sampleRate : 0;
     return {{"inputSource", "local"},
@@ -595,7 +593,7 @@ QJsonObject StandaloneBackend::status() const {
             {"song", d.track}};
 }
 
-void StandaloneBackend::stop() {
+void Backend::stop() {
     auto &d = *m_data;
     m_finishPlayback.stop();
     if (d.haveDevice) { ma_device_uninit(&d.device); d.haveDevice = false; }
@@ -613,7 +611,7 @@ void StandaloneBackend::stop() {
     d.seconds = 0;
 }
 
-void StandaloneBackend::play(int position) {
+void Backend::play(int position) {
     auto &d = *m_data;
     stop();
     d.position = position;
@@ -634,7 +632,7 @@ void StandaloneBackend::play(int position) {
     double decodedSeconds = d.track["duration"].toDouble();
 #ifdef Q_OS_WIN
     if (QFileInfo(file).suffix().toLower() == "m4a") {
-        if (!d.mfStarted) d.mfStarted = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET));
+        if (!d.mfStarted) d.mfStarted = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
         IMFSourceReader *reader = nullptr;
         IMFMediaType *reqType = nullptr, *outType = nullptr;
         bool ok = d.mfStarted &&
@@ -650,13 +648,11 @@ void StandaloneBackend::play(int position) {
             SUCCEEDED(outType->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr)) && ch > 0 && sr > 0) {
             d.channels = ch;
             d.sampleRate = sr;
-            PROPVARIANT dur;
-            PropVariantInit(&dur);
+            PROPVARIANT dur{};
             if (SUCCEEDED(reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &dur)) &&
                 dur.vt == VT_UI8) {
                 decodedSeconds = dur.uhVal.QuadPart / 10000000.0;
             }
-            PropVariantClear(&dur);
             d.mfReader = reader;
             reader = nullptr;
         } else {

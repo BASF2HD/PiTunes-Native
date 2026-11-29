@@ -6,12 +6,12 @@
 #include <memory>
 
 namespace PiTunes {
-class StandaloneBackend : public QObject {
+class Backend : public QObject {
     Q_OBJECT
 public:
-    explicit StandaloneBackend(QString initialFolder = {}, QObject *parent = nullptr,
-                               QString indexPath = {}, bool silentOutput = false);
-    ~StandaloneBackend() override;
+    explicit Backend(QString initialFolder = {}, QObject *parent = nullptr,
+                     QString indexPath = {}, bool silentOutput = false);
+    ~Backend() override;
     ApiClient::LocalDispatch transport();
 
 signals:

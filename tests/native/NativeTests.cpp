@@ -1,6 +1,6 @@
 #include "models/Domain.h"
-#ifdef PITUNES_STANDALONE
-#include "standalone/StandaloneBackend.h"
+#ifdef PITUNES_LOCAL_BACKEND
+#include "backend/Backend.h"
 #include <QDataStream>
 #include <QDir>
 #endif
@@ -90,7 +90,7 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, m_settings.path());
         QApplication::setStyle("Fusion");
     }
-#ifdef PITUNES_STANDALONE
+#ifdef PITUNES_LOCAL_BACKEND
     void standaloneIndexesAndDecodesWithoutAnAppliance() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
@@ -108,8 +108,8 @@ private slots:
         QCOMPARE(wav.write(QByteArray(bytes, '\0')), qint64(bytes));
         wav.close();
 
-        StandaloneBackend backend(root, nullptr, temp.filePath("index.sqlite"), true);
-        QSignalSpy indexed(&backend, &StandaloneBackend::libraryChanged);
+        Backend backend(root, nullptr, temp.filePath("index.sqlite"), true);
+        QSignalSpy indexed(&backend, &Backend::libraryChanged);
         ApiClient api(QUrl("http://127.0.0.1:8080"));
         api.setLocalDispatch(backend.transport());
         QTRY_COMPARE(indexed.count(), 1);
