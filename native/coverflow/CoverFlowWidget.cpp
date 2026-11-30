@@ -715,6 +715,7 @@ void CoverFlowWidget::paintDirect3d() {
         gpu.caption.setDevicePixelRatio(dpr);
         gpu.caption.fill(Qt::transparent);
         QPainter caption(&gpu.caption);
+        caption.setRenderHint(QPainter::TextAntialiasing);
         caption.translate(-area.topLeft());
         paintCaption(caption);
     }

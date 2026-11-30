@@ -27,7 +27,7 @@ struct Vertex { float x, y, z, rhw; DWORD color; float u, v; };
 // edge is proportional to 1/w. D3D uses that ratio to interpolate UVs across
 // the face without a seam between triangles.
 void band(Vertex *out, const QPolygonF &quad, float top, float bottom,
-          int topLight, int bottomLight, bool reflected) {
+          int topLight, int bottomLight, bool reflected, float scaleU, float scaleV) {
     const double left = quad[3].y() - quad[0].y();
     const double right = quad[2].y() - quad[1].y();
     const double normal = (left + right) * .5;
@@ -36,7 +36,7 @@ void band(Vertex *out, const QPolygonF &quad, float top, float bottom,
         const QPointF p = quad[edge] + (quad[end] - quad[edge]) * t;
         const float v = reflected ? 1.f - .5f * t : t;
         return Vertex{float(p.x() - .5), float(p.y() - .5), .5f, float((edge ? right : left) / normal),
-                      D3DCOLOR_XRGB(light, light, light), float(edge), v};
+                      D3DCOLOR_XRGB(light, light, light), float(edge) * scaleU, v * scaleV};
     };
     out[0] = vertex(0, top, topLight);
     out[1] = vertex(1, top, topLight);
@@ -55,6 +55,7 @@ struct D3dShelf::Data {
         Com<IDirect3DTexture9> object;
         qint64 bytes = 0;
         quint64 touched = 0;
+        float scaleU = 1.f, scaleV = 1.f;
     };
     std::map<qint64, Texture> textures;
     quint64 frame = 0;
@@ -208,16 +209,24 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
             d->textures.erase(victim);
         }
         auto &target = d->textures[key];
-        const QImage image = source.scaled(width, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-            .convertToFormat(card.overlay ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32);
+        // Keep source texels intact. Padding to legacy power-of-two dimensions
+        // avoids resampling caption glyphs and artwork twice.
+        const QImage image = source.convertToFormat(card.overlay
+            ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32);
         Com<IDirect3DTexture9> staging;
         const auto format = card.overlay ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8;
         if (!check(device->CreateTexture(width, height, 1, 0, format, D3DPOOL_DEFAULT, &target.object.ptr, nullptr)) ||
             !check(device->CreateTexture(width, height, 1, 0, format, D3DPOOL_SYSTEMMEM, &staging.ptr, nullptr))) return false;
         D3DLOCKED_RECT lock{};
         if (!check(staging->LockRect(0, &lock, nullptr, 0))) return false;
-        for (int y = 0; y < height; ++y)
-            std::memcpy(static_cast<char *>(lock.pBits) + y * lock.Pitch, image.constScanLine(y), width * 4);
+        for (int y = 0; y < height; ++y) {
+            auto *row = reinterpret_cast<QRgb *>(static_cast<char *>(lock.pBits) + y * lock.Pitch);
+            const auto *input = reinterpret_cast<const QRgb *>(image.constScanLine(qMin(y, image.height() - 1)));
+            std::memcpy(row, input, image.width() * 4);
+            std::fill(row + image.width(), row + width, input[image.width() - 1]);
+        }
+        target.scaleU = float(image.width()) / width;
+        target.scaleV = float(image.height()) / height;
         if (!check(staging->UnlockRect(0)) || !check(device->UpdateTexture(staging.ptr, target.object.ptr))) return false;
         target.bytes = bytes;
         target.touched = d->frame;
@@ -233,12 +242,13 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
         for (const auto &card : cards) {
             if (reflected && card.reflection.isEmpty()) continue;
             device->SetRenderState(D3DRS_SRCBLEND, card.overlay ? D3DBLEND_ONE : D3DBLEND_SRCALPHA);
+            const auto &texture = d->textures.at(art.at(card.art).cacheKey());
             Vertex vertices[18];
             if (reflected) {
-                band(vertices, card.reflection, 0.f, .40f, 95, 78, true);
-                band(vertices + 6, card.reflection, .40f, .66f, 78, 61, true);
-                band(vertices + 12, card.reflection, .66f, 1.f, 61, 0, true);
-            } else band(vertices, card.face, 0.f, 1.f, 255, 255, false);
+                band(vertices, card.reflection, 0.f, .40f, 95, 78, true, texture.scaleU, texture.scaleV);
+                band(vertices + 6, card.reflection, .40f, .66f, 78, 61, true, texture.scaleU, texture.scaleV);
+                band(vertices + 12, card.reflection, .66f, 1.f, 61, 0, true, texture.scaleU, texture.scaleV);
+            } else band(vertices, card.face, 0.f, 1.f, 255, 255, false, texture.scaleU, texture.scaleV);
             if (!check(device->SetTexture(0, d->textures.at(art.at(card.art).cacheKey()).object.ptr)) ||
                 !check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, reflected ? 6 : 2, vertices, sizeof(Vertex)))) {
                 ok = false;

@@ -616,3 +616,17 @@ adapter, driver, backend, texture payload, draw count and fallback reason.
 Direct3D 9Ex falls back to 9 and then QPainter on initialization or draw failure.
 The Windows offscreen test platform uses QPainter. Physical playback UI,
 overlay stacking and frame pacing acceptance remain to be tested on the Atom.
+
+## Atom Direct3D physical report and Windows raster quality
+
+The owner tested integrated player e74f4db on the Intel 945 under Windows 7.
+The supplied monitor photo reports Direct3D 9Ex HAL, 56.6 animation FPS,
+9.89 ms mean / 32.52 ms peak wall time, 11.5% player CPU and 52.6 MiB RSS.
+The owner also reports approximately 30% CPU in other activity and visible
+caption/icon degradation. These samples are not a matched iTunes benchmark.
+
+Corrected GPU uploads to pad legacy power-of-two textures and constrain UVs to
+the source region, preserving source texels instead of enlarging and shrinking
+glyphs and covers. Windows selects scalable Segoe UI with antialiasing. Windows
+icons rasterize their vector paths at the requested device size. Physical
+quality and CPU comparison still require the owner's next test.
