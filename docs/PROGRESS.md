@@ -592,3 +592,13 @@ the GPU texture payload to 21 MiB. Rendering stops after settling. F9 records
 idle and movement CPU, RAM, presentation wall time, pacing and draw counts.
 GPU utilization and physical Atom performance require external measurement.
 The lab is isolated from player integration pending the requested physical test.
+
+Lab validation at `f7c01a9` passed Windows x86 compilation and three launch,
+bounded recording, and zero-idle-repaint smoke checks in Actions run
+46328251584. Both Direct3D paths used Microsoft Basic Render Driver on the
+hosted runner. These are software-emulated API checks and establish no physical
+GPU speedup. Downloaded ZIP checksum, source marker and x86 PE identity passed.
+Existing macOS native contracts passed CTest in 25.60 seconds.
+The first lab commit had a MinGW viewport declaration error, corrected before
+the successful test package. The regular player package still uses its existing
+renderer while the separate lab awaits physical Atom validation.
