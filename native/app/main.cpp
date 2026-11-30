@@ -88,11 +88,17 @@ int main(int argc, char **argv) {
         auto *flow = window.findChild<PiTunes::CoverFlowWidget *>();
         const auto path = QFileInfo(parser.value("render-report")).absoluteFilePath();
         QTimer::singleShot(500, &window, [flow] { if (flow) flow->select(3); });
-        QTimer::singleShot(1600, &window, [flow, path, &app] {
+        QTimer::singleShot(1600, &window, [flow, path, &app, &window] {
             QSaveFile file(path);
             const bool opened = file.open(QIODevice::WriteOnly);
             const auto report = flow ? flow->renderingDescription().toUtf8() : QByteArray("Missing Cover Flow");
             const bool written = opened && file.write(report) == report.size() && file.commit();
+#ifdef Q_OS_WIN
+            if (QGuiApplication::platformName() == "windows") {
+                const auto at = window.mapToGlobal(QPoint());
+                window.screen()->grabWindow(0, at.x(), at.y(), window.width(), window.height()).save(path + ".png");
+            }
+#endif
             app.exit(written && flow && flow->paintCount() > 1 ? 0 : 1);
         });
     }

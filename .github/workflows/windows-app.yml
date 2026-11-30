@@ -155,4 +155,5 @@ jobs:
           path: |
             PiTunes-Windows-${{ matrix.arch }}.zip*
             PiTunes-Setup-${{ matrix.arch }}.exe*
+            renderer.txt*
           if-no-files-found: error
