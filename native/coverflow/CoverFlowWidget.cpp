@@ -203,7 +203,7 @@ struct CoverFlowWidget::Direct3dState {
     D3dShelf renderer;
     QSize pixels;
     D3dShelf::Counters counters;
-    QCache<QString, QImage> placeholders{2 * 1024 * 1024};
+    QCache<QString, QImage> placeholders{8 * 1024 * 1024};
     QImage caption;
     QStringList text;
     QRect captionArea;

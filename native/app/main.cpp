@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QTimer>
 #include <QScreen>
+#include <QSaveFile>
 
 int main(int argc, char **argv) {
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
@@ -22,7 +23,8 @@ int main(int argc, char **argv) {
     parser.addOption({"music-folder", "Use a local, USB or network music folder", "folder"});
 #endif
     parser.addOption({"reduced-motion", "Disable cover transitions"});
-    parser.addOption({"software", "Force CPU software rendering instead of GPU OpenGL"});
+    parser.addOption({"software", "Force CPU software rendering"});
+    parser.addOption({"render-report", "Run a development Cover Flow animation, write renderer diagnostics and exit", "path"});
     parser.addOption({"screenshot", "Write a development screenshot and exit", "path"});
     parser.addOption({"screenshot-delay", "Milliseconds before the development screenshot", "ms", "2000"});
     parser.addOption({"window-size", "Development window dimensions, for example 800x480", "WxH"});
@@ -71,6 +73,18 @@ int main(int argc, char **argv) {
         const auto path = QFileInfo(parser.value("screenshot")).absoluteFilePath();
         QTimer::singleShot(qBound(0, parser.value("screenshot-delay").toInt(), 30000), &window, [&window, path, &app] {
             const bool saved = window.grab().save(path); app.exit(saved ? 0 : 1);
+        });
+    }
+    if (parser.isSet("render-report")) {
+        auto *flow = window.findChild<PiTunes::CoverFlowWidget *>();
+        const auto path = QFileInfo(parser.value("render-report")).absoluteFilePath();
+        QTimer::singleShot(500, &window, [flow] { if (flow) flow->select(3); });
+        QTimer::singleShot(1600, &window, [flow, path, &app] {
+            QSaveFile file(path);
+            const bool opened = file.open(QIODevice::WriteOnly);
+            const auto report = flow ? flow->renderingDescription().toUtf8() : QByteArray("Missing Cover Flow");
+            const bool written = opened && file.write(report) == report.size() && file.commit();
+            app.exit(written && flow && flow->paintCount() > 1 ? 0 : 1);
         });
     }
     return app.exec();

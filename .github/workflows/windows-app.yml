@@ -110,6 +110,12 @@ jobs:
           $app = Start-Process -FilePath "$PWD/PiTunes/PiTunes.exe" -ArgumentList @("--demo","--window-size","1024x600","--screenshot","preview.png") -PassThru
           if (!$app.WaitForExit(20000)) { $app.Kill(); throw "Windows UI startup timed out" }
           if ($app.ExitCode -ne 0 -or !(Test-Path preview.png)) { throw "Windows UI smoke failed" }
+          $env:QT_QPA_PLATFORM = 'windows'
+          $gpuApp = Start-Process -FilePath "$PWD/PiTunes/PiTunes.exe" -ArgumentList @("--demo", "--window-size", "1024x600", "--render-report", "renderer.txt") -PassThru
+          if (!$gpuApp.WaitForExit(20000)) { $gpuApp.Kill(); throw "Native Windows surface launch timed out" }
+          if ($gpuApp.ExitCode -ne 0) { throw "Native Windows surface launch failed" }
+          Get-Content renderer.txt
+          $env:QT_QPA_PLATFORM = 'offscreen'
           "[PiTunes Native] source commit: $env:GITHUB_SHA" | Set-Content PiTunes/BUILD.txt
           Compress-Archive -Path PiTunes/* -DestinationPath "PiTunes-Windows-$env:PACKAGE_ARCH.zip"
           (Get-FileHash "PiTunes-Windows-$env:PACKAGE_ARCH.zip" -Algorithm SHA256).Hash |
