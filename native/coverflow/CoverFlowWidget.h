@@ -76,6 +76,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *) override;
     void mouseReleaseEvent(QMouseEvent *) override;
     bool event(QEvent *) override;
+    bool eventFilter(QObject *, QEvent *) override;
 private:
     void prefetch();
     void sampleMotion();

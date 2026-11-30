@@ -11,6 +11,9 @@
 
 int main(int argc, char **argv) {
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+#ifdef Q_OS_WIN
+    QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+#endif
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName("PiTunes"); QCoreApplication::setApplicationName("PiTunes Native");
     QCoreApplication::setApplicationVersion("0.1.0");

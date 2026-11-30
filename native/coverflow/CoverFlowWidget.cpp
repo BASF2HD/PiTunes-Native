@@ -146,6 +146,7 @@ class D3dViewport final : public QWidget {
 public:
     D3dViewport(QWidget *parent, std::function<void()> paint)
         : QWidget(parent), m_paint(std::move(paint)) {
+        setAttribute(Qt::WA_DontCreateNativeAncestors);
         setAttribute(Qt::WA_NativeWindow);
         setAttribute(Qt::WA_PaintOnScreen);
         setAttribute(Qt::WA_NoSystemBackground);
@@ -204,7 +205,8 @@ struct CoverFlowWidget::Direct3dState {
     QSize pixels;
     D3dShelf::Counters counters;
     QCache<QString, QImage> placeholders{8 * 1024 * 1024};
-    QImage caption;
+    QImage caption, controls;
+    bool controlsDirty = true, capturing = false;
     QStringList text;
     QRect captionArea;
     std::array<int, 3> fonts{};
@@ -246,6 +248,7 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
 #ifdef Q_OS_WIN
     if (QGuiApplication::platformName() == "windows" && !qEnvironmentVariableIsSet("PITUNES_SOFTWARE_RENDER")) {
         m_direct3d = std::make_unique<Direct3dState>();
+        qApp->installEventFilter(this);
         m_d3dViewport = new D3dViewport(this, [this] { paintDirect3d(); });
         m_d3dViewport->setGeometry(rect());
         m_d3dViewport->lower();
@@ -566,7 +569,13 @@ void CoverFlowWidget::resizeEvent(QResizeEvent *event) {
 }
 void CoverFlowWidget::paintEvent(QPaintEvent *) {
 #ifdef Q_OS_WIN
-    if (m_d3dViewport) { m_d3dViewport->update(); return; }
+    if (m_d3dViewport) {
+        if (!m_direct3d->capturing) {
+            m_direct3d->controlsDirty = true;
+            m_d3dViewport->update();
+        }
+        return;
+    }
 #endif
     if (m_glViewport && m_glViewport->isVisible()) return;
     QPainter painter(this);
@@ -647,6 +656,7 @@ void CoverFlowWidget::paintDirect3d() {
     if (gpu.pixels != pixels) {
         gpu.renderer.close();
         gpu.pixels = pixels;
+        gpu.controlsDirty = true;
     }
     bool opened = !gpu.renderer.backend.isEmpty() || gpu.renderer.open(m_d3dViewport->winId(), pixels, gpu.retryEx);
     const auto fail = [this, &gpu] {
@@ -724,6 +734,31 @@ void CoverFlowWidget::paintDirect3d() {
         QPolygonF quad(QVector<QPointF>{target.topLeft(), target.topRight(), target.bottomRight(), target.bottomLeft()});
         cards.append({images.size(), quad, {}, true});
         images.append(gpu.caption);
+    }
+    // Keep Qt controls in its raster backing store. Composite their cached
+    // device-resolution alpha image above the D3D covers, avoiding native
+    // sibling HWND painting and preserving Qt's ordinary text/icon rendering.
+    if (gpu.controlsDirty || gpu.controls.size() != pixels) {
+        gpu.controlsDirty = false;
+        gpu.controls = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+        gpu.controls.setDevicePixelRatio(dpr);
+        gpu.controls.fill(Qt::transparent);
+        gpu.capturing = true;
+        QPainter controls(&gpu.controls);
+        const auto widgets = findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+        for (auto *widget : widgets) {
+            if (widget == m_d3dViewport || !widget->isVisible()) continue;
+            widget->render(&controls, widget->pos(), QRegion(),
+                QWidget::DrawWindowBackground | QWidget::DrawChildren);
+        }
+        controls.end();
+        gpu.capturing = false;
+    }
+    if (!gpu.controls.isNull()) {
+        const QRectF target{QPointF(), QSizeF(pixels)};
+        QPolygonF quad(QVector<QPointF>{target.topLeft(), target.topRight(), target.bottomRight(), target.bottomLeft()});
+        cards.append({images.size(), quad, {}, true});
+        images.append(gpu.controls);
     }
     if (!gpu.renderer.draw(cards, images, gpu.counters)) {
         const auto reason = gpu.renderer.failure;
@@ -973,21 +1008,24 @@ void CoverFlowWidget::mouseDoubleClickEvent(QMouseEvent *e) {
     }
     e->accept();
 }
-bool CoverFlowWidget::event(QEvent *e) {
+bool CoverFlowWidget::eventFilter(QObject *object, QEvent *event) {
 #ifdef Q_OS_WIN
-    if (m_d3dViewport && (e->type() == QEvent::Show || e->type() == QEvent::ChildAdded)) {
-        QTimer::singleShot(0, this, [this] {
-            if (!m_d3dViewport) return;
-            const auto overlays = findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
-            for (auto *overlay : overlays) {
-                if (overlay == m_d3dViewport) continue;
-                overlay->setAttribute(Qt::WA_NativeWindow);
-                overlay->raise();
-            }
-            m_d3dViewport->lower();
-        });
+    if (m_d3dViewport && !m_direct3d->capturing &&
+        (event->type() == QEvent::Paint || event->type() == QEvent::Show ||
+         event->type() == QEvent::Hide || event->type() == QEvent::Move ||
+         event->type() == QEvent::Resize)) {
+        auto *widget = qobject_cast<QWidget *>(object);
+        if (widget && widget != m_d3dViewport && isAncestorOf(widget)) {
+            m_direct3d->controlsDirty = true;
+            m_d3dViewport->update();
+        }
     }
 #endif
+    return QWidget::eventFilter(object, event);
+}
+
+bool CoverFlowWidget::event(QEvent *e) {
+
     if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchUpdate) {
         const auto *touch = static_cast<QTouchEvent *>(e);
         if (!touch->touchPoints().isEmpty()) {

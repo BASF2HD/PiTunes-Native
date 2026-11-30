@@ -636,3 +636,15 @@ Windows x86/x64 regression, native-surface animation launch, portable startup,
 and installed-payload/startup checks in Actions run 46336112181. Downloads
 were checked against their SHA256 sidecars and embedded source identity.
 Physical sharpness and matched CPU comparison remain pending.
+
+## Qt control composition above Direct3D
+
+The owner reports a sharp song drawer while caption controls, footer text and
+icons remain jagged after e4bebe7. Removed blanket native HWND promotion for
+those controls. Windows keeps Qt sibling widgets in the raster backing store
+and renders visible stage controls into a cached device-resolution alpha
+surface. Direct3D composites that surface after artwork and captions using
+premultiplied alpha. Child paint, visibility and geometry changes invalidate
+the surface. Capturing the surface suppresses recursive invalidation. Animation
+frames reuse it until controls change. Only the Direct3D viewport owns a native
+child surface. Physical Windows 7 visual confirmation remains required.
