@@ -665,3 +665,14 @@ consistency within the available desktop, not physical 4K display validation.
 Inspected the hosted native-screen captures at 100% and simulated 125%.
 The owner must confirm the composition on the Windows 7 Intel driver.
 Downloaded x86 setup and portable passed SHA256 and source-marker checks.
+
+## Windows native input regression
+
+The owner reports clicks no longer reach menus or tracks after native sibling
+promotion was removed. The Direct3D child HWND now explicitly returns
+HTTRANSPARENT for WM_NCHITTEST. Qt's WA_TransparentForMouseEvents alone does not
+supply the required native window hit-test behavior in this composition.
+Added a Windows demo-only development test that uses OS SendInput to click the
+Songs menu, open the drawer, and click its song row. It checks the popup,
+drawer visibility and playback request signal. Qt synthetic mouse events
+would bypass the native HWND routing and miss this regression.

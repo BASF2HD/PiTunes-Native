@@ -1,6 +1,7 @@
 #include "CoverFlowWidget.h"
 #ifdef Q_OS_WIN
 #include "rendering/D3dShelf.h"
+#include <windows.h>
 #endif
 #include <QApplication>
 #include <QKeyEvent>
@@ -156,6 +157,16 @@ public:
     QPaintEngine *paintEngine() const override { return nullptr; }
 protected:
     void paintEvent(QPaintEvent *) override { m_paint(); }
+    bool nativeEvent(const QByteArray &type, void *message, long *result) override {
+        const auto *event = static_cast<MSG *>(message);
+        // Qt's attribute excludes this widget from Qt hit testing. The native
+        // child HWND also needs to pass OS hit testing to its underlying window.
+        if (event->message == WM_NCHITTEST) {
+            *result = HTTRANSPARENT;
+            return true;
+        }
+        return QWidget::nativeEvent(type, message, result);
+    }
 private:
     std::function<void()> m_paint;
 };

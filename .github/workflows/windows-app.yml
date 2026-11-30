@@ -115,6 +115,10 @@ jobs:
           if (!$gpuApp.WaitForExit(20000)) { $gpuApp.Kill(); throw "Native Windows surface launch timed out" }
           if ($gpuApp.ExitCode -ne 0) { throw "Native Windows surface launch failed" }
           Get-Content renderer.txt
+          $inputApp = Start-Process -FilePath "$PWD/PiTunes/PiTunes.exe" -ArgumentList @("--demo", "--window-size", "1024x600", "--interaction-check") -PassThru
+          if (!$inputApp.WaitForExit(20000)) { $inputApp.Kill(); throw "Native interaction test timed out" }
+          Get-Content interaction-report.txt
+          if ($inputApp.ExitCode -ne 0) { throw "Native menu/drawer/song clicks failed" }
           if ($env:PACKAGE_ARCH -eq 'x86') {
             New-Item rendering-evidence -ItemType Directory | Out-Null
             foreach ($resolution in @(@(1024,600), @(1280,720), @(1920,1080), @(2560,1440), @(3840,2160))) {
@@ -175,5 +179,6 @@ jobs:
             PiTunes-Windows-${{ matrix.arch }}.zip*
             PiTunes-Setup-${{ matrix.arch }}.exe*
             renderer.txt*
+            interaction-report.txt
             rendering-evidence/*
           if-no-files-found: error
