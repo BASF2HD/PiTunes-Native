@@ -155,7 +155,7 @@ private:
     QVector<D3dShelf::Card> scene(QSize pixels, double time) const {
         const double edge = qMin(pixels.width() * .46, pixels.height() * .65);
         const QPointF origin(pixels.width() * .5, pixels.height() * .012);
-        const QRectF viewport(QPointF(), QSizeF(pixels));
+        const QRectF viewport{QPointF(), QSizeF(pixels)};
         QVector<D3dShelf::Card> cards;
         cards.reserve(albumCount);
         for (int i = 0; i < albumCount; ++i) {
