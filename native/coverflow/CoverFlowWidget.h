@@ -131,6 +131,7 @@ private:
     const SideTexture *sideTexture(const QString &key, const Artwork &art,
                                    const CoverPose &pose, double size, double dpr) const;
     void repaintMotion();
+    QJsonObject m_graphicsProbe;
     QOpenGLWidget *m_glViewport = nullptr;
     int m_frameRate = 0;
     int m_displayFps = 60;

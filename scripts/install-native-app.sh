@@ -15,7 +15,10 @@ for package in "${build_packages[@]}"; do
   fi
 done
 apt-get update
-DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${build_packages[@]}"
+# Qt's GL dispatch libraries do not guarantee the DRI/EGL vendor drivers are
+# installed when recommends are disabled. Keep these as explicit runtime roots.
+runtime_packages=(libgl1-mesa-dri libglx-mesa0 libegl-mesa0)
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${build_packages[@]}" "${runtime_packages[@]}"
 cmake -S "${source_dir}" -B "${work}/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=/usr/local \
   -DCPACK_DEBIAN_PACKAGE_ARCHITECTURE="$(dpkg --print-architecture)"

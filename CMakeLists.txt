@@ -11,11 +11,12 @@ include(CTest)
 add_library(pitunes-core
   native/models/Domain.cpp native/models/LibraryModel.cpp
   native/networking/ApiClient.cpp native/artwork/ArtworkCache.cpp
-  native/coverflow/CoverFlowGeometry.cpp native/coverflow/CoverFlowWidget.cpp)
+  native/coverflow/CoverFlowGeometry.cpp native/coverflow/CoverFlowWidget.cpp
+  native/rendering/HardwareCapabilities.cpp)
 target_include_directories(pitunes-core PUBLIC native)
 target_link_libraries(pitunes-core PUBLIC Qt5::Widgets Qt5::Network Qt5::Concurrent Qt5::Svg)
 if(WIN32)
-  target_sources(pitunes-core PRIVATE native/rendering/D3dShelf.cpp native/rendering/HardwareCapabilities.cpp)
+  target_sources(pitunes-core PRIVATE native/rendering/D3dShelf.cpp)
   target_compile_definitions(pitunes-core PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601 NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 if(APPLE)

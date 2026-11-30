@@ -3,12 +3,19 @@
 #include <QThread>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QFile>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <cpuid.h>
 #endif
 
 namespace PiTunes {
+bool isSoftwareGraphicsRenderer(const QString &renderer) {
+    const auto name = renderer.toLower();
+    return name.isEmpty() || name.contains("llvmpipe") || name.contains("softpipe") ||
+        name.contains("swrast") || name.contains("gdi generic") || name.contains("software rasterizer");
+}
+
 QJsonObject systemCapabilities() {
     QJsonObject result{{"os", QSysInfo::prettyProductName()},
         {"cpuArchitecture", QSysInfo::currentCpuArchitecture()},
@@ -32,6 +39,29 @@ QJsonObject systemCapabilities() {
         for (unsigned i = 0; i < 3; ++i)
             __cpuid(0x80000002 + i, name[i * 4], name[i * 4 + 1], name[i * 4 + 2], name[i * 4 + 3]);
         result["cpuModel"] = QString::fromLatin1(reinterpret_cast<const char *>(name)).trimmed();
+    }
+#elif defined(Q_OS_LINUX)
+    QFile memory("/proc/meminfo");
+    if (memory.open(QIODevice::ReadOnly)) {
+        for (int i = 0; i < 200; ++i) {
+            const auto line = memory.readLine();
+            if (line.isEmpty()) break;
+            const auto fields = line.simplified().split(' ');
+            if (fields.size() < 2) continue;
+            if (fields[0] == "MemTotal:") result["physicalMemoryBytes"] = fields[1].toDouble() * 1024;
+            if (fields[0] == "MemAvailable:") result["availableMemoryBytes"] = fields[1].toDouble() * 1024;
+        }
+    }
+    QFile cpu("/proc/cpuinfo");
+    if (cpu.open(QIODevice::ReadOnly)) {
+        for (int i = 0; i < 100; ++i) {
+            const auto line = cpu.readLine();
+            if (line.isEmpty()) break;
+            if (line.startsWith("model name") || line.startsWith("Model\t")) {
+                result["cpuModel"] = QString::fromUtf8(line.mid(line.indexOf(':') + 1)).trimmed();
+                break;
+            }
+        }
     }
 #endif
     if (const auto *screen = QGuiApplication::primaryScreen()) {

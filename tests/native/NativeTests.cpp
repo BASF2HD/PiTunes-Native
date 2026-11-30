@@ -1,4 +1,5 @@
 #include "models/Domain.h"
+#include "rendering/HardwareCapabilities.h"
 #ifdef PITUNES_LOCAL_BACKEND
 #include "backend/Backend.h"
 #include <QDataStream>
@@ -83,6 +84,19 @@ class NativeTests : public QObject {
     Q_OBJECT
     QTemporaryDir m_settings;
 private slots:
+    void graphicsPolicyUsesRendererEvidence() {
+        QVERIFY(!isSoftwareGraphicsRenderer("Mesa DRI Intel 945GME"));
+        QVERIFY(!isSoftwareGraphicsRenderer("Intel GMA 950"));
+        QVERIFY(!isSoftwareGraphicsRenderer("V3D 4.2"));
+        QVERIFY(!isSoftwareGraphicsRenderer("Mali-G52"));
+        QVERIFY(isSoftwareGraphicsRenderer("llvmpipe (LLVM 15.0.6, 128 bits)"));
+        QVERIFY(isSoftwareGraphicsRenderer("softpipe"));
+        QVERIFY(isSoftwareGraphicsRenderer(""));
+        const auto system = systemCapabilities();
+        QVERIFY(!system["cpuArchitecture"].toString().isEmpty());
+        QVERIFY(system["logicalProcessors"].toInt() != 0);
+    }
+
     void initTestCase() {
         QVERIFY(m_settings.isValid());
         QCoreApplication::setOrganizationName("PiTunes Native Tests");

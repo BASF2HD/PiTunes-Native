@@ -1,4 +1,5 @@
 #include "CoverFlowWidget.h"
+#include "rendering/HardwareCapabilities.h"
 #ifdef Q_OS_WIN
 #include "rendering/D3dShelf.h"
 #include <windows.h>
@@ -108,14 +109,10 @@ void drawProjected(QPainter &painter, const QImage &image, const QPolygonF &quad
 }
 
 bool isSoftwareGlRenderer(const char *renderer) {
-    if (!renderer || !*renderer) return true;
-    const QString name = QString::fromLatin1(renderer).toLower();
-    return name.contains("llvmpipe") || name.contains("softpipe") ||
-           name.contains("swrast") || name.contains("gdi generic") ||
-           name.contains("945gm") || name.contains("gma");
+    return isSoftwareGraphicsRenderer(renderer ? QString::fromLatin1(renderer) : QString());
 }
 
-bool shouldTryGpuViewport() {
+bool shouldTryGpuViewport(QJsonObject &probe) {
 #ifdef Q_OS_WIN
     return false;
 #else
@@ -129,14 +126,29 @@ bool shouldTryGpuViewport() {
     surface.create();
     if (!surface.isValid()) return false;
     QOpenGLContext ctx;
-    if (!ctx.create() || !ctx.makeCurrent(&surface)) return false;
+    if (!ctx.create() || !ctx.makeCurrent(&surface)) {
+        probe["fallback"] = "Could not create a current OpenGL context";
+        return false;
+    }
     const auto fmt = ctx.format();
     const bool hasFbo = QOpenGLFramebufferObject::hasOpenGLFramebufferObjects();
     using GlGetStringFn = const unsigned char *(*)(unsigned int);
     constexpr unsigned int kGlRenderer = 0x1F01u;
     auto getString = reinterpret_cast<GlGetStringFn>(ctx.getProcAddress("glGetString"));
     const char *renderer = getString ? reinterpret_cast<const char *>(getString(kGlRenderer)) : nullptr;
+    const auto *vendor = getString ? getString(0x1F00u) : nullptr;
+    const auto *version = getString ? getString(0x1F02u) : nullptr;
+    probe["adapter"] = renderer ? QString::fromLatin1(renderer) : QString("Unavailable");
+    probe["graphicsVendor"] = vendor ? QString::fromLatin1(reinterpret_cast<const char *>(vendor)) : QString();
+    probe["graphicsVersion"] = version ? QString::fromLatin1(reinterpret_cast<const char *>(version)) : QString();
+    probe["framebufferObjects"] = hasFbo;
+    probe["openGLES"] = ctx.isOpenGLES();
+    probe["softwareRenderer"] = isSoftwareGlRenderer(renderer);
     const bool ok = fmt.majorVersion() >= 2 && hasFbo && !isSoftwareGlRenderer(renderer);
+    probe["initialised"] = ok;
+    probe["backend"] = ok ? (ctx.isOpenGLES() ? "Qt OpenGL ES" : "Qt OpenGL") : "QPainter";
+    if (!ok) probe["fallback"] = isSoftwareGlRenderer(renderer)
+        ? "Software OpenGL renderer" : "OpenGL 2 / framebuffer objects unavailable";
     ctx.doneCurrent();
     return ok;
 #endif
@@ -230,7 +242,7 @@ struct CoverFlowWidget::Direct3dState {
 CoverFlowWidget::~CoverFlowWidget() = default;
 
 QJsonObject CoverFlowWidget::renderingCapabilities() const {
-    QJsonObject report;
+    QJsonObject report = m_graphicsProbe;
 #ifdef Q_OS_WIN
     if (m_direct3d) report = m_direct3d->renderer.capabilities;
 #endif
@@ -251,7 +263,10 @@ QString CoverFlowWidget::renderingDescription() const {
             .arg(gpu.renderer.failure.isEmpty() ? QString() : "\nFallback " + gpu.renderer.failure);
     }
 #endif
-    return m_glViewport ? QString("Qt OpenGL viewport") : QString("QPainter");
+    return QString("%1\n%2%3").arg(m_glViewport ? QString("Qt OpenGL viewport") : QString("QPainter"),
+        m_graphicsProbe.value("adapter").toString(),
+        m_graphicsProbe.value("fallback").toString().isEmpty() ? QString() :
+            "\nFallback " + m_graphicsProbe.value("fallback").toString());
 }
 
 CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWidget *parent)
@@ -260,7 +275,8 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
     setFocusPolicy(Qt::StrongFocus); setAttribute(Qt::WA_AcceptTouchEvents);
     setAttribute(Qt::WA_OpaquePaintEvent);
     setMinimumSize(240, 150); setAccessibleName("Album CoverFlow");
-    if (shouldTryGpuViewport()) {
+    m_graphicsProbe = systemCapabilities();
+    if (shouldTryGpuViewport(m_graphicsProbe)) {
         m_glViewport = new GlViewport(
             this,
             [this](QPainter &painter) { paintScene(painter); },

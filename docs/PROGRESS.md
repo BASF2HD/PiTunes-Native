@@ -676,3 +676,19 @@ Added a Windows demo-only development test that uses OS SendInput to click the
 Songs menu, open the drawer, and click its song row. It checks the popup,
 drawer visibility and playback request signal. Qt synthetic mouse events
 would bypass the native HWND routing and miss this regression.
+
+## Linux graphics capability and driver installation
+
+Removed the Intel GMA/945 family-name rejection from the OpenGL probe. It now
+rejects identified software renderers and requires a current OpenGL 2 context
+with framebuffer objects. Retained the existing Qt OpenGL/OpenGL ES viewport,
+where perspective drawImage operations use the GL paint engine rather than the
+CPU per-pixel motion rasterizer. Recorded actual vendor/renderer/version and
+fallback reason in the monitor and renderer report. This enables capability-
+qualified hardware; it does not prove Atom or Pi frame rates.
+
+Image installation explicitly retains Mesa DRI, GLX and EGL vendor runtimes
+under no-recommends and subsequent build-tool autoremove. Debian Bookworm's
+i386 libgl1-mesa-dri file list includes i915_dri.so. Linux CPU/memory capability
+sampling uses bounded local proc reads. Regression fixtures cover software
+renderer detection and preserve eligibility for Intel GMA, V3D and Mali names.
