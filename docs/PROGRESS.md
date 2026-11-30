@@ -653,3 +653,15 @@ Footer refinement reduces its maximum row width from 520 to 440 logical pixels,
 spacing from 6 to 2, and uppercase label weight from 600 to 400 at the same
 font size. Album-rail buttons occupy the full inner height with directional
 rounded outer corners and one-pixel outer margins, filling their hover area.
+
+Validation at dddd4ea passed local CTest (26.05 seconds), both Windows
+architectures' regression and native-surface/portable/installer launch checks
+in Actions run 46519056255. The x86 job exercised 20 requested physical-size
+and simulated Qt DPR combinations (1, 1.25, 1.5, 2). In every initialized
+Direct3D case, reported native client and swap-chain dimensions matched.
+The hosted desktop clamped larger windows, with native stage sizes topping
+out around 988 by 704 pixels. These tests establish scaling/initialization
+consistency within the available desktop, not physical 4K display validation.
+Inspected the hosted native-screen captures at 100% and simulated 125%.
+The owner must confirm the composition on the Windows 7 Intel driver.
+Downloaded x86 setup and portable passed SHA256 and source-marker checks.

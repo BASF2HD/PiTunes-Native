@@ -66,3 +66,11 @@ native surface launch and screenshots using Microsoft Basic Render Driver.
 Qt scale-factor tests simulate pixel ratios, and do not establish Windows
 Control Panel scaling behavior or physical 4K monitor support. The requested
 resolution/DPI matrix and iTunes CPU comparison require those environments.
+
+At dddd4ea, the hosted x86 job exercised all 20 requested size/Qt-scale
+combinations and recorded matching swap-chain/native-client dimensions.
+The hosted desktop clamped large windows, so effective stage sizes were at
+most approximately 988x704 pixels. This limits the result to initialization,
+pixel ratio and native composition checks within that desktop. Actual
+720p/1080p/1440p/4K and Windows system DPI settings need physical validation.
+The captured 100% and simulated 125% images were visually inspected.
