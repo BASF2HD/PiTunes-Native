@@ -82,3 +82,6 @@ available and uses MPD/ALSA.
 
 Direct3D acceleration is an optional standalone Windows Cover Flow lab. Player
 integration and physical Atom visual/performance acceptance remain pending.
+
+Windows player integration now uses Direct3D 9Ex/9 for the existing live
+Cover Flow shelf. Physical Atom visual and interaction validation is pending.

@@ -1,7 +1,8 @@
 #include "D3dShelf.h"
 #include <windows.h>
 #include <d3d9.h>
-#include <array>
+#include <map>
+#include <QSet>
 #include <cstring>
 
 namespace {
@@ -50,12 +51,15 @@ struct D3dShelf::Data {
     HMODULE dll = nullptr;
     Com<IDirect3DDevice9> device;
     IDirect3DDevice9Ex *ex = nullptr; // same owned reference as device
-    std::array<Com<IDirect3DTexture9>, 24> textures;
+    struct Texture {
+        Com<IDirect3DTexture9> object;
+        qint64 bytes = 0;
+        quint64 touched = 0;
+    };
+    std::map<qint64, Texture> textures;
+    quint64 frame = 0;
     ~Data() {
-        for (auto &texture : textures) {
-            if (texture.ptr) texture.ptr->Release();
-            texture.ptr = nullptr;
-        }
+        textures.clear();
         if (device.ptr) device.ptr->Release();
         device.ptr = nullptr;
         if (dll) FreeLibrary(dll);
@@ -179,34 +183,63 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
         failure += backend + " frame " + errorCode(result);
         return false;
     };
+    ++d->frame;
+    QSet<qint64> needed;
+    for (const auto &card : cards) needed.insert(art.at(card.art).cacheKey());
+    // Bound the live texture cache to 48 MiB, evicting least-recently drawn
+    // entries before uploads. Never evict another card in this frame.
+    qint64 allocated = 0;
+    for (const auto &entry : d->textures) allocated += entry.second.bytes;
     for (const auto &card : cards) {
-        auto &target = d->textures.at(card.art);
-        if (target.ptr) continue;
-        const auto &image = art.at(card.art);
+        const auto &source = art.at(card.art);
+        const auto key = source.cacheKey();
+        auto found = d->textures.find(key);
+        if (found != d->textures.end()) { found->second.touched = d->frame; continue; }
+        const auto powerOfTwo = [](int value) { int n = 1; while (n < value) n *= 2; return n; };
+        const int width = powerOfTwo(source.width()), height = powerOfTwo(source.height());
+        const qint64 bytes = qint64(width) * height * 4;
+        while (allocated + bytes > 48 * 1024 * 1024) {
+            auto victim = d->textures.end();
+            for (auto it = d->textures.begin(); it != d->textures.end(); ++it)
+                if (!needed.contains(it->first) &&
+                    (victim == d->textures.end() || it->second.touched < victim->second.touched)) victim = it;
+            if (victim == d->textures.end()) { failure = "Visible textures exceed GPU cache budget"; return false; }
+            allocated -= victim->second.bytes;
+            d->textures.erase(victim);
+        }
+        auto &target = d->textures[key];
+        const QImage image = source.scaled(width, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+            .convertToFormat(card.overlay ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32);
         Com<IDirect3DTexture9> staging;
-        constexpr auto format = D3DFMT_X8R8G8B8;
-        if (!check(device->CreateTexture(512, 512, 1, 0, format, D3DPOOL_DEFAULT, &target.ptr, nullptr)) ||
-            !check(device->CreateTexture(512, 512, 1, 0, format, D3DPOOL_SYSTEMMEM, &staging.ptr, nullptr))) return false;
+        const auto format = card.overlay ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8;
+        if (!check(device->CreateTexture(width, height, 1, 0, format, D3DPOOL_DEFAULT, &target.object.ptr, nullptr)) ||
+            !check(device->CreateTexture(width, height, 1, 0, format, D3DPOOL_SYSTEMMEM, &staging.ptr, nullptr))) return false;
         D3DLOCKED_RECT lock{};
         if (!check(staging->LockRect(0, &lock, nullptr, 0))) return false;
-        for (int y = 0; y < 512; ++y)
-            std::memcpy(static_cast<char *>(lock.pBits) + y * lock.Pitch, image.constScanLine(y), 512 * 4);
-        if (!check(staging->UnlockRect(0)) || !check(device->UpdateTexture(staging.ptr, target.ptr))) return false;
+        for (int y = 0; y < height; ++y)
+            std::memcpy(static_cast<char *>(lock.pBits) + y * lock.Pitch, image.constScanLine(y), width * 4);
+        if (!check(staging->UnlockRect(0)) || !check(device->UpdateTexture(staging.ptr, target.object.ptr))) return false;
+        target.bytes = bytes;
+        target.touched = d->frame;
+        allocated += bytes;
     }
     counters = {};
-    for (const auto &texture : d->textures) counters.textures += texture.ptr != nullptr;
+    counters.textures = int(d->textures.size());
+    counters.textureBytes = allocated;
     if (!check(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.f, 0)) || !check(device->BeginScene())) return false;
     bool ok = true;
     for (const bool reflected : {true, false}) {
         device->SetRenderState(D3DRS_ALPHABLENDENABLE, !reflected);
         for (const auto &card : cards) {
+            if (reflected && card.reflection.isEmpty()) continue;
+            device->SetRenderState(D3DRS_SRCBLEND, card.overlay ? D3DBLEND_ONE : D3DBLEND_SRCALPHA);
             Vertex vertices[18];
             if (reflected) {
                 band(vertices, card.reflection, 0.f, .40f, 95, 78, true);
                 band(vertices + 6, card.reflection, .40f, .66f, 78, 61, true);
                 band(vertices + 12, card.reflection, .66f, 1.f, 61, 0, true);
             } else band(vertices, card.face, 0.f, 1.f, 255, 255, false);
-            if (!check(device->SetTexture(0, d->textures.at(card.art).ptr)) ||
+            if (!check(device->SetTexture(0, d->textures.at(art.at(card.art).cacheKey()).object.ptr)) ||
                 !check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, reflected ? 6 : 2, vertices, sizeof(Vertex)))) {
                 ok = false;
                 break;

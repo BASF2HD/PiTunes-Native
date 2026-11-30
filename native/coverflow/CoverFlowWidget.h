@@ -32,6 +32,8 @@ class CoverFlowWidget : public QWidget {
     Q_OBJECT
 public:
     CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWidget *parent = nullptr);
+    ~CoverFlowWidget() override;
+    QString renderingDescription() const;
     int currentIndex() const { return m_target; }
     double visualPosition() const { return m_visualPosition; }
     void select(int index, bool animate = true);
@@ -84,6 +86,13 @@ private:
     void paintCovers(QPainter &painter, double size, double top,
                      QVector<QPair<int, QPolygonF>> *hits = nullptr, FrameSample *sample = nullptr) const;
     void paintScene(QPainter &painter);
+    void paintCaption(QPainter &painter);
+#ifdef Q_OS_WIN
+    void paintDirect3d();
+    QWidget *m_d3dViewport = nullptr;
+    struct Direct3dState;
+    std::unique_ptr<Direct3dState> m_direct3d;
+#endif
     int screenMaxFps() const;
     void scheduleNextFrame();
     void requestRepaint();

@@ -12,10 +12,12 @@ public:
     struct Card {
         int art;
         QPolygonF face, reflection;
+        bool overlay = false;
     };
     struct Counters {
         int draws = 0;
         int textures = 0;
+        qint64 textureBytes = 0;
     };
     D3dShelf();
     ~D3dShelf();

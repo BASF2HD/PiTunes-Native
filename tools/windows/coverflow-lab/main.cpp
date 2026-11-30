@@ -1,4 +1,4 @@
-#include "D3dShelf.h"
+#include "rendering/D3dShelf.h"
 #include "coverflow/CoverFlowGeometry.h"
 #include <QApplication>
 #include <QBackingStore>

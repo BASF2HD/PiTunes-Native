@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'tools/windows/coverflow-lab/**'
+      - 'native/rendering/**'
       - 'native/coverflow/CoverFlowGeometry.*'
       - 'CMakeLists.txt'
       - '.github/workflows/windows-coverflow-lab.yml'

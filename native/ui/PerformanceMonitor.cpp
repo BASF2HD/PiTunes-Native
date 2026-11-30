@@ -402,6 +402,7 @@ void PerformanceMonitor::refresh() {
                 .arg(formatMetric(p.rssKiB < 0 ? -1. : p.rssKiB / 1024., " MiB"), formatMetric(p.cpu, "%"));
         }
         display += QString("\nCoverFlow %1  avg %2 ms  peak %3 ms").arg(frames, number(average, 2), number(peak, 2));
+        display += "\n" + m_flow->renderingDescription();
         display += QString("\nLimit %1  stage %2×%3 at %4×")
             .arg(m_flow->frameRate() ? QString::number(m_flow->frameRate()) : QString("Auto"))
             .arg(m_flow->width()).arg(m_flow->height()).arg(number(m_flow->devicePixelRatioF(), 1));

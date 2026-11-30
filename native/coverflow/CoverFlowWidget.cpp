@@ -1,4 +1,7 @@
 #include "CoverFlowWidget.h"
+#ifdef Q_OS_WIN
+#include "rendering/D3dShelf.h"
+#endif
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -138,6 +141,25 @@ bool shouldTryGpuViewport() {
 #endif
 }
 
+#ifdef Q_OS_WIN
+class D3dViewport final : public QWidget {
+public:
+    D3dViewport(QWidget *parent, std::function<void()> paint)
+        : QWidget(parent), m_paint(std::move(paint)) {
+        setAttribute(Qt::WA_NativeWindow);
+        setAttribute(Qt::WA_PaintOnScreen);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFocusPolicy(Qt::NoFocus);
+    }
+    QPaintEngine *paintEngine() const override { return nullptr; }
+protected:
+    void paintEvent(QPaintEvent *) override { m_paint(); }
+private:
+    std::function<void()> m_paint;
+};
+#endif
+
 class GlViewport final : public QOpenGLWidget {
 public:
     GlViewport(CoverFlowWidget *owner, std::function<void(QPainter &)> paintCb,
@@ -176,6 +198,37 @@ private:
 };
 }
 
+#ifdef Q_OS_WIN
+struct CoverFlowWidget::Direct3dState {
+    D3dShelf renderer;
+    QSize pixels;
+    D3dShelf::Counters counters;
+    QCache<QString, QImage> placeholders{2 * 1024 * 1024};
+    QImage caption;
+    QStringList text;
+    QRect captionArea;
+    std::array<int, 3> fonts{};
+    qreal dpr = 0;
+    bool retryEx = true;
+    bool failed = false;
+};
+#endif
+
+CoverFlowWidget::~CoverFlowWidget() = default;
+
+QString CoverFlowWidget::renderingDescription() const {
+#ifdef Q_OS_WIN
+    if (m_direct3d) {
+        const auto &gpu = *m_direct3d;
+        return QString("%1\n%2\nTextures %3 MiB · draws %4 · GPU utilisation unavailable%5")
+            .arg(gpu.failed ? QString("QPainter") : gpu.renderer.backend, gpu.renderer.adapter)
+            .arg(gpu.counters.textureBytes / 1048576., 0, 'f', 1).arg(gpu.counters.draws)
+            .arg(gpu.renderer.failure.isEmpty() ? QString() : "\nFallback " + gpu.renderer.failure);
+    }
+#endif
+    return m_glViewport ? QString("Qt OpenGL viewport") : QString("QPainter");
+}
+
 CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWidget *parent)
     : QWidget(parent), m_model(model), m_artwork(artwork), m_sides(artwork->budgetBytes() * 2 / 3) {
     m_startupClock.start();
@@ -190,6 +243,14 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
         m_glViewport->setGeometry(rect());
         m_glViewport->lower();
     }
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == "windows" && !qEnvironmentVariableIsSet("PITUNES_SOFTWARE_RENDER")) {
+        m_direct3d = std::make_unique<Direct3dState>();
+        m_d3dViewport = new D3dViewport(this, [this] { paintDirect3d(); });
+        m_d3dViewport->setGeometry(rect());
+        m_d3dViewport->lower();
+    }
+#endif
     updateCaptionLayout();
     m_timer.setTimerType(Qt::PreciseTimer);
     m_timer.setSingleShot(true);
@@ -398,6 +459,9 @@ void CoverFlowWidget::scheduleNextFrame() {
 }
 
 void CoverFlowWidget::requestRepaint() {
+#ifdef Q_OS_WIN
+    if (m_d3dViewport) { m_d3dViewport->update(); return; }
+#endif
     if (m_glViewport && m_glViewport->isVisible()) m_glViewport->update();
     else update();
 }
@@ -493,11 +557,17 @@ void CoverFlowWidget::prefetch() {
 void CoverFlowWidget::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
     if (m_glViewport) m_glViewport->setGeometry(rect());
+#ifdef Q_OS_WIN
+    if (m_d3dViewport) m_d3dViewport->setGeometry(rect());
+#endif
     updateCaptionLayout();
     prefetch();
     emit captionLayoutChanged();
 }
 void CoverFlowWidget::paintEvent(QPaintEvent *) {
+#ifdef Q_OS_WIN
+    if (m_d3dViewport) { m_d3dViewport->update(); return; }
+#endif
     if (m_glViewport && m_glViewport->isVisible()) return;
     QPainter painter(this);
     paintScene(painter);
@@ -533,6 +603,17 @@ void CoverFlowWidget::paintScene(QPainter &painter) {
             m_startup.decodeMs = art->decodeMs;
         }
     }
+    paintCaption(painter);
+    painter.end();
+    if (drawTime.isValid()) {
+        const auto ns = drawTime.nsecsElapsed();
+        ++m_frames.count;
+        m_frames.totalNs += ns;
+        m_frames.peakNs = qMax(m_frames.peakNs, ns);
+    }
+    scheduleNextFrame();
+}
+void CoverFlowWidget::paintCaption(QPainter &painter) {
     const auto &caption = m_caption;
     const auto textArea = captionRect();
     painter.setClipRect(textArea);
@@ -553,8 +634,108 @@ void CoverFlowWidget::paintScene(QPainter &painter) {
         painter.drawText(line, Qt::AlignCenter, text);
         lineTop += lineHeight;
     }
-    painter.end();
-    if (drawTime.isValid()) {
+}
+
+#ifdef Q_OS_WIN
+void CoverFlowWidget::paintDirect3d() {
+    if (!m_d3dViewport || !isVisible()) return;
+    auto &gpu = *m_direct3d;
+    QElapsedTimer drawTime;
+    drawTime.start();
+    const qreal dpr = devicePixelRatioF();
+    const QSize pixels = size() * dpr;
+    if (gpu.pixels != pixels) {
+        gpu.renderer.close();
+        gpu.pixels = pixels;
+    }
+    bool opened = !gpu.renderer.backend.isEmpty() || gpu.renderer.open(m_d3dViewport->winId(), pixels, gpu.retryEx);
+    const auto fail = [this, &gpu] {
+        gpu.failed = true;
+        m_d3dViewport->hide();
+        m_d3dViewport->deleteLater();
+        m_d3dViewport = nullptr;
+        requestRepaint();
+    };
+    if (!opened) { fail(); return; }
+
+    QVector<D3dShelf::Card> cards;
+    QVector<QImage> images;
+    QSet<int> rows;
+    const auto range = visibleRows(m_visualPosition);
+    for (int row = range.first; row <= range.second; ++row) rows.insert(row);
+    for (auto it = m_startPoses.cbegin(); it != m_startPoses.cend(); ++it) rows.insert(it.key());
+    QList<int> ordered = rows.values();
+    std::sort(ordered.begin(), ordered.end(), [this](int a, int b) {
+        const double da = std::abs(a - m_visualPosition), db = std::abs(b - m_visualPosition);
+        return da != db ? da > db : a < b;
+    });
+    m_hits.clear();
+    for (int row : ordered) {
+        const auto *album = m_model->album(row);
+        if (!album) continue;
+        auto quads = projectCover(poseAt(row), coverSize(), {width() * .5, coverTop()});
+        if (!quads.face.boundingRect().intersects(QRectF(rect())) &&
+            !quads.reflection.boundingRect().intersects(QRectF(rect()))) continue;
+        m_hits.append({row, quads.face});
+        const auto *art = m_artwork->find(album->artUrl);
+        QImage image;
+        if (art && !art->cover.isNull()) image = art->cover;
+        else {
+            const auto key = album->artUrl + album->title;
+            if (const auto *cached = gpu.placeholders.object(key)) image = *cached;
+            else {
+                QImage placeholder(320, 320, QImage::Format_RGB32);
+                placeholder.fill(QColor::fromHsv((row * 37 + 210) % 360, 65, 42));
+                QPainter text(&placeholder);
+                text.setPen(Qt::white);
+                text.drawText(placeholder.rect().adjusted(8, 8, -8, -8),
+                    Qt::AlignCenter | Qt::TextWordWrap, album->title);
+                text.end();
+                image = placeholder;
+                gpu.placeholders.insert(key, new QImage(placeholder), int(placeholder.sizeInBytes()));
+            }
+        }
+        if (art && m_startup.firstPaintMs < 0 && row == qRound(m_visualPosition)) {
+            m_startup.firstPaintMs = m_startupClock.elapsed();
+            m_startup.transferMs = art->transferMs;
+            m_startup.decodeMs = art->decodeMs;
+        }
+        QTransform scale;
+        scale.scale(dpr, dpr);
+        cards.append({images.size(), scale.map(quads.face), scale.map(quads.reflection)});
+        images.append(image);
+    }
+    const auto area = captionRect();
+    if (gpu.text != m_caption || gpu.fonts != m_captionPixels || gpu.captionArea != area || gpu.dpr != dpr) {
+        gpu.text = m_caption;
+        gpu.fonts = m_captionPixels;
+        gpu.captionArea = area;
+        gpu.dpr = dpr;
+        gpu.caption = QImage(area.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+        gpu.caption.setDevicePixelRatio(dpr);
+        gpu.caption.fill(Qt::transparent);
+        QPainter caption(&gpu.caption);
+        caption.translate(-area.topLeft());
+        paintCaption(caption);
+    }
+    if (!gpu.caption.isNull()) {
+        const QRectF target(area.x() * dpr, area.y() * dpr, area.width() * dpr, area.height() * dpr);
+        QPolygonF quad(QVector<QPointF>{target.topLeft(), target.topRight(), target.bottomRight(), target.bottomLeft()});
+        cards.append({images.size(), quad, {}, true});
+        images.append(gpu.caption);
+    }
+    if (!gpu.renderer.draw(cards, images, gpu.counters)) {
+        const auto reason = gpu.renderer.failure;
+        if (gpu.retryEx) {
+            gpu.retryEx = false;
+            gpu.renderer.close();
+            requestRepaint();
+        } else fail();
+        gpu.renderer.failure = reason;
+        return;
+    }
+    ++m_paints;
+    if (m_sampleFrames && m_framePending) {
         const auto ns = drawTime.nsecsElapsed();
         ++m_frames.count;
         m_frames.totalNs += ns;
@@ -562,7 +743,12 @@ void CoverFlowWidget::paintScene(QPainter &painter) {
     }
     scheduleNextFrame();
 }
+#endif
+
 void CoverFlowWidget::repaintMotion() {
+#ifdef Q_OS_WIN
+    if (m_d3dViewport) { m_d3dViewport->update(); return; }
+#endif
     if (m_glViewport && m_glViewport->isVisible()) {
         m_glViewport->update();
         return;
@@ -787,6 +973,20 @@ void CoverFlowWidget::mouseDoubleClickEvent(QMouseEvent *e) {
     e->accept();
 }
 bool CoverFlowWidget::event(QEvent *e) {
+#ifdef Q_OS_WIN
+    if (m_d3dViewport && (e->type() == QEvent::Show || e->type() == QEvent::ChildAdded)) {
+        QTimer::singleShot(0, this, [this] {
+            if (!m_d3dViewport) return;
+            const auto overlays = findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+            for (auto *overlay : overlays) {
+                if (overlay == m_d3dViewport) continue;
+                overlay->setAttribute(Qt::WA_NativeWindow);
+                overlay->raise();
+            }
+            m_d3dViewport->lower();
+        });
+    }
+#endif
     if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchUpdate) {
         const auto *touch = static_cast<QTouchEvent *>(e);
         if (!touch->touchPoints().isEmpty()) {

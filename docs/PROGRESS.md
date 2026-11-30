@@ -602,3 +602,17 @@ Existing macOS native contracts passed CTest in 25.60 seconds.
 The first lab commit had a MinGW viewport declaration error, corrected before
 the successful test package. The regular player package still uses its existing
 renderer while the separate lab awaits physical Atom validation.
+
+## Windows player Direct3D integration
+
+After the owner's Atom lab report of scrolling without the earlier CPU spike,
+the Windows player now connects shared Direct3D rendering to real album, song
+and station artwork and the existing pose retargeting and hit testing. Original
+caption drawing is cached into an alpha texture. Texture mapping and reflection
+fade run in the fixed-function HAL path. Texture uploads reuse image identities
+with a 48 MiB LRU budget. A native Qt child surface presents frames. Qt controls
+use sibling native windows above it. The performance monitor identifies the
+adapter, driver, backend, texture payload, draw count and fallback reason.
+Direct3D 9Ex falls back to 9 and then QPainter on initialization or draw failure.
+The Windows offscreen test platform uses QPainter. Physical playback UI,
+overlay stacking and frame pacing acceptance remain to be tested on the Atom.
