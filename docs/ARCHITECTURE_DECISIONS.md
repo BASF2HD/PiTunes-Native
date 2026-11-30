@@ -32,3 +32,5 @@ native implementation work. Implementation state is recorded in PROGRESS.
 
 Do not infer approved native update, image or hardware support from these design
 decisions. Every target requires package, boot, input, audio and resource evidence.
+
+| ADR-023 | Validate Direct3D 9Ex in an optional Windows lab | Share existing geometry and elapsed-time animation while testing fixed-function HAL rasterization and explicit fallback before player integration. |

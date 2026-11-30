@@ -581,3 +581,14 @@ passed x86 and x64 regression, portable launch, and installer payload and launch
 checks. Both downloaded editions passed their checksums and source marker
 checks. [Linux CI](https://github.com/BASF2HD/PiTunes-Native/actions/runs/46288429333)
 passed. Windows 7 playback and physical USB DAC enumeration remain to be tested.
+
+## Direct3D Cover Flow proof of concept
+
+Added an optional Windows x86 lab using the shared cover geometry and animation
+functions. It requests Direct3D 9Ex HAL with software vertex processing, then
+Direct3D 9 HAL, then QPainter. Fixed-function texture mapping and three reflection
+fade bands run through GPU rasterization. The 21 generated 512 px covers bound
+the GPU texture payload to 21 MiB. Rendering stops after settling. F9 records
+idle and movement CPU, RAM, presentation wall time, pacing and draw counts.
+GPU utilization and physical Atom performance require external measurement.
+The lab is isolated from player integration pending the requested physical test.

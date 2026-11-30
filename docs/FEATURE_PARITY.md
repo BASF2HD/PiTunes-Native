@@ -79,3 +79,6 @@ available and uses MPD/ALSA.
   Windows names. Shared and exclusive WASAPI, software volume, supported
   device hardware volume and disabled in-app volume are exposed. Physical
   HDMI and USB DAC routing remains to be checked on the test PC.
+
+Direct3D acceleration is an optional standalone Windows Cover Flow lab. Player
+integration and physical Atom visual/performance acceptance remain pending.

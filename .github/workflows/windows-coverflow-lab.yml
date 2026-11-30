@@ -1,0 +1,76 @@
+name: Windows Direct3D Cover Flow lab
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/windows/coverflow-lab/**'
+      - 'native/coverflow/CoverFlowGeometry.*'
+      - 'CMakeLists.txt'
+      - '.github/workflows/windows-coverflow-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-x86:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build with Qt 5.15.2 and MinGW 8.1 x86
+        shell: pwsh
+        run: |
+          python -m pip install aqtinstall==3.3.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m aqt install-qt windows desktop 5.15.2 win32_mingw81 -O sdk
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m aqt install-tool windows desktop tools_mingw qt.tools.win32_mingw810 -O sdk
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $qt = "$PWD/sdk/5.15.2/mingw81_32"
+          $compiler = "$PWD/sdk/Tools/mingw810_32/bin"
+          $env:Path = "$compiler;$qt/bin;$env:Path"
+          cmake -S . -B build -G Ninja "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_CXX_COMPILER=$compiler/g++.exe" "-DCMAKE_CXX_FLAGS=-march=i686 -msse2 -mno-avx -mno-avx2" -DCMAKE_BUILD_TYPE=Release -DPITUNES_LOCAL_BACKEND=OFF -DBUILD_TESTING=OFF -DPITUNES_D3D9_LAB=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --target pitunes-coverflow-lab
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package and run raster and automatic selection smoke tests
+        shell: pwsh
+        run: |
+          $qt = "$PWD/sdk/5.15.2/mingw81_32"
+          $compiler = "$PWD/sdk/Tools/mingw810_32/bin"
+          New-Item lab/platforms, lab/licenses/qt -ItemType Directory | Out-Null
+          Copy-Item build/PiTunes-CoverFlow-Lab.exe, LICENSE, THIRD_PARTY_NOTICES.md, tools/windows/coverflow-lab/README.md lab
+          foreach ($module in @("Core", "Gui", "Widgets")) {
+            Copy-Item "$qt/bin/Qt5$module.dll" lab
+          }
+          foreach ($runtime in @("libstdc++-6.dll", "libwinpthread-1.dll", "libgcc_s_dw2-1.dll")) {
+            Copy-Item "$compiler/$runtime" lab
+          }
+          Copy-Item "$qt/plugins/platforms/qwindows.dll", "$qt/plugins/platforms/qoffscreen.dll" lab/platforms
+          foreach ($license in @("LICENSE.LGPL3", "LICENSE.GPL3")) {
+            Invoke-WebRequest "https://raw.githubusercontent.com/qt/qtbase/v5.15.2/$license" -OutFile "lab/licenses/qt/$license"
+          }
+          "[Paths]`nPlugins = ." | Set-Content lab/qt.conf -Encoding ascii
+          "[PiTunes Cover Flow Lab] source commit: $env:GITHUB_SHA" | Set-Content lab/BUILD.txt
+          $env:QT_PLUGIN_PATH = ''
+          $env:QT_QPA_FONTDIR = "$env:SystemRoot/Fonts"
+          $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
+          foreach ($renderer in @("painter", "auto", "d3d9")) {
+            $env:QT_QPA_PLATFORM = if ($renderer -eq 'painter') { 'offscreen' } else { 'windows' }
+            $output = "$PWD/smoke-$renderer.csv"
+            $app = Start-Process -FilePath "$PWD/lab/PiTunes-CoverFlow-Lab.exe" -ArgumentList @("--renderer", $renderer, "--smoke", "--benchmark", "`"$output`"") -PassThru
+            if (!$app.WaitForExit(20000)) { $app.Kill(); throw "$renderer smoke timed out" }
+            if ($app.ExitCode -ne 0 -or !(Test-Path $output)) { throw "$renderer smoke failed: $($app.ExitCode)" }
+            Get-Content -Path $output -TotalCount 18
+          }
+          Compress-Archive -Path lab/* -DestinationPath PiTunes-CoverFlow-Lab-Windows-x86.zip
+          (Get-FileHash PiTunes-CoverFlow-Lab-Windows-x86.zip -Algorithm SHA256).Hash | Set-Content PiTunes-CoverFlow-Lab-Windows-x86.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PiTunes-CoverFlow-Lab-Windows-x86
+          path: |
+            PiTunes-CoverFlow-Lab-Windows-x86.zip*
+            smoke-*.csv
+          if-no-files-found: error
