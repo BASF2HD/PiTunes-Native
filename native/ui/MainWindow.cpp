@@ -179,7 +179,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         "QToolButton#mainPlay { border: 1px solid #686b78; border-radius: 17px;"
           "background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #373942,stop:1 #20222a); }"
         "QToolButton#mainPlay:hover, QToolButton#mainPlay:focus { border-color: #b5bac8; background: #343846; }"
-        "QToolButton#browseTab { border-radius: 0; border: 1px solid transparent; font-size: 10px; font-weight: 600; }"
+        "QToolButton#browseTab { border-radius: 0; border: 1px solid transparent; font-size: 10px; font-weight: 400; }"
         "QToolButton#browseTab:hover, QToolButton#browseTab:focus { background: transparent; border-color: transparent; }");
     const auto iconButton = [root](PlayerIcon icon, const QString &label, int side = 32) {
         auto *button = new QToolButton(root);
@@ -366,16 +366,21 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         "QFrame#albumRail { border: 1px solid rgba(225, 232, 245, 68); border-radius: 8px; background:"
         "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(255,255,255,44),"
         "stop:0.48 rgba(255,255,255,13),stop:1 rgba(255,255,255,28)); }"
-        "QToolButton { border: 0; } QToolButton:hover { background: rgba(230,235,248,60); }");
+        "QToolButton { border: 0; padding: 0; margin: 0; background: transparent; border-radius: 0; }"
+        "QToolButton#albumBack { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }"
+        "QToolButton#albumForward { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }"
+        "QToolButton:hover, QToolButton:focus { background: rgba(230,235,248,60); border: 0; }");
     albumRail->setFixedHeight(16);
     auto *rail = new QHBoxLayout(albumRail);
-    rail->setContentsMargins(5, 1, 5, 1);
+    rail->setContentsMargins(1, 1, 1, 1);
     rail->setSpacing(2);
     auto *coverBack = iconButton(PlayerIcon::Left, "Previous album", 25);
-    coverBack->setFixedHeight(12);
+    coverBack->setObjectName("albumBack");
+    coverBack->setFixedHeight(14);
     coverBack->setIconSize(QSize(12, 12));
     auto *coverForward = iconButton(PlayerIcon::Right, "Next album", 25);
-    coverForward->setFixedHeight(12);
+    coverForward->setObjectName("albumForward");
+    coverForward->setFixedHeight(14);
     coverForward->setIconSize(QSize(12, 12));
     m_albumStrip = new AlbumStrip(albumRail);
     m_albumStrip->setRange(0, 0);
@@ -395,7 +400,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     });
     transport->addWidget(drawer);
 
-    auto *navigation = centredRow(520, 6);
+    auto *navigation = centredRow(440, 2);
     buildBrowseMenus(navigation, m_transportPanel);
     m_fullView = iconButton(PlayerIcon::Fullscreen, "Toggle full view", 27);
     m_fullView->setParent(m_transportPanel);

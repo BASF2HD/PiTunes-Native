@@ -115,6 +115,25 @@ jobs:
           if (!$gpuApp.WaitForExit(20000)) { $gpuApp.Kill(); throw "Native Windows surface launch timed out" }
           if ($gpuApp.ExitCode -ne 0) { throw "Native Windows surface launch failed" }
           Get-Content renderer.txt
+          if ($env:PACKAGE_ARCH -eq 'x86') {
+            New-Item rendering-evidence -ItemType Directory | Out-Null
+            foreach ($resolution in @(@(1024,600), @(1280,720), @(1920,1080), @(2560,1440), @(3840,2160))) {
+              foreach ($scale in @(1.0, 1.25, 1.5, 2.0)) {
+                $env:QT_SCALE_FACTOR = $scale.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+                $logicalWidth = [int][Math]::Round($resolution[0] / $scale)
+                $logicalHeight = [int][Math]::Round($resolution[1] / $scale)
+                $path = "rendering-evidence/$($resolution[0])x$($resolution[1])-$($env:QT_SCALE_FACTOR).json"
+                $test = Start-Process -FilePath "$PWD/PiTunes/PiTunes.exe" -ArgumentList @("--demo", "--window-size", "$($logicalWidth)x$($logicalHeight)", "--render-report", $path) -PassThru
+                if (!$test.WaitForExit(30000)) { $test.Kill(); throw "Resolution test timed out: $path" }
+                if ($test.ExitCode -ne 0) { throw "Resolution test failed: $path" }
+                $report = Get-Content $path -Raw | ConvertFrom-Json
+                if ($report.initialised -and ($report.swapChainWidth -ne $report.nativeClientWidth -or $report.swapChainHeight -ne $report.nativeClientHeight)) {
+                  throw "Native client and swap-chain pixel dimensions differ: $path"
+                }
+              }
+            }
+            Remove-Item Env:QT_SCALE_FACTOR
+          }
           $env:QT_QPA_PLATFORM = 'offscreen'
           "[PiTunes Native] source commit: $env:GITHUB_SHA" | Set-Content PiTunes/BUILD.txt
           Compress-Archive -Path PiTunes/* -DestinationPath "PiTunes-Windows-$env:PACKAGE_ARCH.zip"
@@ -156,4 +175,5 @@ jobs:
             PiTunes-Windows-${{ matrix.arch }}.zip*
             PiTunes-Setup-${{ matrix.arch }}.exe*
             renderer.txt*
+            rendering-evidence/*
           if-no-files-found: error

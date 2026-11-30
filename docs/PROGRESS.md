@@ -648,3 +648,8 @@ premultiplied alpha. Child paint, visibility and geometry changes invalidate
 the surface. Capturing the surface suppresses recursive invalidation. Animation
 frames reuse it until controls change. Only the Direct3D viewport owns a native
 child surface. Physical Windows 7 visual confirmation remains required.
+
+Footer refinement reduces its maximum row width from 520 to 440 logical pixels,
+spacing from 6 to 2, and uppercase label weight from 600 to 400 at the same
+font size. Album-rail buttons occupy the full inner height with directional
+rounded outer corners and one-pixel outer margins, filling their hover area.
