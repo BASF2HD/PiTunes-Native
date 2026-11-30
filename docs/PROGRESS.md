@@ -630,3 +630,9 @@ the source region, preserving source texels instead of enlarging and shrinking
 glyphs and covers. Windows selects scalable Segoe UI with antialiasing. Windows
 icons rasterize their vector paths at the requested device size. Physical
 quality and CPU comparison still require the owner's next test.
+
+Validation at e4bebe7 passed the local Qt CTest suite (25.82 seconds) and
+Windows x86/x64 regression, native-surface animation launch, portable startup,
+and installed-payload/startup checks in Actions run 46336112181. Downloads
+were checked against their SHA256 sidecars and embedded source identity.
+Physical sharpness and matched CPU comparison remain pending.

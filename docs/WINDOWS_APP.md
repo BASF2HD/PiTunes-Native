@@ -86,3 +86,17 @@ then on. Repeat in reverse order to reduce cache and warm-up effects.
 
 The 100 MB application working-set target and the Linux-versus-Windows
 comparison remain open until measured on the real Atom.
+
+
+## Direct3D Cover Flow
+
+Windows uses the shared fixed-function Direct3D 9Ex renderer for album, song
+and radio cover shelves, with Direct3D 9 and QPainter fallback. The detailed
+performance monitor identifies the adapter, driver, active renderer, texture
+allocation and draw calls. GPU utilization is reported as unavailable.
+The `--software` option forces QPainter for comparison. Rendering stops at rest.
+
+Cover textures retain their decoded source pixels and pad to legacy
+power-of-two allocation sizes. UV coordinates exclude the padding. Caption
+textures use device-resolution antialiased text. Windows icons render vector
+paths at the requested pixel size, and application text uses Segoe UI.

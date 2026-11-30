@@ -34,3 +34,5 @@ Do not infer approved native update, image or hardware support from these design
 decisions. Every target requires package, boot, input, audio and resource evidence.
 
 | ADR-023 | Validate Direct3D 9Ex in an optional Windows lab | Share existing geometry and elapsed-time animation while testing fixed-function HAL rasterization and explicit fallback before player integration. |
+
+| ADR-024 | Use the physically exercised Direct3D lab renderer in Windows Cover Flow | The owner's Atom report supports integration. Keep shared animation and geometry, bounded GPU textures, device-size captions and explicit API fallback. |
