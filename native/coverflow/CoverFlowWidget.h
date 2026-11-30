@@ -34,6 +34,7 @@ public:
     CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWidget *parent = nullptr);
     ~CoverFlowWidget() override;
     QString renderingDescription() const;
+    QJsonObject renderingCapabilities() const;
     int currentIndex() const { return m_target; }
     double visualPosition() const { return m_visualPosition; }
     void select(int index, bool animate = true);

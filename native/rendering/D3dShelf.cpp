@@ -1,4 +1,6 @@
 #include "D3dShelf.h"
+#include "HardwareCapabilities.h"
+#include <algorithm>
 #include <windows.h>
 #include <d3d9.h>
 #include <map>
@@ -59,6 +61,7 @@ struct D3dShelf::Data {
     };
     std::map<qint64, Texture> textures;
     quint64 frame = 0;
+    qint64 budget = 48 * 1024 * 1024;
     ~Data() {
         textures.clear();
         if (device.ptr) device.ptr->Release();
@@ -75,6 +78,7 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
     close();
     failure.clear();
     adapter.clear();
+    capabilities = PiTunes::systemCapabilities();
     auto state = std::make_unique<Data>();
     // Use the OS DLL from System32 rather than searching next to the ZIP.
     wchar_t system[MAX_PATH] = {};
@@ -110,7 +114,18 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
                 .arg(version >> 48).arg((version >> 32) & 65535).arg((version >> 16) & 65535).arg(version & 65535)
                 .arg(id.VendorId, 4, 16, QLatin1Char('0')).arg(id.DeviceId, 4, 16, QLatin1Char('0'));
         }
+        capabilities["adapter"] = adapter;
+        capabilities["adapterOrdinal"] = int(index);
+        capabilities["vendorId"] = int(id.VendorId);
+        capabilities["deviceId"] = int(id.DeviceId);
+        capabilities["driver"] = QString::fromLocal8Bit(id.Driver);
+        capabilities["hardwareAcceleration"] = QString::fromLocal8Bit(id.Driver).contains("warp", Qt::CaseInsensitive)
+            ? QString("software driver") : QString("HAL raster device; physical verification required");
         const HRESULT result = api->GetDeviceCaps(index, D3DDEVTYPE_HAL, &caps);
+        capabilities["maximumTextureWidth"] = int(caps.MaxTextureWidth);
+        capabilities["maximumTextureHeight"] = int(caps.MaxTextureHeight);
+        capabilities["argbTextures"] = SUCCEEDED(api->CheckDeviceFormat(index, D3DDEVTYPE_HAL,
+            D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_A8R8G8B8));
         if (FAILED(result)) return result;
         const DWORD filtering = D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MAGFLINEAR;
         if ((caps.TextureFilterCaps & filtering) != filtering || caps.MaxTextureWidth < 512 ||
@@ -156,6 +171,9 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
         }
         backend = "Direct3D 9 HAL";
     }
+    const double available = capabilities.value("availableMemoryBytes").toDouble();
+    if (available > 0) state->budget = qBound<qint64>(48 * 1024 * 1024, qint64(available / 8), 192 * 1024 * 1024);
+    capabilities["textureBudgetBytes"] = double(state->budget);
     auto *device = state->device.ptr;
     device->SetFVF(fvf);
     device->SetRenderState(D3DRS_LIGHTING, FALSE);
@@ -172,6 +190,15 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
     device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
     device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
     device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    capabilities["nativeClientWidth"] = int(client.right - client.left);
+    capabilities["nativeClientHeight"] = int(client.bottom - client.top);
+    capabilities["swapChainWidth"] = pixels.width();
+    capabilities["swapChainHeight"] = pixels.height();
+    capabilities["backend"] = backend;
+    capabilities["initialised"] = true;
+    capabilities["fallback"] = failure;
     d = std::move(state);
     return true;
 }
@@ -199,7 +226,7 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
         const auto powerOfTwo = [](int value) { int n = 1; while (n < value) n *= 2; return n; };
         const int width = powerOfTwo(source.width()), height = powerOfTwo(source.height());
         const qint64 bytes = qint64(width) * height * 4;
-        while (allocated + bytes > 48 * 1024 * 1024) {
+        while (allocated + bytes > d->budget) {
             auto victim = d->textures.end();
             for (auto it = d->textures.begin(); it != d->textures.end(); ++it)
                 if (!needed.contains(it->first) &&

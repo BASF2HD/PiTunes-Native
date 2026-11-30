@@ -1,17 +1,16 @@
 #include "PlayerIcons.h"
 #include <QHash>
-#include <QIconEngine>
 #include <QPainter>
 #include <QPainterPath>
 
 namespace PiTunes {
 namespace {
-QPixmap renderIcon(PlayerIcon icon, const QColor &color, QSize size = QSize(48, 48)) {
-    QPixmap pixmap(size);
+QPixmap renderIcon(PlayerIcon icon, const QColor &color) {
+    QPixmap pixmap(48, 48);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.scale(size.width() / 24., size.height() / 24.);
+    painter.scale(2., 2.);
     const QPen line(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     const auto stroke = [&](std::initializer_list<QPointF> points) {
         painter.setPen(line);
@@ -145,30 +144,10 @@ QPixmap renderIcon(PlayerIcon icon, const QColor &color, QSize size = QSize(48, 
     case PlayerIcon::Stop: painter.fillRect(QRectF(6, 6, 12, 12), color); break;
     }
     painter.end();
-
+    pixmap.setDevicePixelRatio(2.);
     return pixmap;
 }
 }
-
-#ifdef Q_OS_WIN
-class PlayerIconEngine final : public QIconEngine {
-public:
-    PlayerIconEngine(PlayerIcon icon, QColor color) : m_icon(icon), m_color(std::move(color)) {}
-    QIconEngine *clone() const override { return new PlayerIconEngine(m_icon, m_color); }
-    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State) override {
-        return renderIcon(m_icon, mode == QIcon::Disabled ? QColor("#565962") : m_color, size);
-    }
-    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state) override {
-        const qreal dpr = painter->device()->devicePixelRatioF();
-        auto image = pixmap(rect.size() * dpr, mode, state);
-        image.setDevicePixelRatio(dpr);
-        painter->drawPixmap(rect, image);
-    }
-private:
-    PlayerIcon m_icon;
-    QColor m_color;
-};
-#endif
 
 QIcon playerIcon(PlayerIcon icon, bool active) {
     static QHash<int, QIcon> icons;
@@ -176,16 +155,8 @@ QIcon playerIcon(PlayerIcon icon, bool active) {
     if (const auto found = icons.constFind(key); found != icons.cend()) return *found;
     QIcon result;
     const QColor color = icon == PlayerIcon::FavouriteFilled ? QColor(Qt::white) : QColor("#f2f4fb");
-#ifdef Q_OS_WIN
-    result = QIcon(new PlayerIconEngine(icon, active ? color : QColor("#999daa")));
-#else
-    auto normal = renderIcon(icon, active ? color : QColor("#999daa"));
-    auto disabled = renderIcon(icon, QColor("#565962"));
-    normal.setDevicePixelRatio(2.);
-    disabled.setDevicePixelRatio(2.);
-    result.addPixmap(normal);
-    result.addPixmap(disabled, QIcon::Disabled);
-#endif
+    result.addPixmap(renderIcon(icon, active ? color : QColor("#999daa")));
+    result.addPixmap(renderIcon(icon, QColor("#565962")), QIcon::Disabled);
     icons.insert(key, result);
     return result;
 }

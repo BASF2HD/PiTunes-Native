@@ -15,7 +15,7 @@ add_library(pitunes-core
 target_include_directories(pitunes-core PUBLIC native)
 target_link_libraries(pitunes-core PUBLIC Qt5::Widgets Qt5::Network Qt5::Concurrent Qt5::Svg)
 if(WIN32)
-  target_sources(pitunes-core PRIVATE native/rendering/D3dShelf.cpp)
+  target_sources(pitunes-core PRIVATE native/rendering/D3dShelf.cpp native/rendering/HardwareCapabilities.cpp)
   target_compile_definitions(pitunes-core PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601 NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 if(APPLE)
@@ -88,7 +88,7 @@ if(WIN32)
   option(PITUNES_D3D9_LAB "Build the separate Direct3D Cover Flow proof of concept" OFF)
   if(PITUNES_D3D9_LAB)
     add_executable(pitunes-coverflow-lab WIN32
-      tools/windows/coverflow-lab/main.cpp native/rendering/D3dShelf.cpp
+      tools/windows/coverflow-lab/main.cpp native/rendering/D3dShelf.cpp native/rendering/HardwareCapabilities.cpp
       native/coverflow/CoverFlowGeometry.cpp)
     set_target_properties(pitunes-coverflow-lab PROPERTIES OUTPUT_NAME "PiTunes-CoverFlow-Lab")
     target_include_directories(pitunes-coverflow-lab PRIVATE native)

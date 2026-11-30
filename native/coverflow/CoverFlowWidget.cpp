@@ -218,6 +218,18 @@ struct CoverFlowWidget::Direct3dState {
 
 CoverFlowWidget::~CoverFlowWidget() = default;
 
+QJsonObject CoverFlowWidget::renderingCapabilities() const {
+    QJsonObject report;
+#ifdef Q_OS_WIN
+    if (m_direct3d) report = m_direct3d->renderer.capabilities;
+#endif
+    report["stageLogicalWidth"] = width();
+    report["stageLogicalHeight"] = height();
+    report["stageDevicePixelRatio"] = devicePixelRatioF();
+    report["description"] = renderingDescription();
+    return report;
+}
+
 QString CoverFlowWidget::renderingDescription() const {
 #ifdef Q_OS_WIN
     if (m_direct3d) {

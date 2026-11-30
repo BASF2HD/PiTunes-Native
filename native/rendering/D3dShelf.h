@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QImage>
+#include <QJsonObject>
 #include <QPolygonF>
 #include <QSize>
 #include <QString>
@@ -25,6 +26,7 @@ public:
     bool draw(const QVector<Card> &cards, const QVector<QImage> &art, Counters &counters);
     void close();
     QString backend, adapter, failure;
+    QJsonObject capabilities;
 private:
     struct Data;
     std::unique_ptr<Data> d;

@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <QScreen>
 #include <QSaveFile>
+#include <QJsonDocument>
 
 int main(int argc, char **argv) {
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
@@ -37,12 +38,7 @@ int main(int argc, char **argv) {
     if (!api.isValid() || !QStringList({"http", "https"}).contains(api.scheme()) || api.host().isEmpty() || !api.userInfo().isEmpty())
         parser.showHelp(2);
     app.setStyle("Fusion");
-#ifdef Q_OS_WIN
-    QFont uiFont("Segoe UI");
-    uiFont.setStyleHint(QFont::SansSerif, QFont::PreferAntialias);
-    uiFont.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::PreferQuality));
-    app.setFont(uiFont);
-#endif
+
     app.setStyleSheet("QWidget{background:#000;color:#ddd;font-size:14px;}"
         "QPushButton{border:1px solid #444;border-radius:5px;padding:6px 10px;}"
         "QPushButton:hover,QPushButton:focus{border-color:#ddd;}QPushButton:checked{color:white;border-color:white;}"
@@ -91,7 +87,7 @@ int main(int argc, char **argv) {
         QTimer::singleShot(1600, &window, [flow, path, &app, &window] {
             QSaveFile file(path);
             const bool opened = file.open(QIODevice::WriteOnly);
-            const auto report = flow ? flow->renderingDescription().toUtf8() : QByteArray("Missing Cover Flow");
+            const auto report = flow ? QJsonDocument(flow->renderingCapabilities()).toJson() : QByteArray("Missing Cover Flow");
             const bool written = opened && file.write(report) == report.size() && file.commit();
 #ifdef Q_OS_WIN
             if (QGuiApplication::platformName() == "windows") {

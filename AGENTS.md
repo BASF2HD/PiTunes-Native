@@ -76,3 +76,19 @@ release readiness. Update progress and parity records with every milestone.
   source SHA, errors and hardware blockers. Never invent benchmarks or claim
   bit-perfect output without measurement. Do not publish production images or
   enable stable OTA before the documented release gates pass.
+
+## Windows rendering composition
+
+- Accelerate the Cover Flow scene through Direct3D while preserving Qt control
+  pixels. Do not promote stage controls into native sibling HWNDs.
+- Keep original fonts, icons and layout when correcting rendering regressions.
+- Qt 5's raster controls share an opaque native Direct3D viewport. When composing
+  these controls, use a cached premultiplied alpha image at physical pixel size.
+  Preserve source texels, pad legacy power-of-two textures, and restrict UVs to
+  the used area. Never enlarge then shrink UI bitmaps.
+- Invalidate cached controls on UI changes, suppress invalidation during capture,
+  and reuse the surface during animation. Stop timers when settled.
+- Record stage logical size, DPR, native client size and swap-chain dimensions
+  before attributing pixelation to DPI or assets. Compare against the pre-GPU
+  baseline and sharp drawer. Hosted software rasterization cannot validate
+  physical Windows 7 driver quality or CPU savings.
