@@ -1,4 +1,5 @@
 #include "Backend.h"
+#include "models/Domain.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -18,6 +19,8 @@
 #include <QtConcurrent>
 #include <atomic>
 #include <cstring>
+#include <chrono>
+#include <thread>
 #include <vector>
 #include <fileref.h>
 #include <flac/flacfile.h>
@@ -72,7 +75,11 @@ bool schema(QSqlDatabase &db) {
     return q.exec("PRAGMA journal_mode=WAL") &&
         q.exec("CREATE TABLE IF NOT EXISTS albums (id INTEGER PRIMARY KEY, folder TEXT UNIQUE, title TEXT, artist TEXT, year INTEGER, art TEXT)") &&
         q.exec("CREATE TABLE IF NOT EXISTS tracks (file TEXT PRIMARY KEY, album_id INTEGER, title TEXT, artist TEXT, track INTEGER, seconds INTEGER, codec TEXT)") &&
-        q.exec("CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album_id,track,title)");
+        q.exec("CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album_id,track,title)") &&
+        q.exec("CREATE TABLE IF NOT EXISTS favourites (kind TEXT, id TEXT, PRIMARY KEY(kind,id))") &&
+        q.exec("CREATE TABLE IF NOT EXISTS playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL)") &&
+        q.exec("CREATE TABLE IF NOT EXISTS playlist_items (playlist TEXT, file TEXT, PRIMARY KEY(playlist,file))") &&
+        q.exec("CREATE TABLE IF NOT EXISTS radio_stations (id TEXT PRIMARY KEY, url TEXT UNIQUE, info BLOB NOT NULL)");
 }
 
 QString tagValue(const TagLib::String &str) {
@@ -278,6 +285,74 @@ struct AudioCom {
     T *operator->() const { return value; }
 };
 
+struct RadioStream {
+    std::atomic_bool cancelled{false}, ready{false}, finished{false};
+    QString url;
+    bool started = false;
+    ma_pcm_rb pcm{};
+    ma_uint32 channels = 0, rate = 0;
+
+    ~RadioStream() { if (ready.load()) ma_pcm_rb_uninit(&pcm); }
+
+    void decode(const QString &url) {
+        const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (SUCCEEDED(apartment)) {
+            if (mf().loaded && SUCCEEDED(mf().startup(kMfVersion, 0))) {
+                read(url);
+                mf().shutdown();
+            }
+            CoUninitialize();
+        }
+        finished.store(true, std::memory_order_release);
+    }
+
+private:
+    void read(const QString &url) {
+        AudioCom<IMFSourceReader> reader;
+        AudioCom<IMFMediaType> requested, actual;
+        if (cancelled.load() ||
+            FAILED(mf().createReader(reinterpret_cast<LPCWSTR>(url.utf16()), nullptr, &reader.value)) ||
+            FAILED(mf().createMediaType(&requested.value)) ||
+            FAILED(requested->SetGUID(kMfMtMajorType, kMfMediaTypeAudio)) ||
+            FAILED(requested->SetGUID(kMfMtSubtype, kMfAudioFormatFloat)) ||
+            FAILED(reader->SetCurrentMediaType(kMfFirstAudioStream, nullptr, requested.value)) ||
+            FAILED(reader->GetCurrentMediaType(kMfFirstAudioStream, &actual.value))) return;
+        UINT32 channelCount = 0, sampleRate = 0;
+        if (FAILED(actual->GetUINT32(kMfMtAudioNumChannels, &channelCount)) ||
+            FAILED(actual->GetUINT32(kMfMtAudioSampleRate, &sampleRate)) ||
+            channelCount < 1 || channelCount > 8 || sampleRate < 8000 || sampleRate > 192000) return;
+        channels = channelCount;
+        rate = sampleRate;
+        if (ma_pcm_rb_init(ma_format_f32, channels, rate / 2, nullptr, nullptr, &pcm) != MA_SUCCESS) return;
+        ready.store(true, std::memory_order_release);
+        while (!cancelled.load(std::memory_order_acquire)) {
+            AudioCom<IMFSample> sample;
+            DWORD flags = 0;
+            if (FAILED(reader->ReadSample(kMfFirstAudioStream, 0, nullptr, &flags, nullptr, &sample.value)) ||
+                (flags & kMfEndOfStream) || (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)) break;
+            if (!sample.value) continue;
+            AudioCom<IMFMediaBuffer> buffer;
+            if (FAILED(sample->ConvertToContiguousBuffer(&buffer.value))) continue;
+            BYTE *bytes = nullptr;
+            DWORD size = 0;
+            if (FAILED(buffer->Lock(&bytes, nullptr, &size))) continue;
+            ma_uint32 remaining = size / (sizeof(float) * channels);
+            while (remaining && !cancelled.load(std::memory_order_acquire)) {
+                void *destination = nullptr;
+                ma_uint32 frames = remaining;
+                if (ma_pcm_rb_acquire_write(&pcm, &frames, &destination) != MA_SUCCESS) break;
+                if (!frames) { std::this_thread::sleep_for(std::chrono::milliseconds(8)); continue; }
+                const auto count = frames * channels * sizeof(float);
+                std::memcpy(destination, bytes, count);
+                ma_pcm_rb_commit_write(&pcm, frames);
+                remaining -= frames;
+                bytes += count;
+            }
+            buffer->Unlock();
+        }
+    }
+};
+
 struct EndpointEnumerator {
     HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     AudioCom<IMMDeviceEnumerator> enumerator;
@@ -370,6 +445,8 @@ struct Backend::Data {
 #ifdef Q_OS_WIN
     bool mfStarted = false;
     IMFSourceReader *mfReader = nullptr;
+    std::shared_ptr<RadioStream> radio;
+    std::weak_ptr<RadioStream> radioWorker;
     std::vector<float> mfBuffer;
     size_t mfOffset = 0;
 #endif
@@ -380,6 +457,7 @@ struct Backend::Data {
     QString repeatMode = "off";
     QString output, mixer = "software", outputMode = "shared";
     QString problem;
+    QString radioError;
     QString scanError;
     QStringList queue;
     QJsonObject track;
@@ -404,6 +482,24 @@ struct Backend::Data {
     static void render(ma_device *device, void *output, const void *, ma_uint32 count) {
         auto *data = static_cast<Data *>(device->pUserData);
 #ifdef Q_OS_WIN
+        if (data->radio) {
+            auto &stream = *data->radio;
+            auto *out = static_cast<float *>(output);
+            ma_uint32 written = 0;
+            while (written < count) {
+                ma_uint32 available = count - written;
+                void *samples = nullptr;
+                if (ma_pcm_rb_acquire_read(&stream.pcm, &available, &samples) != MA_SUCCESS || !available) break;
+                std::memcpy(out + written * stream.channels, samples, available * stream.channels * sizeof(float));
+                ma_pcm_rb_commit_read(&stream.pcm, available);
+                written += available;
+            }
+            std::memset(out + written * stream.channels, 0, (count - written) * stream.channels * sizeof(float));
+            data->frames.fetch_add(written, std::memory_order_relaxed);
+            if (written < count && stream.finished.load(std::memory_order_acquire))
+                data->eof.store(true, std::memory_order_release);
+            return;
+        }
         if (data->mfReader) {
             auto *out = static_cast<float *>(output);
             const ma_uint32 ch = data->channels ? data->channels : 2;
@@ -484,7 +580,38 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
     }
     m_finishPlayback.setInterval(100);
     connect(&m_finishPlayback, &QTimer::timeout, this, [this] {
+#ifdef Q_OS_WIN
+        if (m_data->radio && !m_data->haveDevice) {
+            auto &stream = *m_data->radio;
+            if (!stream.started && m_data->radioWorker.expired()) {
+                stream.started = true;
+                const auto worker = m_data->radio;
+                m_data->radioWorker = worker;
+                QtConcurrent::run([worker] { worker->decode(worker->url); });
+            }
+            if (stream.ready.load(std::memory_order_acquire) &&
+                (ma_pcm_rb_available_read(&stream.pcm) >= stream.rate / 12 || stream.finished.load())) {
+                m_data->channels = stream.channels;
+                m_data->sampleRate = stream.rate;
+                startOutput(0);
+                if (!m_data->problem.isEmpty()) {
+                    m_data->radioError = m_data->problem;
+                    m_data->track = {};
+                }
+                return;
+            }
+            if (stream.finished.load() || m_radioConnectTime.elapsed() >= 15000) {
+                stop();
+                m_data->track = {};
+                m_data->radioError = "The radio stream could not be opened or decoded.";
+            }
+            return;
+        }
+#endif
         if (!m_data->playing || !m_data->eof.load(std::memory_order_acquire)) return;
+#ifdef Q_OS_WIN
+        if (m_data->radio) { stop(); return; }
+#endif
         int following = m_data->repeatMode == "song" ? m_data->position : m_data->position + 1;
         if (following >= m_data->queue.size() && m_data->repeatMode == "all") following = 0;
         if (following < m_data->queue.size()) play(following);
@@ -522,6 +649,71 @@ void Backend::scan() {
 }
 
 void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, ApiClient::BytesCallback callback) {
+    const bool searchRadio = url.path() == "/api/library/radio/search";
+    if (!mutation && (searchRadio || url.path() == "/api/library/radio/icon")) {
+        const QUrlQuery args(url);
+        QUrl target(args.queryItemValue("url", QUrl::FullyDecoded));
+        const int limit = qBound(1, args.queryItemValue("limit").toInt(), 80);
+        if (searchRadio) {
+            target = QUrl("https://de1.api.radio-browser.info/json/stations/search");
+            QUrlQuery search;
+            search.addQueryItem("name", args.queryItemValue("q", QUrl::FullyDecoded).left(140));
+            search.addQueryItem("limit", QString::number(limit + 1));
+            search.addQueryItem("offset", QString::number(qBound(0, args.queryItemValue("offset").toInt(), 2000)));
+            search.addQueryItem("hidebroken", "true");
+            search.addQueryItem("order", "clickcount");
+            search.addQueryItem("reverse", "true");
+            target.setQuery(search);
+        }
+        if ((target.scheme() != "https" && target.scheme() != "http") || target.host().isEmpty() ||
+            !target.userInfo().isEmpty()) {
+            callback({}, "Invalid station artwork URL.");
+            return;
+        }
+        QNetworkRequest request(target);
+        request.setRawHeader("User-Agent", "PiTunes-Native standalone");
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+            searchRadio ? QNetworkRequest::SameOriginRedirectPolicy : QNetworkRequest::NoLessSafeRedirectPolicy);
+        request.setMaximumRedirectsAllowed(3);
+        auto *reply = m_radioNetwork.get(request);
+        constexpr int maxBytes = 512 * 1024;
+        reply->setReadBufferSize(maxBytes + 1);
+        auto data = std::make_shared<QByteArray>();
+        connect(reply, &QNetworkReply::readyRead, reply, [reply, data] {
+            data->append(reply->read(maxBytes + 1 - data->size()));
+            if (data->size() > maxBytes) reply->abort();
+        });
+        QTimer::singleShot(12000, reply, [reply] { if (!reply->isFinished()) reply->abort(); });
+        connect(reply, &QNetworkReply::finished, this,
+                [reply, data, searchRadio, limit, callback = std::move(callback)] {
+            const auto networkError = reply->error();
+            reply->deleteLater();
+            if (networkError != QNetworkReply::NoError) {
+                callback({}, searchRadio ? "Could not reach the radio directory over HTTPS." : "Station logo unavailable.");
+                return;
+            }
+            if (!searchRadio) { callback(*data, {}); return; }
+            const auto result = QJsonDocument::fromJson(*data);
+            if (!result.isArray()) { callback({}, "The radio directory returned an invalid response."); return; }
+            const auto rows = result.array();
+            QJsonArray stations;
+            for (int i = 0; i < qMin(limit, rows.size()); ++i) {
+                const auto row = rows[i].toObject();
+                const auto name = row["name"].toString().trimmed();
+                const auto resolved = row["url_resolved"].toString();
+                const QUrl stream(resolved.isEmpty() ? row["url"].toString() : resolved);
+                if (name.isEmpty() || stream.host().isEmpty() || !stream.userInfo().isEmpty() ||
+                    (stream.scheme() != "http" && stream.scheme() != "https")) continue;
+                stations.append(QJsonObject{{"externalUuid", row["stationuuid"]}, {"name", name},
+                    {"streamUrl", stream.toString()}, {"favicon", row["favicon"]},
+                    {"genre", row["tags"]}, {"country", row["countrycode"]}, {"codec", row["codec"]},
+                    {"bitrate", row["bitrate"]}});
+            }
+            callback(QJsonDocument(QJsonObject{{"stations", stations}, {"hasMore", rows.size() > limit}})
+                         .toJson(QJsonDocument::Compact), {});
+        });
+        return;
+    }
     if (!mutation && url.path() == "/api/art") {
         QString path;
         QString trackPath;
@@ -566,8 +758,6 @@ QJsonObject Backend::query(const QUrl &url) {
     if (path == "/api/player/state") return status();
     if (path == "/api/settings")
         return {{"settings", QJsonObject{{"music_directory", m_folder}, {"storage_source", "local"}}}};
-    if (path == "/api/library/favourites") return {{"tracks", QJsonArray{}}, {"albums", QJsonArray{}}};
-    if (path == "/api/library/playlists") return {{"playlists", QJsonArray{}}};
     if (path == "/api/audio/devices") {
         QJsonArray devices;
         QString message;
@@ -584,12 +774,44 @@ QJsonObject Backend::query(const QUrl &url) {
                                         {"mixer", m_data->mixer}, {"wasapi_mode", m_data->outputMode}}},
                 {"routes", QJsonArray{QJsonObject{{"id", "wasapi"}, {"label", "WASAPI"}}}}};
     }
+    Database db(m_index);
+    QSqlQuery collections(db.connection);
+    if (path == "/api/library/favourites") {
+        QJsonArray tracks, albums;
+        if (!collections.exec("SELECT kind,id FROM favourites ORDER BY id")) return error("Could not read favourites.");
+        while (collections.next())
+            (collections.value(0) == "track" ? tracks : albums).append(collections.value(1).toString());
+        return {{"tracks", tracks}, {"albums", albums}};
+    }
+    if (path == "/api/library/playlists") {
+        QJsonArray playlists;
+        if (!collections.exec("SELECT id,name FROM playlists ORDER BY rowid")) return error("Could not read playlists.");
+        while (collections.next())
+            playlists.append(QJsonObject{{"id", collections.value(0).toString()}, {"name", collections.value(1).toString()}});
+        return {{"playlists", playlists}, {"tracks", QJsonArray{}}, {"total", 0}};
+    }
+    if (path == "/api/library/artists") {
+        QJsonArray artists;
+        if (!collections.exec("SELECT a.artist,COUNT(*) FROM albums a WHERE EXISTS "
+                              "(SELECT 1 FROM tracks t WHERE t.album_id=a.id) GROUP BY a.artist ORDER BY a.artist COLLATE NOCASE"))
+            return error("Could not read artists.");
+        while (collections.next())
+            artists.append(QJsonObject{{"name", collections.value(0).toString()}, {"album_count", collections.value(1).toInt()}});
+        return {{"artists", artists}};
+    }
+    if (path == "/api/library/radio") {
+        QJsonArray stations;
+        if (!collections.exec("SELECT info FROM radio_stations ORDER BY rowid")) return error("Could not read saved stations.");
+        while (collections.next()) stations.append(QJsonDocument::fromJson(collections.value(0).toByteArray()).object());
+        return {{"stations", stations}, {"total", stations.size()}};
+    }
     const bool albums = path == "/api/library/albums" || path == "/api/search";
     const bool search = path == "/api/search";
     const bool filterTracks = path.startsWith("/api/library/album/") && path.endsWith("/tracks");
-    if (!albums && !filterTracks && path != "/api/library/tracks") return error("This feature is unavailable in the standalone prototype.");
-
-    Database db(m_index);
+    const bool playlistTracks = path.startsWith("/api/library/playlists/") && path.endsWith("/tracks");
+    const bool favouriteTracks = path == "/api/library/starred/tracks";
+    if (!albums && !filterTracks && !playlistTracks && !favouriteTracks && path != "/api/library/tracks")
+        return error("This feature is unavailable in standalone mode.");
     const QUrlQuery args(url);
     const int offset = qBound(0, args.queryItemValue("offset").toInt(), libraryLimit);
     const int limit = qBound(1, args.queryItemValue("limit").toInt() ? args.queryItemValue("limit").toInt() : 200, 400);
@@ -602,6 +824,8 @@ QJsonObject Backend::query(const QUrl &url) {
         const bool artistFilter = filter.startsWith("artist:");
         QString where = " WHERE EXISTS(SELECT 1 FROM tracks t WHERE t.album_id=a.id) AND (a.title LIKE ? OR a.artist LIKE ?)";
         if (artistFilter) where += " AND a.artist=?";
+        else if (filter.startsWith("favourite")) where +=
+            " AND EXISTS(SELECT 1 FROM favourites f WHERE f.kind='album' AND f.id=CAST(a.id AS TEXT))";
         else if (!filter.isEmpty() && filter != "all") return {{"albums", QJsonArray{}}, {"total", 0}};
         QSqlQuery count(db.connection), page(db.connection);
         count.prepare("SELECT COUNT(*) FROM albums a" + where);
@@ -620,16 +844,23 @@ QJsonObject Backend::query(const QUrl &url) {
                                             {"artUrl", artPath(page.value(0).toInt())}});
     }
     if (!albums || search) {
-        const QString where = filterTracks ? " WHERE t.album_id=?" : " WHERE (t.title LIKE ? OR t.artist LIKE ?)";
+        const QString playlistJoin = playlistTracks ? " JOIN playlist_items p ON p.file=t.file" : "";
+        const QString where = filterTracks ? " WHERE t.album_id=?" : playlistTracks ? " WHERE p.playlist=?" :
+            favouriteTracks ? " WHERE EXISTS(SELECT 1 FROM favourites f WHERE f.kind='track' AND f.id=t.file)" :
+            " WHERE (t.title LIKE ? OR t.artist LIKE ?)";
+        QString order = playlistTracks ? "p.rowid" : filterTracks ? "t.track,t.title" : "t.title COLLATE NOCASE,t.file";
+        if (sort == "title" || sort == "title-asc") order = "t.title COLLATE NOCASE,t.file";
+        else if (sort == "year-desc" || sort == "year-asc") order =
+            (sort == "year-desc" ? "a.year DESC," : "a.year ASC,") + QString("t.title COLLATE NOCASE,t.file");
         QSqlQuery count(db.connection), page(db.connection);
-        count.prepare(QString("SELECT COUNT(*) FROM tracks t") + where);
-        page.prepare(QString(joinedTracks) + where + " ORDER BY " +
-                     (filterTracks ? QString("t.track,t.title") : QString("t.title COLLATE NOCASE,t.file")) + " LIMIT ? OFFSET ?");
+        count.prepare(QString("SELECT COUNT(*) FROM tracks t") + playlistJoin + where);
+        page.prepare(QString(joinedTracks) + playlistJoin + where + " ORDER BY " + order + " LIMIT ? OFFSET ?");
         for (auto *q : {&count, &page}) {
             if (filterTracks) q->addBindValue(path.section('/', 4, 4).toInt());
-            else { q->addBindValue(text); q->addBindValue(text); }
+            else if (playlistTracks) q->addBindValue(path.section('/', 4, 4));
+            else if (!favouriteTracks) { q->addBindValue(text); q->addBindValue(text); }
         }
-        page.addBindValue(filterTracks ? 2000 : limit); page.addBindValue(offset);
+        page.addBindValue(filterTracks || playlistTracks || favouriteTracks ? 2000 : limit); page.addBindValue(offset);
         if (!count.exec() || !count.next() || !page.exec()) return error("Could not read the standalone tracks.");
         total += count.value(0).toInt();
         while (page.next()) trackResults.append(song(page));
@@ -649,6 +880,65 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         }
         scan();
         return okay("Indexing the music folder.");
+    }
+    if (path == "/api/library/favourites") {
+        const auto album = textValue(body["albumId"]);
+        const auto track = textValue(body["trackId"]);
+        if (album.isEmpty() == track.isEmpty()) return error("Choose one album or song.");
+        const bool starred = boolValue(body["starred"]);
+        Database db(m_index);
+        QSqlQuery q(db.connection);
+        q.prepare(starred ? "INSERT OR IGNORE INTO favourites VALUES(?,?)" :
+                            "DELETE FROM favourites WHERE kind=? AND id=?");
+        q.addBindValue(album.isEmpty() ? "track" : "album");
+        q.addBindValue(album.isEmpty() ? track : album);
+        return q.exec() ? QJsonObject{{"ok", true}, {"starred", starred}} : error("Could not save the favourite.");
+    }
+    if (path == "/api/library/playlists" || path == "/api/library/playlists/tracks") {
+        const bool create = path == "/api/library/playlists";
+        const auto name = body["name"].toString().trimmed().left(200);
+        const auto id = create ? QUuid::createUuid().toString(QUuid::WithoutBraces) : body["playlistId"].toString();
+        if (create ? name.isEmpty() : id.isEmpty() || body["trackId"].toString().isEmpty())
+            return error("Enter a playlist name or choose a playlist and song.");
+        Database db(m_index);
+        if (!db.connection.transaction()) return error("Could not update the playlist.");
+        QSqlQuery q(db.connection);
+        q.prepare(create ? "INSERT INTO playlists VALUES(?,?)" : "SELECT name FROM playlists WHERE id=?");
+        q.addBindValue(id);
+        if (create) q.addBindValue(name);
+        if (!q.exec() || (!create && !q.next())) return error("Could not find or create the playlist.");
+        const auto playlistName = create ? name : q.value(0).toString();
+        q.finish();
+        const auto files = create ? body["trackIds"].toArray() : QJsonArray{body["trackId"]};
+        q.prepare("INSERT OR IGNORE INTO playlist_items SELECT ?,file FROM tracks WHERE file=?");
+        for (int i = 0; i < qMin(files.size(), 2000); ++i) {
+            q.bindValue(0, id);
+            q.bindValue(1, files.at(i).toString());
+            if (!q.exec()) return error("Could not add a song to the playlist.");
+        }
+        if (!db.connection.commit()) return error("Could not save the playlist.");
+        return {{"ok", true}, {"playlist", QJsonObject{{"id", id}, {"name", playlistName}}}};
+    }
+    if (path == "/api/library/radio/stations") {
+        const QUrl url(radioStreamUrl(body));
+        const auto name = body["name"].toString().trimmed().left(200);
+        if ((url.scheme() != "http" && url.scheme() != "https") || url.host().isEmpty() ||
+            !url.userInfo().isEmpty() || name.isEmpty()) return error("A station name and HTTP or HTTPS stream URL are required.");
+        Database db(m_index);
+        QSqlQuery q(db.connection);
+        q.prepare("SELECT info FROM radio_stations WHERE url=?");
+        q.addBindValue(url.toString());
+        if (!q.exec()) return error("Could not read the station.");
+        if (q.next()) return {{"ok", true}, {"station", QJsonDocument::fromJson(q.value(0).toByteArray()).object()}};
+        auto station = body;
+        station["id"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        station["name"] = name;
+        station["url"] = url.toString();
+        q.prepare("INSERT INTO radio_stations VALUES(?,?,?)");
+        q.addBindValue(station["id"].toString());
+        q.addBindValue(url.toString());
+        q.addBindValue(QJsonDocument(station).toJson(QJsonDocument::Compact));
+        return q.exec() ? QJsonObject{{"ok", true}, {"station", station}} : error("Could not save the station.");
     }
     if (path == "/api/audio/output") {
         if (m_data->playing || m_data->paused) return error("Stop playback before switching output.");
@@ -683,6 +973,33 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         return okay("Audio output saved.");
     }
     m_data->problem.clear();
+    m_data->radioError.clear();
+#ifdef Q_OS_WIN
+    if (path == "/api/player/radio/play") {
+        QJsonObject station = body;
+        const auto stationId = body["stationId"].toString();
+        if (!stationId.isEmpty()) {
+            Database db(m_index);
+            QSqlQuery q(db.connection);
+            q.prepare("SELECT info FROM radio_stations WHERE id=?");
+            q.addBindValue(stationId);
+            if (!q.exec() || !q.next()) return error("Could not find the saved station.");
+            station = QJsonDocument::fromJson(q.value(0).toByteArray()).object();
+        }
+        const QUrl stream(radioStreamUrl(station));
+        if ((stream.scheme() != "http" && stream.scheme() != "https") || stream.host().isEmpty() ||
+            !stream.userInfo().isEmpty()) return error("Choose an HTTP or HTTPS radio stream.");
+        stop();
+        m_data->queue.clear();
+        m_data->position = -1;
+        m_data->track = {{"file", stream.toString()}, {"title", station["name"].toString()}};
+        m_data->radio = std::make_shared<RadioStream>();
+        m_data->radio->url = stream.toString();
+        m_radioConnectTime.start();
+        m_finishPlayback.start();
+        return status();
+    }
+#endif
     if (path == "/api/player/play") {
         const auto file = body["file"].toString();
         if (!file.isEmpty()) {
@@ -731,6 +1048,7 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         if (m_data->mixer == "software" && m_data->haveDevice)
             ma_device_set_master_volume(&m_data->device, volume / 100.f);
     } else if (path == "/api/player/seek" && m_data->haveDevice) {
+        if (m_data->seconds <= 0) return error("This source cannot be seeked.");
         const double targetSec = qBound(0., body["seconds"].toDouble(), m_data->seconds);
         const auto frame = ma_uint64(targetSec * m_data->sampleRate);
         if (m_data->playing) ma_device_stop(&m_data->device);
@@ -765,11 +1083,15 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
 QJsonObject Backend::status() const {
     const auto &d = *m_data;
     const double elapsed = d.sampleRate ? double(d.frames.load()) / d.sampleRate : 0;
-    return {{"inputSource", "local"},
+    bool radio = false;
+#ifdef Q_OS_WIN
+    radio = bool(d.radio);
+#endif
+    return {{"inputSource", radio ? "radio" : "local"},
             {"status", QJsonObject{{"state", d.playing ? "play" : d.paused ? "pause" : "stop"},
                                   {"elapsed", elapsed}, {"duration", d.seconds}, {"playlistlength", d.queue.size()},
                                   {"volume", d.mixer == "none" ? -1 : d.volume}, {"repeat", d.repeatMode != "off"}, {"single", d.repeatMode == "song"},
-                                  {"random", d.shuffle}}},
+                                  {"random", d.shuffle}, {"playbackError", d.radioError}}},
             {"song", d.track}};
 }
 
@@ -779,6 +1101,10 @@ void Backend::stop() {
     if (d.haveDevice) { ma_device_uninit(&d.device); d.haveDevice = false; }
     if (d.haveDecoder) { ma_decoder_uninit(&d.decoder); d.haveDecoder = false; }
 #ifdef Q_OS_WIN
+    if (d.radio) {
+        d.radio->cancelled.store(true, std::memory_order_release);
+        d.radio.reset();
+    }
     if (d.mfReader) { d.mfReader->Release(); d.mfReader = nullptr; }
     d.mfBuffer.clear();
     d.mfOffset = 0;
@@ -808,7 +1134,6 @@ void Backend::play(int position) {
         d.problem = "This song is unavailable in the selected music folder.";
         return;
     }
-    if (!d.openContext()) { d.problem = "Could not initialise the local sound system."; return; }
     double decodedSeconds = d.track["duration"].toDouble();
 #ifdef Q_OS_WIN
     if (QFileInfo(file).suffix().toLower() == "m4a") {
@@ -858,6 +1183,12 @@ void Backend::play(int position) {
         if (ma_decoder_get_length_in_pcm_frames(&d.decoder, &frames) == MA_SUCCESS)
             decodedSeconds = double(frames) / d.sampleRate;
     }
+    startOutput(decodedSeconds);
+}
+
+void Backend::startOutput(double decodedSeconds) {
+    auto &d = *m_data;
+    if (!d.openContext()) { stop(); d.problem = "Could not initialise the local sound system."; return; }
     auto config = ma_device_config_init(ma_device_type_playback);
     config.playback.format = ma_format_f32;
     config.playback.channels = d.channels;

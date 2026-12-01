@@ -3,6 +3,7 @@
 #include "networking/ApiClient.h"
 #include <QJsonArray>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <memory>
 
 namespace PiTunes {
@@ -24,6 +25,8 @@ private:
     QString m_index;
     bool m_scanning = false;
     QTimer m_finishPlayback;
+    QNetworkAccessManager m_radioNetwork;
+    QElapsedTimer m_radioConnectTime;
     void scan();
     void dispatch(const QUrl &url, bool mutation, const QByteArray &body, ApiClient::BytesCallback callback);
     QJsonObject query(const QUrl &url);
@@ -31,5 +34,6 @@ private:
     QJsonObject status() const;
     void play(int position);
     void stop();
+    void startOutput(double seconds);
 };
 }

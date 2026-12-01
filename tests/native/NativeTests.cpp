@@ -143,6 +143,48 @@ private slots:
             tracks = result;
         });
         QTRY_COMPARE(tracks["tracks"].toArray().size(), 1);
+        const auto trackId = tracks["tracks"].toArray().first().toObject()["file"].toString();
+        const auto request = [](Backend &target, const QString &path, const QJsonObject *body = nullptr) {
+            QJsonObject response;
+            target.transport()(QUrl("http://127.0.0.1" + path), body != nullptr,
+                body ? QJsonDocument(*body).toJson() : QByteArray(),
+                [&](QByteArray payload, QString) { response = QJsonDocument::fromJson(payload).object(); });
+            return response;
+        };
+        const QJsonObject favourite{{"trackId", trackId}, {"starred", true}};
+        const QJsonObject favouriteAlbum{{"albumId", album["id"]}, {"starred", true}};
+        const QJsonObject playlist{{"name", "Road trip"}, {"trackIds", QJsonArray{trackId}}};
+        const QJsonObject station{{"name", "Test station"}, {"streamUrl", "http://example.invalid/live.mp3"}};
+        QVERIFY(request(backend, "/api/library/favourites", &favourite)["ok"].toBool());
+        QVERIFY(request(backend, "/api/library/favourites", &favouriteAlbum)["ok"].toBool());
+        const auto created = request(backend, "/api/library/playlists", &playlist)["playlist"].toObject();
+        QVERIFY(!created["id"].toString().isEmpty());
+        QVERIFY(request(backend, "/api/library/radio/stations", &station)["ok"].toBool());
+        {
+            Backend reopened(root, nullptr, temp.filePath("index.sqlite"), true);
+            QCOMPARE(request(reopened, "/api/library/playlists")["playlists"].toArray().size(), 1);
+            const auto route = "/api/library/playlists/" + created["id"].toString() + "/tracks";
+            QCOMPARE(request(reopened, route)["tracks"].toArray().first().toObject()["file"].toString(), trackId);
+            QCOMPARE(request(reopened, "/api/library/starred/tracks")["tracks"].toArray().size(), 1);
+            QCOMPARE(request(reopened, "/api/library/albums?filter=favourites")["albums"].toArray().size(), 1);
+            QCOMPARE(request(reopened, "/api/library/artists")["artists"].toArray().size(), 1);
+            const auto saved = request(reopened, "/api/library/radio")["stations"].toArray();
+            QCOMPARE(saved.size(), 1);
+            QCOMPARE(saved.first().toObject()["name"].toString(), QString("Test station"));
+        }
+#ifdef Q_OS_WIN
+        HttpFixture stationServer;
+        QFile localAudio(path);
+        QVERIFY(localAudio.open(QIODevice::ReadOnly));
+        const auto streamBytes = localAudio.readAll();
+        stationServer.respond = [streamBytes](const QByteArray &) { return HttpFixture::Response{streamBytes}; };
+        const QJsonObject playStation{{"name", "Loopback radio"}, {"url", stationServer.url().toString() + "/audio.wav"}};
+        QCOMPARE(request(backend, "/api/player/radio/play", &playStation)["inputSource"].toString(), QString("radio"));
+        QTRY_COMPARE_WITH_TIMEOUT(request(backend, "/api/player/state")["status"].toObject()["state"].toString(),
+                                  QString("play"), 10000);
+        const QJsonObject stop;
+        QCOMPARE(request(backend, "/api/player/stop", &stop)["status"].toObject()["state"].toString(), QString("stop"));
+#endif
         QJsonObject playback;
         api.post("/api/player/play", {{"file", tracks["tracks"].toArray().first().toObject()["file"]}},
                  [&](QJsonObject result, QString error) {
