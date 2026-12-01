@@ -85,3 +85,11 @@ integration and physical Atom visual/performance acceptance remain pending.
 
 Windows player integration now uses Direct3D 9Ex/9 for the existing live
 Cover Flow shelf. Physical Atom visual and interaction validation is pending.
+
+Windows standalone now saves album and song favourites, creates and appends
+ordered regular playlists, browses artists, and supports radio directory
+search, saved stations and Windows Media Foundation stream playback. Windows
+CI decoded a loopback HTTP WAV and exercised the playback and stop state.
+Live radio directory and codec acceptance on Windows 7 need physical tests.
+Smart playlist migration, playlist editing beyond append, and radio favourites
+and removal remain open.

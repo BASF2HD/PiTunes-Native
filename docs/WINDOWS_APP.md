@@ -39,9 +39,16 @@ Pass `--music-folder <path>` to open a particular library, or use
 The Linux and Raspberry Pi builds still default to their existing API,
 scanner, MPD and ALSA. Their images have no local backend dependency.
 
-The Windows app focuses on local albums, song browsing/search, embedded/folder
-artwork, and playback. Playlists, favourites, radio, and full artist browsing
-remain feature-parity work. The monitor reports Windows CPU,
+The Windows app supports local albums, songs, artist browsing, artwork and
+playback. It stores favourites, ordered regular playlists and saved stations
+in the standalone SQLite database. The scanner keeps those tables during
+rescans. More → Find internet radio uses the HTTPS Radio Browser directory.
+Supported HTTP(S) streams decode on a Media Foundation worker and play
+through the selected WASAPI output. Windows 7 directory TLS and live station
+codec compatibility still require physical tests.
+
+Smart playlist rules and import, full collection editing and appliance-only
+features remain parity work. The monitor reports Windows CPU,
 physical RAM, process working set, uptime and actual CoverFlow frame timing.
 Windows-specific temperature, per-core and disk metrics are not supplied.
 

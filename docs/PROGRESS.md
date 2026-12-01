@@ -692,3 +692,22 @@ under no-recommends and subsequent build-tool autoremove. Debian Bookworm's
 i386 libgl1-mesa-dri file list includes i915_dri.so. Linux CPU/memory capability
 sampling uses bounded local proc reads. Regression fixtures cover software
 renderer detection and preserve eligibility for Intel GMA, V3D and Mali names.
+
+## Atom image and Windows standalone collections
+
+The i386 image from 07fa2f0 built in Actions run 46534030972. Its package
+manifest contains libgl1-mesa-dri, libglx-mesa0 and libegl-mesa0 at
+22.3.6-1+deb12u2. Run 46726964670 passed 1 GiB BIOS/offline and IA32 UEFI boot,
+USB WAV and detected ALSA playback, remote web assets, and MPD operation after
+display failure. Performance and audio quality were outside that VM test.
+Verified the public download against the artifact and image hashes. Prepared
+an owner-local derivative with BCM4312 firmware and verified firmware
+readback, raw image checksum, and compressed image round-trip. Physical Wi-Fi,
+ALSA, hardware acceleration, CPU and RAM measurements remain unverified.
+
+Windows standalone collections at dd46cb0 use SQLite persistence, a bounded
+radio directory request, and a bounded PCM ring buffer fed by an independent
+Media Foundation worker. WASAPI still owns audio output. Both Windows
+architectures passed the standalone persistence, loopback HTTP radio decoding,
+native pointer input and packaging checks in run 46747866970. Native Linux
+CI and cross-architecture package checks passed in run 46747867094.
