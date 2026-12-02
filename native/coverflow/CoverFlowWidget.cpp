@@ -298,12 +298,12 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
     m_timer.setSingleShot(true);
     setAnimationMode(AnimationMode::Full);
     connect(&m_timer, &QTimer::timeout, this, [this] {
-        sampleMotion();
+        const bool stillMoving = isVisible() && stepMotion();
         if (qRound(m_visualPosition) != m_captionRow) {
             updateCaption();
             prefetch();
         }
-        if (m_seconds >= coverMoveDuration || !isVisible()) {
+        if (!stillMoving) {
             settle();
             emit navigationSettled();
         } else {
@@ -334,9 +334,7 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
     });
     connect(model, &LibraryModel::pageLoaded, this, [this] { requestRepaint(); });
     connect(model, &LibraryModel::error, this, [this](const QString &) { requestRepaint(); });
-    connect(artwork, &ArtworkCache::ready, this, [this](const QString &key) {
-        m_sides.remove(key + 'L');
-        m_sides.remove(key + 'R');
+    connect(artwork, &ArtworkCache::ready, this, [this](const QString &) {
         if (animating()) return;
         requestRepaint();
         emit artworkBackdropChanged();
@@ -405,28 +403,46 @@ QPair<int, int> CoverFlowWidget::visibleRows(double position) const {
     return {qMax(0, int(std::ceil(position - reach))),
             qMin(m_model->rowCount() - 1, int(std::floor(position + reach)))};
 }
+int CoverFlowWidget::activeWindowRadius() const {
+    const double halfViewport = width() / (2. * coverSize());
+    const int screenReach = int(std::ceil(coverReach(halfViewport)));
+    const int cacheReach = (m_artwork->prefetchCapacity() - 1) / 2;
+    return qMax(coverActiveWindowRadius, qMin(screenReach + coverFadeSlots, cacheReach));
+}
 void CoverFlowWidget::select(int index, bool animate) {
     index = qBound(0, index, qMax(0, m_model->rowCount() - 1));
     const bool moving = animate && !reducedMotion() && isVisible();
     if (index == m_target && (moving || !animating())) return;
-    if (animating()) sampleMotion();
     const bool changed = m_target != index;
+    const int prevTarget = m_target;
     if (moving) {
-        // Retarget each cover from its current pose, as in the NaviGlassPlayer
-        // renderer. Retain a bounded window around both ends of the move.
-        QHash<int, CoverPose> from;
-        for (const double centre : {m_visualPosition, double(index)}) {
-            const auto [first, last] = visibleRows(centre);
-            for (int row = first; row <= last; ++row) from.insert(row, poseAt(row));
+        // Exact Apple iTunes 10.7 in-flight retargeting: preserve live poses of
+        // all active covers and spawn newly entering covers at their clamped
+        // previous-slot edge so rapid sweeps redirect without jumping.
+        const int radius = activeWindowRadius();
+        const int count = m_model->rowCount();
+        if (!m_moving) {
+            const int prevLo = qMax(0, prevTarget - radius);
+            const int prevHi = qMin(count - 1, prevTarget + radius);
+            for (int row = prevLo; row <= prevHi; ++row) {
+                if (!m_poses.contains(row)) m_poses.insert(row, coverPose(row - prevTarget));
+            }
         }
-        m_startPoses = std::move(from);
-        m_startPosition = m_visualPosition;
-        m_seconds = 0.;
+        const int lo = qMax(0, index - radius);
+        const int hi = qMin(count - 1, index + radius);
+        for (int row = lo; row <= hi; ++row) {
+            if (!m_poses.contains(row)) {
+                const int clampedPrevRel = qBound(-radius, row - prevTarget, radius);
+                m_poses.insert(row, coverPose(clampedPrevRel));
+            }
+        }
         m_target = index;
-        m_clock.restart();
         if (!animating()) {
             m_displayFps = screenMaxFps();
             m_moving = true;
+            m_firstAnimFrame = true;
+            m_dtSmooth = coverAnimDtInitialSec;
+            m_clock.restart();
             m_timer.start(0);
             if (m_sampleFrames) m_activeFrameWindow.start();
         }
@@ -438,13 +454,44 @@ void CoverFlowWidget::select(int index, bool animate) {
     if (changed) emit selectionChanged(index);
 }
 CoverPose CoverFlowWidget::poseAt(int row) const {
-    const auto to = coverPose(row - m_target);
-    if (!animating()) return to;
-    return animateCover(m_startPoses.value(row, coverPose(row - m_startPosition)), to, m_seconds);
+    if (m_moving) {
+        const auto found = m_poses.constFind(row);
+        if (found != m_poses.cend()) return found.value();
+    }
+    return coverPose(row - m_target);
 }
-void CoverFlowWidget::sampleMotion() {
-    m_seconds = m_clock.nsecsElapsed() / 1.e9;
-    m_visualPosition = m_startPosition + (m_target - m_startPosition) * coverMoveProgress(m_seconds);
+bool CoverFlowWidget::stepMotion() {
+    const double dtRaw = m_clock.nsecsElapsed() / 1.e9;
+    m_clock.restart();
+    m_dtSmooth = smoothCoverDelta(m_dtSmooth, dtRaw, m_firstAnimFrame);
+    m_firstAnimFrame = false;
+
+    const double pixels = coverSize();
+    const int radius = activeWindowRadius();
+    bool stillMoving = false;
+
+    for (auto it = m_poses.begin(); it != m_poses.end();) {
+        const int row = it.key();
+        const int rel = row - m_target;
+        const int clampedRel = qBound(-(radius + 1), rel, radius + 1);
+        const CoverPose target = coverPose(clampedRel);
+        if (stepCoverPose(it.value(), target, m_dtSmooth, pixels)) {
+            stillMoving = true;
+            ++it;
+        } else if (std::abs(rel) > radius) {
+            it = m_poses.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    const double tScaled = m_dtSmooth * coverAnimRateHz;
+    const double decayVisual = std::pow(
+        std::abs(m_visualPosition - m_target) <= 0.03 ? coverAnimDecayNear : coverAnimDecayFar,
+        tScaled);
+    m_visualPosition = m_visualPosition * decayVisual + m_target * (1.0 - decayVisual);
+    if (!stillMoving) m_visualPosition = m_target;
+    return stillMoving;
 }
 void CoverFlowWidget::settle() {
     if (m_activeFrameWindow.isValid()) {
@@ -453,7 +500,9 @@ void CoverFlowWidget::settle() {
     }
     m_timer.stop();
     m_moving = m_framePending = false;
-    m_startPoses.clear();
+    m_firstAnimFrame = true;
+    m_dtSmooth = coverAnimDtInitialSec;
+    m_poses.clear();
     m_visualPosition = m_target;
     updateCaption();
     prefetch();
@@ -712,17 +761,30 @@ void CoverFlowWidget::paintDirect3d() {
     QSet<int> rows;
     const auto range = visibleRows(m_visualPosition);
     for (int row = range.first; row <= range.second; ++row) rows.insert(row);
-    for (auto it = m_startPoses.cbegin(); it != m_startPoses.cend(); ++it) rows.insert(it.key());
-    QList<int> ordered = rows.values();
-    std::sort(ordered.begin(), ordered.end(), [this](int a, int b) {
-        const double da = std::abs(a - m_visualPosition), db = std::abs(b - m_visualPosition);
-        return da != db ? da > db : a < b;
+    for (auto it = m_poses.cbegin(); it != m_poses.cend(); ++it) rows.insert(it.key());
+    struct OrderedRow {
+        int row;
+        CoverPose pose;
+        double edgeFade;
+    };
+    QVector<OrderedRow> ordered;
+    ordered.reserve(rows.size());
+    for (int row : rows) {
+        const auto pose = poseAt(row);
+        const double edgeFade = coverEdgeFade(pose.x);
+        if (edgeFade <= 0.001) continue;
+        ordered.append({row, pose, edgeFade});
+    }
+    const double centerDepth = poseAt(m_target).depth;
+    std::sort(ordered.begin(), ordered.end(), [this, centerDepth](const OrderedRow &a, const OrderedRow &b) {
+        return coverDrawsBehind(a.row, a.pose, b.row, b.pose, m_target, centerDepth);
     });
     m_hits.clear();
-    for (int row : ordered) {
+    for (const auto &entry : ordered) {
+        const int row = entry.row;
         const auto *album = m_model->album(row);
         if (!album) continue;
-        auto quads = projectCover(poseAt(row), coverSize(), {width() * .5, coverTop()});
+        auto quads = projectCover(entry.pose, coverSize(), {width() * .5, coverTop()});
         if (!quads.face.boundingRect().intersects(QRectF(rect())) &&
             !quads.reflection.boundingRect().intersects(QRectF(rect()))) continue;
         m_hits.append({row, quads.face});
@@ -751,7 +813,7 @@ void CoverFlowWidget::paintDirect3d() {
         }
         QTransform scale;
         scale.scale(dpr, dpr);
-        cards.append({images.size(), scale.map(quads.face), scale.map(quads.reflection)});
+        cards.append({images.size(), scale.map(quads.face), scale.map(quads.reflection), false, float(entry.edgeFade)});
         images.append(image);
     }
     const auto area = captionRect();
@@ -835,6 +897,7 @@ void CoverFlowWidget::repaintMotion() {
 
 const CoverFlowWidget::SideTexture *CoverFlowWidget::sideTexture(const QString &key, const Artwork &art,
                                                                const CoverPose &pose, double size, double dpr) const {
+    if (m_glViewport) return nullptr;
     auto side = coverPose(pose.yaw < 0 ? -1. : 1.);
     if (pose.depth != side.depth || pose.yaw != side.yaw) return nullptr;
     if (size != m_sideSize || dpr != m_sideDpr) {
@@ -842,12 +905,15 @@ const CoverFlowWidget::SideTexture *CoverFlowWidget::sideTexture(const QString &
         m_sideSize = size;
         m_sideDpr = dpr;
     }
-    const auto cacheKey = key + (pose.yaw < 0 ? 'L' : 'R');
-    if (const auto *cached = m_sides.object(cacheKey)) return cached;
+    const auto cacheKey = key + (pose.yaw < 0 ? 'L' : 'R') + QString::number(qRound(pose.x * 1000.));
+    if (const auto *cached = m_sides.object(cacheKey)) {
+        if (cached->coverKey == art.cover.cacheKey()) return cached;
+    }
     if (animating()) return nullptr;
-    side.x = 0.;
+    side.x = pose.x;
     const auto polygons = projectCover(side, size, {});
     auto texture = std::make_unique<SideTexture>();
+    texture->coverKey = art.cover.cacheKey();
     const auto project = [dpr](const QImage &source, QPolygonF quad, QPoint &position) {
         if (source.isNull()) return QImage();
         const auto bounds = quad.boundingRect().toAlignedRect();
@@ -893,26 +959,27 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
         CoverQuads quads;
         const Album *album;
         const Artwork *art;
+        double edgeFade;
     };
     QVarLengthArray<Card, 48> cards;
     const auto addCard = [&](int row) {
         const auto *album = m_model->album(row);
         if (!album) return;
         const auto pose = poseAt(row);
+        const double edgeFade = coverEdgeFade(pose.x);
+        if (edgeFade <= 0.001) return;
         auto quads = projectCover(pose, size, origin);
         if (!quads.face.boundingRect().intersects(QRectF(rect())) &&
             !quads.reflection.boundingRect().intersects(QRectF(rect()))) return;
-        cards.append({row, pose, std::move(quads), album, m_artwork->find(album->artUrl)});
+        cards.append({row, pose, std::move(quads), album, m_artwork->find(album->artUrl), edgeFade});
     };
     for (int row = first; row <= last; ++row) addCard(row);
-    for (auto it = m_startPoses.cbegin(); it != m_startPoses.cend(); ++it) {
+    for (auto it = m_poses.cbegin(); it != m_poses.cend(); ++it) {
         if (it.key() < first || it.key() > last) addCard(it.key());
     }
-    std::sort(cards.begin(), cards.end(), [this](const Card &a, const Card &b) {
-        const auto distanceA = std::abs(a.row - m_visualPosition);
-        const auto distanceB = std::abs(b.row - m_visualPosition);
-        if (distanceA != distanceB) return distanceA > distanceB;
-        return a.row < b.row;
+    const double centerDepth = poseAt(m_target).depth;
+    std::sort(cards.begin(), cards.end(), [this, centerDepth](const Card &a, const Card &b) {
+        return coverDrawsBehind(a.row, a.pose, b.row, b.pose, m_target, centerDepth);
     });
 
     // Mask neighbouring reflections back to front. Paint covers in a separate
@@ -933,7 +1000,8 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
             const auto &card = cards[index];
             const auto &poly = reflected ? card.quads.reflection : card.quads.face;
             clips[index] = QRegion(poly.boundingRect().toAlignedRect().intersected(rect())).subtracted(blocked);
-            const bool opaque = reflected || !card.art || !card.art->cover.hasAlphaChannel();
+            const bool opaque = card.edgeFade >= 0.999 &&
+                (reflected || !card.art || !card.art->cover.hasAlphaChannel());
             if (opaque) blocked += opaqueInterior(poly);
         }
         for (int index = 0; index < cards.size(); ++index) {
@@ -942,9 +1010,11 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
             if (clipOverlaps && clips[index].isEmpty()) continue;
             const bool clipped = clipOverlaps &&
                 clips[index] != QRegion(poly.boundingRect().toAlignedRect().intersected(rect()));
-            if (clipped) {
+            const bool faded = card.edgeFade < 0.999;
+            if (clipped || faded) {
                 painter.save();
-                painter.setClipRegion(clips[index], Qt::IntersectClip);
+                if (clipped) painter.setClipRegion(clips[index], Qt::IntersectClip);
+                if (faded) painter.setOpacity(painter.opacity() * card.edgeFade);
             }
             const bool useMotionArt = normalTarget && animating() && !m_glViewport;
             const auto *image = card.art
@@ -958,8 +1028,7 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                 painter.drawPolygon(poly);
             }
             if (const auto *side = cached(card)) {
-                const auto position = origin + QPointF(card.pose.x * size, 0.);
-                painter.drawImage(position + (reflected ? side->reflectionOffset : side->offset),
+                painter.drawImage(origin + (reflected ? side->reflectionOffset : side->offset),
                                   reflected ? side->reflection : side->face);
             } else if (image && !image->isNull()) {
                 auto *scratch = useMotionArt && devicePixelRatioF() == 1. ? &m_motionProjection : nullptr;
@@ -974,7 +1043,7 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                                      Qt::AlignCenter | Qt::TextWordWrap, card.album->title);
                 }
             }
-            if (clipped) painter.restore();
+            if (clipped || faded) painter.restore();
         }
     };
     QElapsedTimer layers;

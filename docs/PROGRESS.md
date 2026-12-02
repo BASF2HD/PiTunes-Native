@@ -711,3 +711,21 @@ Media Foundation worker. WASAPI still owns audio output. Both Windows
 architectures passed the standalone persistence, loopback HTTP radio decoding,
 native pointer input and packaging checks in run 46747866970. Native Linux
 CI and cross-architecture package checks passed in run 46747867094.
+
+## Validated iTunes 10.7 CoverFlow geometry and dual-rate animation
+
+Ported the validated Apple iTunes 10.7 CoverFlow perspective geometry, dual-rate
+exponential animation, stack-safe outside-in painter's order, and extreme
+outer-edge fade from NaviGlassPlayer without modifying other settings, chrome,
+or audio/backend behavior. Covers now project with true 3D perspective at +/-60
+degrees (97% outer front height, ~66.8% inner height, ~60.1% visible width on
+slot +/-1, ~13.9% side step, 54% horizon, seamless reflection join). Per-cover
+motion uses 8-sample EMA frame smoothing (dt_0 = 0.033 s) with fast yaw decay
+(0.4^(15*dt)) and dual-regime spatial x/depth decay (0.7^(15*dt) above 5 px,
+0.4^(15*dt) within 5 px), preserving in-flight poses across rapid sweeps and
+stopping timers completely at rest. Both QPainter/OpenGL and Windows Direct3D
+(D3dShelf) share `coverDrawsBehind()` and `coverEdgeFade()`, eliminating cover
+order inversions on fast multi-album jumps while keeping visible side stacks
+bright. All 49 native tests passed in both Debug and Release on macOS arm64,
+and the updated standalone app was verified locally before triggering Windows
+and bootable disk image builds.

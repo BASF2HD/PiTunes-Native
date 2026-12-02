@@ -270,12 +270,14 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
             if (reflected && card.reflection.isEmpty()) continue;
             device->SetRenderState(D3DRS_SRCBLEND, card.overlay ? D3DBLEND_ONE : D3DBLEND_SRCALPHA);
             const auto &texture = d->textures.at(art.at(card.art).cacheKey());
+            const float fade = card.overlay ? 1.f : std::clamp(card.brightness, 0.f, 1.f);
+            const auto lit = [fade](int base) { return int(base * fade + .5f); };
             Vertex vertices[18];
             if (reflected) {
-                band(vertices, card.reflection, 0.f, .40f, 95, 78, true, texture.scaleU, texture.scaleV);
-                band(vertices + 6, card.reflection, .40f, .66f, 78, 61, true, texture.scaleU, texture.scaleV);
-                band(vertices + 12, card.reflection, .66f, 1.f, 61, 0, true, texture.scaleU, texture.scaleV);
-            } else band(vertices, card.face, 0.f, 1.f, 255, 255, false, texture.scaleU, texture.scaleV);
+                band(vertices, card.reflection, 0.f, .40f, lit(95), lit(78), true, texture.scaleU, texture.scaleV);
+                band(vertices + 6, card.reflection, .40f, .66f, lit(78), lit(61), true, texture.scaleU, texture.scaleV);
+                band(vertices + 12, card.reflection, .66f, 1.f, lit(61), 0, true, texture.scaleU, texture.scaleV);
+            } else band(vertices, card.face, 0.f, 1.f, lit(255), lit(255), false, texture.scaleU, texture.scaleV);
             if (!check(device->SetTexture(0, d->textures.at(art.at(card.art).cacheKey()).object.ptr)) ||
                 !check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, reflected ? 6 : 2, vertices, sizeof(Vertex)))) {
                 ok = false;

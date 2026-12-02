@@ -1325,6 +1325,60 @@ private slots:
         QCOMPARE(retarget.depth, departure.depth);
         QCOMPARE(projectCover(retarget, 100., {}).face, projectCover(departure, 100., {}).face);
     }
+    void dualRateAnimationAndStackSafeOrder() {
+        // Verify normalized iTunes 10.7 side geometry: 60 deg yaw, 97% outer front
+        // height (no upward stretch above centre top), ~66.8% inner edge height.
+        const auto centre = projectCover(coverPose(0.), 100., {});
+        const auto right = projectCover(coverPose(1.), 100., {});
+        const double outerHeight = right.face[2].y() - right.face[1].y();
+        const double innerHeight = right.face[3].y() - right.face[0].y();
+        QVERIFY(qAbs(outerHeight - 97.0) < 0.2);
+        QVERIFY(qAbs(innerHeight - 66.8) < 0.4);
+        QVERIFY(right.face[1].y() > centre.face[1].y());
+        QVERIFY(right.face[2].y() < centre.face[2].y());
+
+        // Dual-rate exponential decay: rotation settles faster than spatial glide,
+        // and both converge cleanly to exact centre target.
+        CoverPose pose = coverPose(1.);
+        const CoverPose target = coverPose(0.);
+        double dtSmooth = coverAnimDtInitialSec;
+        bool moving = true;
+        int frames = 0;
+        for (; frames < 200 && moving; ++frames) {
+            dtSmooth = smoothCoverDelta(dtSmooth, 1. / 60., frames == 0);
+            moving = stepCoverPose(pose, target, dtSmooth, 300.);
+            if (frames == 8) {
+                const double yawFrac = std::abs(pose.yaw) / std::abs(coverPose(1.).yaw);
+                const double xFrac = std::abs(pose.x) / std::abs(coverPose(1.).x);
+                QVERIFY2(yawFrac < xFrac, "Yaw must damp faster than horizontal glide");
+            }
+        }
+        QVERIFY(!moving);
+        QVERIFY(frames >= 15 && frames <= 80);
+        QCOMPARE(pose.x, 0.);
+        QCOMPARE(pose.depth, 0.);
+        QCOMPARE(pose.yaw, 0.);
+
+        // Stack-safe painter's order during a rapid multi-album jump (0 -> 5):
+        // rel=+2 must draw behind rel=+1, rel=+1 must draw behind rel=0,
+        // while an outgoing centre cover closer in depth stays in front until handover.
+        const CoverPose sideNear = coverPose(1.);
+        const CoverPose sideFar = coverPose(2.);
+        const CoverPose incomingCenter{0.3, 0.25, 0.1};
+        const CoverPose outgoingCenter{-0.4, 0.10, -0.3};
+        QVERIFY(coverDrawsBehind(7, sideFar, 6, sideNear, 5, incomingCenter.depth));
+        QVERIFY(coverDrawsBehind(6, sideNear, 5, incomingCenter, 5, incomingCenter.depth));
+        QVERIFY(coverDrawsBehind(5, incomingCenter, 0, outgoingCenter, 5, incomingCenter.depth));
+        const CoverPose recedingCenter{-0.8, 0.35, -0.8};
+        QVERIFY(coverDrawsBehind(0, recedingCenter, 5, incomingCenter, 5, incomingCenter.depth));
+
+        // Gentle outer-edge fade: main visible stack stays at 1.0, far outer slots fade to 0.0.
+        QCOMPARE(coverEdgeFade(coverPose(0.).x), 1.0);
+        QCOMPARE(coverEdgeFade(coverPose(1.).x), 1.0);
+        QCOMPARE(coverEdgeFade(coverPose(5.).x), 1.0);
+        QVERIFY(coverEdgeFade(coverPose(7.).x) > 0.0 && coverEdgeFade(coverPose(7.).x) < 1.0);
+        QCOMPARE(coverEdgeFade(coverPose(9.).x), 0.0);
+    }
     void nearerReflectionHidesItsNeighbour() {
         HttpFixture server;
         server.respond = [](const QByteArray &) {

@@ -80,8 +80,9 @@ protected:
     bool eventFilter(QObject *, QEvent *) override;
 private:
     void prefetch();
-    void sampleMotion();
+    bool stepMotion();
     void settle();
+    int activeWindowRadius() const;
     CoverPose poseAt(int row) const;
     void updateCaption();
     void updateCaptionLayout();
@@ -109,8 +110,10 @@ private:
     QElapsedTimer m_clock, m_frameClock, m_activeFrameWindow, m_startupClock;
     bool m_moving = false, m_framePending = false;
     CoverStartup m_startup;
-    QHash<int, CoverPose> m_startPoses;
-    double m_visualPosition = 0., m_startPosition = 0., m_seconds = 0.;
+    QHash<int, CoverPose> m_poses;
+    double m_visualPosition = 0.;
+    double m_dtSmooth = coverAnimDtInitialSec;
+    bool m_firstAnimFrame = true;
     double m_wheelRemainder = 0;
     int m_target = 0;
     int m_captionRow = -1;
@@ -124,6 +127,7 @@ private:
         QPoint offset;
         QImage face, reflection;
         QPoint reflectionOffset;
+        qint64 coverKey = 0;
     };
     mutable QCache<QString, SideTexture> m_sides;
     mutable QImage m_motionProjection;

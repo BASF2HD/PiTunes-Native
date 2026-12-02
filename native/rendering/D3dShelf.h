@@ -14,6 +14,7 @@ public:
         int art;
         QPolygonF face, reflection;
         bool overlay = false;
+        float brightness = 1.f;
     };
     struct Counters {
         int draws = 0;
