@@ -28,17 +28,20 @@ double perspective(double depth) {
     return focalLength / (focalLength + depth);
 }
 
-double railOffset(double distance) {
+// The side stack keeps the same slot spacing for every slot up to `slots`.
+// Slots 1..coverSideSlots are identical for every viewport; a wider viewport
+// only continues the same uniform stack before the off-stage exit spacing.
+double railOffset(double distance, int slots = coverSideSlots) {
     if (distance <= 0.) return 0.;
     if (distance < 1.) {
         const double t = distance;
         return sideStart * t * t * (3. - 2. * t);
     }
-    if (distance <= double(coverSideSlots)) {
+    if (distance <= double(slots)) {
         return sideStart + (distance - 1.) * sideStep;
     }
-    return sideStart + double(coverSideSlots - 1) * sideStep +
-           (distance - double(coverSideSlots)) * (sideStep + outerExtra);
+    return sideStart + double(slots - 1) * sideStep +
+           (distance - double(slots)) * (sideStep + outerExtra);
 }
 
 double easeOut(double seconds, double duration) {
@@ -52,12 +55,27 @@ double blend(double from, double to, double fraction) {
 } // namespace
 
 CoverPose coverPose(double distance) {
+    return coverPose(distance, coverSideSlots);
+}
+
+CoverPose coverPose(double distance, int sideSlots) {
     if (distance == 0.) return {};
     const double sign = distance < 0. ? -1. : 1.;
     const double absDist = std::abs(distance);
     const double t = std::min(1., absDist);
     const double turn = t * t * (3. - 2. * t);
-    return {sign * railOffset(absDist), turn * sideDepth, sign * turn * sideAngle};
+    return {sign * railOffset(absDist, std::max(coverSideSlots, sideSlots)), turn * sideDepth,
+            sign * turn * sideAngle};
+}
+
+int coverVisibleSideSlots(double halfViewport) {
+    // A settled side cover's outer front edge projects at
+    // (railOffset + 0.5 * cos(sideAngle)) * outerEdgeScale cover widths from the
+    // centre. Return the last uniform stack slot whose outer edge is on screen.
+    const double outerHalfWidth = 0.5 * std::cos(sideAngle);
+    const double fit = 1. + (halfViewport / outerEdgeScale - sideStart - outerHalfWidth) / sideStep;
+    if (!(fit > double(coverSideSlots))) return coverSideSlots;
+    return int(std::min(fit, 512.));
 }
 
 double coverMoveProgress(double seconds) {
@@ -128,6 +146,15 @@ double coverEdgeFade(double poseX) {
     return t * t * (3.0 - 2.0 * t);
 }
 
+double coverEdgeFade(double poseX, int sideSlots) {
+    // Keep the same outer fade band, moved to the end of the longer stack.
+    const int extra = std::max(0, sideSlots - coverSideSlots);
+    if (extra == 0) return coverEdgeFade(poseX);
+    const double shifted = std::abs(poseX) - double(extra) * sideStep;
+    if (shifted <= sideStart) return 1.0;
+    return coverEdgeFade(shifted);
+}
+
 bool coverDrawsBehind(int rowA, const CoverPose &poseA, int rowB, const CoverPose &poseB,
                       int selectedRow, double centerDepth) {
     const int absRelA = std::abs(rowA - selectedRow);
@@ -136,10 +163,17 @@ bool coverDrawsBehind(int rowA, const CoverPose &poseA, int rowB, const CoverPos
     const bool handoverB = absRelB > 0 && poseB.depth < centerDepth - coverFrontHandoverDepthEps;
     if (handoverA != handoverB) return !handoverA;
     if (handoverA && handoverB && poseA.depth != poseB.depth) return poseA.depth > poseB.depth;
-    if (absRelA != absRelB) return absRelA > absRelB;
-    const double distA = std::abs(poseA.x);
-    const double distB = std::abs(poseB.x);
+    // The selected cover stays above every non-handover cover, so a tilted
+    // neighbour never slices across it during a multi-album jump.
+    if ((absRelA == 0) != (absRelB == 0)) return absRelB == 0;
+    // Remaining covers paint outside-in by projected distance from the screen
+    // centre. Settled and single-step order matches slot order. During fast
+    // jumps the target can be many albums ahead of the visible stacks; ranking
+    // by distance to the target would then invert one stack every frame.
+    const double distA = std::abs(poseA.x) * perspective(poseA.depth);
+    const double distB = std::abs(poseB.x) * perspective(poseB.depth);
     if (distA != distB) return distA > distB;
+    if (absRelA != absRelB) return absRelA > absRelB;
     return rowA < rowB;
 }
 

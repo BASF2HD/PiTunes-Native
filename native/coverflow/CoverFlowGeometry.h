@@ -36,6 +36,11 @@ constexpr double coverFrontHandoverDepthEps = 0.008;
 constexpr double coverMoveDuration = .42;
 
 CoverPose coverPose(double distance);
+// Same pose as coverPose(distance) for |distance| <= coverSideSlots. Larger
+// sideSlots continue the uniform side stack to fill a wider viewport.
+CoverPose coverPose(double distance, int sideSlots);
+// Uniform side slots whose outer edge fits within halfViewport cover widths.
+int coverVisibleSideSlots(double halfViewport);
 CoverPose animateCover(const CoverPose &from, const CoverPose &to, double seconds);
 double coverMoveProgress(double seconds);
 
@@ -43,6 +48,7 @@ double smoothCoverDelta(double currentSmooth, double dtRaw, bool firstFrame);
 bool stepCoverPose(CoverPose &pose, const CoverPose &target, double dtSmooth, double coverPixels);
 double coverAlpha(double poseX);
 double coverEdgeFade(double poseX);
+double coverEdgeFade(double poseX, int sideSlots);
 bool coverDrawsBehind(int rowA, const CoverPose &poseA, int rowB, const CoverPose &poseB,
                       int selectedRow, double centerDepth);
 

@@ -49,6 +49,7 @@ public:
     CoverStartup startupTiming() const { return m_startup; }
     bool animating() const { return m_moving; }
     int visibleCoverCount() const;
+    int sideSlots() const;
     quint64 paintCount() const { return m_paints; }
     QRect centreCoverRect() const;
     QRect captionRect() const;

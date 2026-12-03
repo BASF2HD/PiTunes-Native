@@ -729,3 +729,13 @@ order inversions on fast multi-album jumps while keeping visible side stacks
 bright. All 49 native tests passed in both Debug and Release on macOS arm64,
 and the updated standalone app was verified locally before triggering Windows
 and bootable disk image builds.
+
+Expanded the uniform CoverFlow side stack dynamically to fit wider viewports
+(bounded by the artwork cache budget, with Windows scaling the cache up to
+32 MiB from available RAM and Direct3D trimming outermost cards if needed to
+stay inside the GPU texture budget) while keeping slots 1..8, cover geometry,
+and dual-rate animation unchanged. Updated `coverDrawsBehind()` to rank
+non-handover, non-selected covers by projected distance from the screen centre
+so fast multi-album jumps do not invert stack draw order. Added unit tests in
+`NativeTests.cpp` for wide-viewport side slots, edge fade shifting, and
+far-target draw order; CI validation pending push.

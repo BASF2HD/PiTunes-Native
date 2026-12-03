@@ -1213,6 +1213,34 @@ private slots:
         QCOMPARE(widget.visibleCoverCount(), narrowCount);
         QCOMPARE(widget.currentIndex(), 7);
 
+        // With room in the artwork budget, a wide viewport shows more than the
+        // reference eight covers per side and fades only at the screen edge.
+        HttpFixture wideServer;
+        wideServer.respond = [](const QByteArray &) {
+            QByteArray body = R"({"albums":[)";
+            for (int i = 0; i < 50; ++i) {
+                if (i > 0) body += ',';
+                body += QString(R"({"id":"%1","title":"Album %1","artist":"Artist","year":"2026","artUrl":"/api/art?id=%1"})")
+                    .arg(i + 1).toUtf8();
+            }
+            body += R"(],"total":50})";
+            return HttpFixture::Response{body};
+        };
+        ApiClient wideApi(wideServer.url());
+        LibraryModel wideLibrary(&wideApi);
+        wideLibrary.reload();
+        QTRY_COMPARE(wideLibrary.rowCount(), 50);
+        ArtworkCache roomy(&wideApi, 32);
+        CoverFlowWidget wide(&wideLibrary, &roomy);
+        wide.resize(480, 400);
+        wide.select(25, false);
+        QCOMPARE(wide.sideSlots(), coverSideSlots);
+        wide.resize(1440, 400);
+        QVERIFY(wide.sideSlots() > coverSideSlots);
+        QVERIFY(wide.sideSlots() <= (roomy.prefetchCapacity() - 1) / 2);
+        QVERIFY(wide.visibleCoverCount() > 2 * coverSideSlots + 1);
+        QCOMPARE(wide.currentIndex(), 25);
+
     }
     void firstNeighboursTurnAndReflectOnTheSameFloor() {
         const auto centre = projectCover(coverPose(0.), 100., {});
@@ -1378,6 +1406,33 @@ private slots:
         QCOMPARE(coverEdgeFade(coverPose(5.).x), 1.0);
         QVERIFY(coverEdgeFade(coverPose(7.).x) > 0.0 && coverEdgeFade(coverPose(7.).x) < 1.0);
         QCOMPARE(coverEdgeFade(coverPose(9.).x), 0.0);
+
+        // A wider viewport continues the same uniform stack: the reference
+        // slots keep identical poses and the fade band moves to the stack end.
+        for (int slot = -coverSideSlots; slot <= coverSideSlots; ++slot) {
+            const auto reference = coverPose(double(slot));
+            const auto wide = coverPose(double(slot), 14);
+            QCOMPARE(wide.x, reference.x);
+            QCOMPARE(wide.depth, reference.depth);
+            QCOMPARE(wide.yaw, reference.yaw);
+            QCOMPARE(coverEdgeFade(reference.x, coverSideSlots), coverEdgeFade(reference.x));
+        }
+        QVERIFY(qFuzzyCompare(coverPose(10., 14).x - coverPose(9., 14).x,
+                              coverPose(3.).x - coverPose(2.).x));
+        QCOMPARE(coverEdgeFade(coverPose(11., 14).x, 14), 1.0);
+        QVERIFY(coverEdgeFade(coverPose(13., 14).x, 14) > 0.0 && coverEdgeFade(coverPose(13., 14).x, 14) < 1.0);
+        QCOMPARE(coverEdgeFade(coverPose(13., 14).x, 14), coverEdgeFade(coverPose(7.).x));
+        QCOMPARE(coverEdgeFade(coverPose(15., 14).x, 14), 0.0);
+        QCOMPARE(coverVisibleSideSlots(1.0), coverSideSlots);
+        QVERIFY(coverVisibleSideSlots(3.0) >= 13);
+        QVERIFY(coverVisibleSideSlots(4.0) > coverVisibleSideSlots(3.0));
+
+        // Fast jump far beyond the visible stacks (target row 30): a right-stack
+        // inner cover must still paint over the outer cover beside it.
+        const CoverPose farTarget = coverPose(double(coverActiveWindowRadius + 1));
+        QVERIFY(coverDrawsBehind(12, coverPose(2.), 11, coverPose(1.), 30, farTarget.depth));
+        QVERIFY(coverDrawsBehind(9, coverPose(-2.), 10, coverPose(-1.), 30, farTarget.depth));
+        QVERIFY(!coverDrawsBehind(11, coverPose(1.), 12, coverPose(2.), 30, farTarget.depth));
     }
     void nearerReflectionHidesItsNeighbour() {
         HttpFixture server;

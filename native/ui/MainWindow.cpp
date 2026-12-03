@@ -7,6 +7,7 @@
 #include "FrostedSurface.h"
 #include "MediaInfoPanel.h"
 #include "RadioDialog.h"
+#include "rendering/HardwareCapabilities.h"
 #include <QActionGroup>
 #include <QApplication>
 #include <QComboBox>
@@ -51,6 +52,12 @@ int playerArtworkBudgetMiB() {
             return qBound(12, availableKiB / (24 * 1024), 24);
         }
     }
+#elif defined(Q_OS_WIN)
+    // Desktop windows are often wide enough for well over the reference eight
+    // covers per side. Size the cache from available physical memory so the
+    // viewport-fitted stack stays resident (about 0.8 MiB per 320 px cover).
+    const double available = systemCapabilities().value("availableMemoryBytes").toDouble();
+    if (available > 0) return qBound(12, int(available / (16. * 1024. * 1024.)), 32);
 #endif
     return 12;
 }
