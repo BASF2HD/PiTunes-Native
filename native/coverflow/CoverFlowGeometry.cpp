@@ -28,20 +28,20 @@ double perspective(double depth) {
     return focalLength / (focalLength + depth);
 }
 
-// The side stack keeps the same slot spacing for every slot up to `slots`.
+// The side stack keeps the same slot spacing for every slot up to `stackSlots`.
 // Slots 1..coverSideSlots are identical for every viewport; a wider viewport
 // only continues the same uniform stack before the off-stage exit spacing.
-double railOffset(double distance, int slots = coverSideSlots) {
+double railOffset(double distance, int stackSlots = coverSideSlots) {
     if (distance <= 0.) return 0.;
     if (distance < 1.) {
         const double t = distance;
         return sideStart * t * t * (3. - 2. * t);
     }
-    if (distance <= double(slots)) {
+    if (distance <= double(stackSlots)) {
         return sideStart + (distance - 1.) * sideStep;
     }
-    return sideStart + double(slots - 1) * sideStep +
-           (distance - double(slots)) * (sideStep + outerExtra);
+    return sideStart + double(stackSlots - 1) * sideStep +
+           (distance - double(stackSlots)) * (sideStep + outerExtra);
 }
 
 double easeOut(double seconds, double duration) {

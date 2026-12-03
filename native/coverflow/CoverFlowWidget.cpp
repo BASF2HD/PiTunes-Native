@@ -342,10 +342,10 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
 }
 int CoverFlowWidget::visibleCoverCount() const {
     const auto [first, last] = visibleRows(m_visualPosition);
-    const int slots = sideSlots();
+    const int stackSlots = sideSlots();
     int count = 0;
     for (int row = first; row <= last; ++row) {
-        if (coverEdgeFade(poseAt(row).x, slots) > 0.001) ++count;
+        if (coverEdgeFade(poseAt(row).x, stackSlots) > 0.001) ++count;
     }
     return count;
 }
@@ -434,13 +434,13 @@ void CoverFlowWidget::select(int index, bool animate) {
         // all active covers and spawn newly entering covers at their clamped
         // previous-slot edge so rapid sweeps redirect without jumping.
         const int radius = activeWindowRadius();
-        const int slots = sideSlots();
+        const int stackSlots = sideSlots();
         const int count = m_model->rowCount();
         if (!m_moving) {
             const int prevLo = qMax(0, prevTarget - radius);
             const int prevHi = qMin(count - 1, prevTarget + radius);
             for (int row = prevLo; row <= prevHi; ++row) {
-                if (!m_poses.contains(row)) m_poses.insert(row, coverPose(row - prevTarget, slots));
+                if (!m_poses.contains(row)) m_poses.insert(row, coverPose(row - prevTarget, stackSlots));
             }
         }
         const int lo = qMax(0, index - radius);
@@ -448,7 +448,7 @@ void CoverFlowWidget::select(int index, bool animate) {
         for (int row = lo; row <= hi; ++row) {
             if (!m_poses.contains(row)) {
                 const int clampedPrevRel = qBound(-radius, row - prevTarget, radius);
-                m_poses.insert(row, coverPose(clampedPrevRel, slots));
+                m_poses.insert(row, coverPose(clampedPrevRel, stackSlots));
             }
         }
         m_target = index;
@@ -483,14 +483,14 @@ bool CoverFlowWidget::stepMotion() {
 
     const double pixels = coverSize();
     const int radius = activeWindowRadius();
-    const int slots = sideSlots();
+    const int stackSlots = sideSlots();
     bool stillMoving = false;
 
     for (auto it = m_poses.begin(); it != m_poses.end();) {
         const int row = it.key();
         const int rel = row - m_target;
         const int clampedRel = qBound(-(radius + 1), rel, radius + 1);
-        const CoverPose target = coverPose(clampedRel, slots);
+        const CoverPose target = coverPose(clampedRel, stackSlots);
         if (stepCoverPose(it.value(), target, m_dtSmooth, pixels)) {
             stillMoving = true;
             ++it;
@@ -785,10 +785,10 @@ void CoverFlowWidget::paintDirect3d() {
     };
     QVector<OrderedRow> ordered;
     ordered.reserve(rows.size());
-    const int slots = sideSlots();
+    const int stackSlots = sideSlots();
     for (int row : rows) {
         const auto pose = poseAt(row);
-        const double edgeFade = coverEdgeFade(pose.x, slots);
+        const double edgeFade = coverEdgeFade(pose.x, stackSlots);
         if (edgeFade <= 0.001) continue;
         ordered.append({row, pose, edgeFade});
     }
@@ -1002,12 +1002,12 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
         double edgeFade;
     };
     QVarLengthArray<Card, 48> cards;
-    const int slots = sideSlots();
+    const int stackSlots = sideSlots();
     const auto addCard = [&](int row) {
         const auto *album = m_model->album(row);
         if (!album) return;
         const auto pose = poseAt(row);
-        const double edgeFade = coverEdgeFade(pose.x, slots);
+        const double edgeFade = coverEdgeFade(pose.x, stackSlots);
         if (edgeFade <= 0.001) return;
         auto quads = projectCover(pose, size, origin);
         if (!quads.face.boundingRect().intersects(QRectF(rect())) &&
