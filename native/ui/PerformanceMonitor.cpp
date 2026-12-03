@@ -378,7 +378,7 @@ void PerformanceMonitor::refresh() {
     const auto temp = sample.temp > -273.15 ? number(sample.temp) + " °C" : QString("n/a");
     QString display = "CPU " + cpu + "  RAM " + memory + "  " + frames + "  CPU " + temp;
     if (detailed) {
-        display = "CPU " + cpu;
+        display = "System CPU " + cpu;
         for (int i = 1; i < sample.cpu.size() && i <= 32; ++i) {
             if ((i - 1) % 4 == 0) display += '\n';
             display += QString("  %1: %2").arg(i - 1).arg(formatMetric(sample.cpu[i], "%", 0));

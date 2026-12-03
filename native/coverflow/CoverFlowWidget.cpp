@@ -169,13 +169,34 @@ public:
     QPaintEngine *paintEngine() const override { return nullptr; }
 protected:
     void paintEvent(QPaintEvent *) override { m_paint(); }
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        if (const auto hwnd = reinterpret_cast<HWND>(winId())) {
+            const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if (!(exStyle & WS_EX_TRANSPARENT))
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
+        }
+    }
     bool nativeEvent(const QByteArray &type, void *message, long *result) override {
         const auto *event = static_cast<MSG *>(message);
         // Qt's attribute excludes this widget from Qt hit testing. The native
-        // child HWND also needs to pass OS hit testing to its underlying window.
+        // child HWND also needs to pass OS hit testing and precision touchpad
+        // wheel/gesture messages to the top-level window so sibling overlays
+        // (TrackDrawer) and CoverFlowWidget receive them reliably.
         if (event->message == WM_NCHITTEST) {
             *result = HTTRANSPARENT;
             return true;
+        }
+        if (event->message == WM_MOUSEWHEEL || event->message == 0x020E /* WM_MOUSEHWHEEL */ ||
+            event->message == 0x025E /* WM_POINTERWHEEL */ || event->message == 0x025F /* WM_POINTERHWHEEL */ ||
+            event->message == 0x0119 /* WM_GESTURE */) {
+            if (auto *top = window()) {
+                const auto topHwnd = reinterpret_cast<HWND>(top->winId());
+                if (topHwnd && topHwnd != event->hwnd) {
+                    *result = SendMessageW(topHwnd, event->message, event->wParam, event->lParam);
+                    return true;
+                }
+            }
         }
         return QWidget::nativeEvent(type, message, result);
     }
@@ -313,13 +334,23 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
         repaintMotion();
     });
     m_wheelIdle.setSingleShot(true);
-    m_wheelIdle.setInterval(140);
-    connect(&m_wheelIdle, &QTimer::timeout, this, [this] { m_wheelRemainder = 0.; m_wheelAxis = 0; });
+    m_wheelIdle.setInterval(200);
+    connect(&m_wheelIdle, &QTimer::timeout, this, [this] {
+        if (m_wheelPrecisionAngle && !m_wheelMovedInGesture && std::abs(m_wheelRemainder) >= 0.30) {
+            select(m_target + (m_wheelRemainder > 0. ? 1 : -1));
+        }
+        m_wheelRemainder = 0.;
+        m_wheelAxis = 0;
+        m_wheelMovedInGesture = false;
+        m_wheelPrecisionAngle = false;
+    });
     connect(model, &QAbstractItemModel::modelReset, this, [this] {
         m_wheelIdle.stop();
         m_target = 0;
         m_wheelRemainder = 0.;
         m_wheelAxis = 0;
+        m_wheelMovedInGesture = false;
+        m_wheelPrecisionAngle = false;
         settle();
         requestRepaint();
     });
@@ -466,7 +497,10 @@ void CoverFlowWidget::select(int index, bool animate) {
         settle();
         requestRepaint();
     }
-    if (changed) emit selectionChanged(index);
+    if (changed) {
+        prefetch();
+        emit selectionChanged(index);
+    }
 }
 CoverPose CoverFlowWidget::poseAt(int row) const {
     if (m_moving) {
@@ -1107,26 +1141,48 @@ void CoverFlowWidget::keyPressEvent(QKeyEvent *e) {
     else QWidget::keyPressEvent(e);
 }
 void CoverFlowWidget::wheelEvent(QWheelEvent *e) {
-    if (e->phase() == Qt::ScrollBegin || e->phase() == Qt::ScrollEnd) {
+    if (e->phase() == Qt::ScrollBegin) {
         m_wheelRemainder = 0.;
         m_wheelAxis = 0;
-    }
-    if (e->phase() == Qt::ScrollEnd && e->pixelDelta().isNull()) {
-        e->accept();
-        return;
+        m_wheelMovedInGesture = false;
+        m_wheelPrecisionAngle = false;
+    } else if (e->phase() == Qt::ScrollEnd) {
+        if (!m_wheelMovedInGesture && std::abs(m_wheelRemainder) >= 0.30) {
+            select(m_target + (m_wheelRemainder > 0. ? 1 : -1));
+        }
+        m_wheelRemainder = 0.;
+        m_wheelAxis = 0;
+        m_wheelMovedInGesture = false;
+        m_wheelPrecisionAngle = false;
+        if (e->pixelDelta().isNull()) {
+            e->accept();
+            return;
+        }
     }
     const bool pixelScroll = !e->pixelDelta().isNull();
     const auto delta = pixelScroll ? e->pixelDelta() : e->angleDelta();
     const int axis = std::abs(delta.y()) >= std::abs(delta.x()) ? 2 : 1;
-    if (pixelScroll && !m_wheelAxis) m_wheelAxis = axis;
-    const int dominant = (pixelScroll ? m_wheelAxis : axis) == 2 ? delta.y() : delta.x();
+    const int rawDominant = axis == 2 ? delta.y() : delta.x();
+    if (!pixelScroll && rawDominant != 0 && std::abs(rawDominant) < 120) {
+        m_wheelPrecisionAngle = true;
+    }
+    if ((pixelScroll || m_wheelPrecisionAngle) && !m_wheelAxis && rawDominant != 0) {
+        m_wheelAxis = axis;
+    }
+    const int dominant = ((pixelScroll || m_wheelPrecisionAngle) && m_wheelAxis ? m_wheelAxis : axis) == 2
+        ? delta.y() : delta.x();
     // NaviGlassPlayer accumulates whole-cover steps from clamped wheel
-    // packets. A burst updates the destination of the running transition.
-    const double step = pixelScroll ? qBound(-1.2, -dominant * .018, 1.2) : -dominant / 120.;
+    // packets. Precision touchpads on Windows send sub-120 angleDelta packets.
+    const double step = pixelScroll
+        ? qBound(-1.2, -dominant * .018, 1.2)
+        : (m_wheelPrecisionAngle ? qBound(-1.2, -dominant / 60., 1.2) : -dominant / 120.);
     m_wheelRemainder += step;
     const int steps = int(m_wheelRemainder + std::copysign(1.e-9, m_wheelRemainder));
     m_wheelRemainder -= steps;
-    if (steps != 0) select(m_target + steps);
+    if (steps != 0) {
+        m_wheelMovedInGesture = true;
+        select(m_target + steps);
+    }
     if (dominant != 0) m_wheelIdle.start();
     e->accept();
 }

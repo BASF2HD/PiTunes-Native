@@ -27,6 +27,7 @@
 #include <QMouseEvent>
 #include <QPointer>
 #include <QSignalSpy>
+#include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStyleOptionSlider>
@@ -243,7 +244,7 @@ private slots:
             if (slider->accessibleName() == "Playback position") seek = slider;
         QVERIFY(seek);
         QTRY_COMPARE(seek->maximum(), 400);
-        QCOMPARE(seek->width(), window.coverFlow()->centreCoverRect().width());
+        QCOMPARE(seek->width(), qBound(120, qRound(window.coverFlow()->centreCoverRect().width() * 0.58), 260));
         const auto coverCentre = window.coverFlow()->mapToGlobal(window.coverFlow()->centreCoverRect().center()).x();
         QVERIFY(qAbs(seek->mapToGlobal(seek->rect().center()).x() - coverCentre) <= 1);
         QCOMPARE(seek->height(), 24);
@@ -464,7 +465,7 @@ private slots:
         HttpFixture server;
         ApiClient api(server.url());
         SettingsDialog dialog(&api, {});
-        dialog.resize(QSize(650, 490).boundedTo(display - QSize(16, 16)));
+        dialog.resize(QSize(520, 380).boundedTo(display - QSize(16, 16)));
         dialog.open();
         auto *tabs = dialog.findChild<QTabWidget *>();
         auto *keyboard = dialog.findChild<TouchKeyboard *>("settingsKeyboard");
@@ -658,7 +659,9 @@ private slots:
         album->setValue(original.album);
         auto *titleBar = dialog->findChild<QWidget *>("settingsTitleBar");
         auto *close = dialog->findChild<QToolButton *>("settingsClose");
-        QVERIFY(titleBar); QVERIFY(close);
+        auto *grip = dialog->findChild<QWidget *>("settingsSizeGrip");
+        QVERIFY(titleBar); QVERIFY(close); QVERIFY(grip);
+        QVERIFY(dialog->width() <= 520 && dialog->height() <= 380);
         const QPoint start = dialog->pos();
         const QPoint local(45, 14);
         const QPoint global = titleBar->mapToGlobal(local);
@@ -668,6 +671,18 @@ private slots:
         QCoreApplication::sendEvent(titleBar, &press);
         QCoreApplication::sendEvent(titleBar, &move);
         QCOMPARE(dialog->pos(), start + QPoint(42, 23));
+        const QSize beforeResize = dialog->size();
+        const QPoint gripLocal = grip->rect().center();
+        const QPoint gripGlobal = grip->mapToGlobal(gripLocal);
+        QMouseEvent gripPress(QEvent::MouseButtonPress, gripLocal, gripGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent gripMove(QEvent::MouseMove, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
+                             Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent gripRelease(QEvent::MouseButtonRelease, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
+                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(grip, &gripPress);
+        QCoreApplication::sendEvent(grip, &gripMove);
+        QCoreApplication::sendEvent(grip, &gripRelease);
+        QCOMPARE(dialog->size(), beforeResize + QSize(60, 45));
         QTest::mouseClick(close, Qt::LeftButton);
         QTRY_VERIFY(!window.findChild<SettingsDialog *>());
         QCOMPARE(server.requests.size(), 0);
@@ -845,9 +860,17 @@ private slots:
         MainWindow window(server.url());
         window.show();
         QSlider *strip = nullptr;
-        for (auto *slider : window.findChildren<QSlider *>())
+        QSlider *topSeek = nullptr;
+        for (auto *slider : window.findChildren<QSlider *>()) {
             if (slider->accessibleName() == "Browse albums") strip = slider;
-        QVERIFY(strip);
+            if (slider->accessibleName() == "Playback position") topSeek = slider;
+        }
+        QVERIFY(strip && topSeek);
+        const auto footerRows = window.findChildren<QWidget *>("footerRow");
+        QCOMPARE(footerRows.size(), 2);
+        QCOMPARE(footerRows[0]->maximumWidth(), footerRows[1]->maximumWidth());
+        QCOMPARE(footerRows[0]->width(), footerRows[1]->width());
+        QVERIFY(topSeek->width() < window.coverFlow()->centreCoverRect().width());
         QTRY_COMPARE(strip->maximum(), 3);
         QStyleOptionSlider style;
         style.initFrom(strip);
@@ -958,7 +981,16 @@ private slots:
         QVERIFY(playRequest().isEmpty());
         menu->hide();
         QTRY_VERIFY(list->model()->index(0, 0).data(Qt::AccessibleTextRole).toString().endsWith(", Favourite"));
-        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(row.right() - 107, row.center().y()));
+        auto *drawerTitle = drawer->findChild<QLabel *>("drawerTitle");
+        auto *drawerCount = drawer->findChild<QLabel *>("drawerCount");
+        QVERIFY(drawerTitle && drawerCount);
+        QCOMPARE(drawerCount->text(), QString("2 songs"));
+        QVERIFY(drawerCount->y() > drawerTitle->y());
+        for (auto *headerBtn : drawer->findChildren<QPushButton *>()) {
+            QCOMPARE(headerBtn->size(), QSize(24, 24));
+        }
+        // Heart icon sits after TIME and before the three-dots actions button.
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(row.right() - 45, row.center().y()));
         QTRY_VERIFY(second.data(Qt::AccessibleTextRole).toString().endsWith(", Favourite"));
         QVERIFY(playRequest().isEmpty());
         const auto favouriteRequest = [&server] {
@@ -1196,6 +1228,36 @@ private slots:
         QVERIFY(widget.animating());
         QTRY_VERIFY(!widget.animating());
         QCOMPARE(widget.visualPosition(), 11.);
+
+        // Windows Precision Touchpad horizontal WM_MOUSEHWHEEL sends sub-120 angleDelta.x packets with NoScrollPhase.
+        for (int packet = 0; packet < 4; ++packet) {
+            scroll({}, {20, 0}, Qt::NoScrollPhase);
+        }
+        QCOMPARE(widget.currentIndex(), 10);
+        QTRY_VERIFY(!widget.animating());
+        QTest::qWait(220);
+
+        // Two-finger precision touchpad scroll inside TrackDrawer scrolls smoothly per sub-120 packet.
+        QVector<Track> manyTracks;
+        for (int i = 0; i < 20; ++i) {
+            Track t;
+            t.file = QString("album/t%1.flac").arg(i);
+            t.title = QString("Song %1").arg(i + 1);
+            t.trackNumber = i + 1;
+            t.duration = 180;
+            manyTracks.append(t);
+        }
+        TrackDrawer drawer(&widget, "Album", "2024", manyTracks, true);
+        drawer.open();
+        auto *drawerList = drawer.findChild<QListView *>();
+        QVERIFY(drawerList && drawerList->verticalScrollBar());
+        QCOMPARE(drawerList->verticalScrollBar()->value(), 0);
+        for (int packet = 0; packet < 5; ++packet) {
+            QWheelEvent wheel(QPointF(80, 80), drawerList->viewport()->mapToGlobal(QPoint(80, 80)),
+                              QPoint(), QPoint(0, -18), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(drawerList->viewport(), &wheel);
+        }
+        QVERIFY(drawerList->verticalScrollBar()->value() > 50);
     }
     void coverStackFitsViewport() {
         HttpFixture server;

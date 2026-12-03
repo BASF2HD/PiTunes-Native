@@ -21,6 +21,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -43,6 +44,9 @@
 #ifdef Q_OS_MACOS
 #include <CoreAudio/CoreAudio.h>
 #include <QHostAddress>
+#endif
+#ifdef Q_OS_WIN
+#include <windows.h>
 #endif
 
 namespace PiTunes {
@@ -176,6 +180,97 @@ protected:
     }
 };
 
+class SettingsCheckBox final : public QCheckBox {
+public:
+    explicit SettingsCheckBox(const QString &text, QWidget *parent = nullptr) : QCheckBox(text, parent) {
+        setObjectName("settingsCheckBox");
+        setCursor(Qt::PointingHandCursor);
+        setMinimumHeight(24);
+    }
+
+    QSize sizeHint() const override {
+        const QFontMetrics metrics(font());
+        return QSize(18 + 8 + metrics.horizontalAdvance(text()) + 4, qMax(24, metrics.height() + 6));
+    }
+
+protected:
+    bool hitButton(const QPoint &pos) const override { return rect().contains(pos); }
+
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        if (!isEnabled()) painter.setOpacity(0.48);
+        constexpr int boxSize = 17;
+        const int boxY = (height() - boxSize) / 2;
+        const QRectF box(1.0, boxY + 0.5, boxSize, boxSize);
+        const bool hovered = underMouse() || hasFocus();
+        painter.setBrush(isChecked() ? QColor("#e8edf8") : QColor("#1c2230"));
+        painter.setPen(QPen(hovered || isChecked() ? QColor("#ffffff") : QColor("#9aa6bf"), 1.5));
+        painter.drawRoundedRect(box, 3.5, 3.5);
+        if (isChecked()) {
+            QPainterPath tick;
+            tick.moveTo(box.left() + 3.8, box.top() + 9.0);
+            tick.lineTo(box.left() + 7.2, box.top() + 12.4);
+            tick.lineTo(box.left() + 13.4, box.top() + 5.2);
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(QColor("#10141d"), 2.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawPath(tick);
+        }
+        painter.setPen(QColor("#f2f4fb"));
+        const QRect textRect(int(box.right()) + 9, 0, qMax(0, width() - int(box.right()) - 9), height());
+        painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, text());
+    }
+};
+
+class SettingsSizeGrip final : public QWidget {
+public:
+    explicit SettingsSizeGrip(QDialog *dialog) : QWidget(dialog), m_dialog(dialog) {
+        setObjectName("settingsSizeGrip");
+        setAccessibleName("Resize settings");
+        setFixedSize(14, 14);
+        setCursor(Qt::SizeFDiagCursor);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(QColor(154, 166, 191, 175), 1.4, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(width() - 3, height() - 10), QPointF(width() - 10, height() - 3));
+        painter.drawLine(QPointF(width() - 3, height() - 6), QPointF(width() - 6, height() - 3));
+        painter.drawLine(QPointF(width() - 3, height() - 2), QPointF(width() - 2, height() - 3));
+    }
+
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() != Qt::LeftButton) return;
+        m_pressGlobal = event->globalPos();
+        m_startSize = m_dialog->size();
+        auto *window = m_dialog->windowHandle();
+        m_manual = !window || !window->startSystemResize(Qt::RightEdge | Qt::BottomEdge);
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (!m_manual || !(event->buttons() & Qt::LeftButton)) return;
+        const QPoint delta = event->globalPos() - m_pressGlobal;
+        const QSize next(qMax(m_dialog->minimumWidth(), m_startSize.width() + delta.x()),
+                         qMax(m_dialog->minimumHeight(), m_startSize.height() + delta.y()));
+        m_dialog->resize(next);
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        m_manual = false;
+        QWidget::mouseReleaseEvent(event);
+    }
+
+private:
+    QDialog *m_dialog;
+    QPoint m_pressGlobal;
+    QSize m_startSize;
+    bool m_manual = false;
+};
+
 class SettingsTitleBar : public QWidget {
 public:
     explicit SettingsTitleBar(QDialog *dialog) : QWidget(dialog), m_dialog(dialog) {
@@ -257,29 +352,37 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
                                AnimationMode animation, PerformanceMonitor *monitor, bool forceReducedMotion, int animationFrameRate)
     : QDialog(parent) {
     setWindowTitle("Application settings");
+    constexpr QSize defaultSize(520, 380);
+    constexpr QSize minDialogSize(400, 290);
     const auto *screen = parent ? parent->screen() : QGuiApplication::primaryScreen();
     if (screen) {
         const auto available = screen->availableGeometry();
         const auto bounds = parent && parent->isVisible() ? available.intersected(parent->frameGeometry()) : available;
-        const auto size = QSize(650, 490).boundedTo(bounds.size() - QSize(16, 16));
+        const auto maxFit = (bounds.size() - QSize(16, 16)).expandedTo(QSize(300, 240));
+        const auto size = defaultSize.boundedTo(maxFit);
+        setMinimumSize(minDialogSize.boundedTo(size));
         resize(size);
         move(bounds.center() - QPoint(size.width() / 2, size.height() / 2));
-    } else resize(650, 490);
+    } else {
+        setMinimumSize(minDialogSize);
+        resize(defaultSize);
+    }
+    setMouseTracking(true);
     setWindowFlags(windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setObjectName("applicationSettings");
     setStyleSheet(
         "QDialog#applicationSettings { background: transparent; }"
-        "QFrame#settingsSurface { background: #12151d; border: 1px solid #343b49; border-radius: 4px; }"
+        "QFrame#settingsSurface { background: #12151d; border: 1px solid #343b49; border-radius: 6px; }"
         "QWidget#settingsTitleBar, QLabel, QWidget#settingsPage { background: transparent; }"
-        "QLabel#settingsHeading { color: #f2f4fb; font-size: 17px; font-weight: 600; }"
+        "QLabel#settingsHeading { color: #f2f4fb; font-size: 15px; font-weight: 600; }"
         "QTabWidget, QTabBar, QStackedWidget { background: transparent; border: 0; }"
         "QTabWidget::pane { border: 0; background: transparent; }"
         "QTabBar::tab { color: #aeb6c6; background: transparent; border: 0; border-bottom: 2px solid transparent;"
-        "padding: 7px 11px; margin-right: 4px; }"
+        "padding: 5px 9px; margin-right: 3px; font-size: 13px; }"
         "QTabBar::tab:selected { color: white; border-bottom-color: #e0e3ee; }"
         "QTabBar::tab:hover:!selected { color: white; }"
-        "QToolButton#settingsClose { background: #212734; border: 0; border-radius: 14px; }"
+        "QToolButton#settingsClose { background: #212734; border: 0; border-radius: 12px; }"
         "QToolButton#settingsClose:hover, QToolButton#settingsClose:focus { background: #414a5c; }"
         "QLineEdit, QSpinBox, QComboBox, QPushButton { color: white; background: #202631; padding: 4px; "
         "border: 1px solid #404a5c; border-radius: 5px; }"
@@ -293,18 +396,26 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         "QComboBox QAbstractItemView { color: #f4f5fa; background: #202631; border: 1px solid #404a5c;"
         "selection-color: white; selection-background-color: #343d50; outline: 0; padding: 0; }"
         "QComboBox QAbstractItemView::item { min-height: 24px; padding: 0 6px; }"
+        "QCheckBox { color: #f2f4fb; spacing: 8px; background: transparent; }"
+        "QCheckBox::indicator { width: 16px; height: 16px; border: 1.5px solid #9aa6bf; border-radius: 3px; background: #1c2230; }"
+        "QCheckBox::indicator:hover { border-color: #ffffff; }"
+        "QCheckBox::indicator:checked { background: #e8edf8; border-color: #ffffff; }"
         "QPushButton:hover, QPushButton:focus { border-color: #8393b0; }"
         "QPushButton:disabled { color: #8993a5; }");
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     auto *surface = new QFrame(this);
+    m_surface = surface;
     surface->setObjectName("settingsSurface");
+    surface->setMouseTracking(true);
+    surface->installEventFilter(this);
     outer->addWidget(surface);
     auto *layout = new QVBoxLayout(surface);
-    layout->setContentsMargins(15, 11, 15, 15);
+    layout->setContentsMargins(12, 9, 12, 8);
+    layout->setSpacing(6);
     auto *titleBar = new SettingsTitleBar(this);
     auto *titleLayout = new QHBoxLayout(titleBar);
-    titleLayout->setContentsMargins(0, 0, 0, 3);
+    titleLayout->setContentsMargins(2, 0, 0, 2);
     auto *titleText = new QLabel(windowTitle(), titleBar);
     titleText->setObjectName("settingsHeading");
     titleText->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -314,7 +425,8 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     close->setAccessibleName("Close settings");
     close->setToolTip(close->accessibleName());
     close->setIcon(playerIcon(PlayerIcon::Close));
-    close->setFixedSize(28, 28);
+    close->setIconSize(QSize(12, 12));
+    close->setFixedSize(24, 24);
     close->setCursor(Qt::ArrowCursor);
     titleLayout->addWidget(close);
     connect(close, &QToolButton::clicked, this, &QDialog::reject);
@@ -327,7 +439,17 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     const auto comboBox = [tabs](QFormLayout *form) { return new SettingsComboBox(tabs->tabBar(), form->parentWidget()); };
     auto *status = new QLabel(this); status->setWordWrap(true);
     status->setMaximumHeight(status->fontMetrics().lineSpacing() * 2 + 4);
-    layout->addWidget(status);
+    auto *footerRow = new QHBoxLayout;
+    footerRow->setContentsMargins(0, 0, 0, 0);
+    footerRow->setSpacing(6);
+    footerRow->addWidget(status, 1);
+    footerRow->addWidget(new SettingsSizeGrip(this), 0, Qt::AlignBottom | Qt::AlignRight);
+    layout->addLayout(footerRow);
+    m_audioDeviceDebounce.setSingleShot(true);
+    m_audioDeviceDebounce.setInterval(350);
+    connect(&m_audioDeviceDebounce, &QTimer::timeout, this, [this] {
+        if (m_refreshAudio) m_refreshAudio();
+    });
     auto *keyboard = new TouchKeyboard(this); layout->addWidget(keyboard);
     keyboard->setObjectName("settingsKeyboard");
     connect(tabs, &QTabWidget::currentChanged, keyboard, &QWidget::hide);
@@ -732,6 +854,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             }, 20000);
         };
         connect(refreshOutputs, &QPushButton::clicked, this, readOutputs);
+        m_refreshAudio = readOutputs;
         readOutputs();
     };
 #ifdef Q_OS_MACOS
@@ -773,7 +896,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         setupDisplaySettings(system);
 #ifdef Q_OS_WIN
         const QString runKey = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-        auto *startup = new QCheckBox("Start PiTunes Native when I sign in");
+        auto *startup = new SettingsCheckBox("Start PiTunes Native when I sign in", this);
         const QString value = '"' + QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + '"';
         startup->setChecked(QSettings(runKey, QSettings::NativeFormat).value("PiTunes Native").toString() == value);
         system->addRow(startup);
@@ -891,5 +1014,96 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
                 api->post("/api/system/control", {{"action", action}}, result);
         });
     }
+}
+
+Qt::Edges SettingsDialog::hitResizeEdges(const QPoint &pos) const {
+    constexpr int margin = 6;
+    Qt::Edges edges;
+    if (pos.x() < margin) edges |= Qt::LeftEdge;
+    else if (pos.x() >= width() - margin) edges |= Qt::RightEdge;
+    if (pos.y() < margin) edges |= Qt::TopEdge;
+    else if (pos.y() >= height() - margin) edges |= Qt::BottomEdge;
+    return edges;
+}
+
+void SettingsDialog::updateResizeCursor(const QPoint &pos) {
+    const Qt::Edges edges = hitResizeEdges(pos);
+    if (!edges) {
+        if (m_surface) m_surface->unsetCursor();
+        return;
+    }
+    Qt::CursorShape shape = Qt::ArrowCursor;
+    if ((edges == (Qt::LeftEdge | Qt::TopEdge)) || (edges == (Qt::RightEdge | Qt::BottomEdge)))
+        shape = Qt::SizeFDiagCursor;
+    else if ((edges == (Qt::RightEdge | Qt::TopEdge)) || (edges == (Qt::LeftEdge | Qt::BottomEdge)))
+        shape = Qt::SizeBDiagCursor;
+    else if (edges & (Qt::LeftEdge | Qt::RightEdge))
+        shape = Qt::SizeHorCursor;
+    else if (edges & (Qt::TopEdge | Qt::BottomEdge))
+        shape = Qt::SizeVerCursor;
+    if (m_surface) m_surface->setCursor(shape);
+}
+
+bool SettingsDialog::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == m_surface) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                const QPoint pos = mapFromGlobal(mouse->globalPos());
+                const Qt::Edges edges = hitResizeEdges(pos);
+                if (edges) {
+                    m_activeResizeEdges = edges;
+                    m_resizePressGlobal = mouse->globalPos();
+                    m_resizeStartGeom = geometry();
+                    auto *win = windowHandle();
+                    m_manualResize = !win || !win->startSystemResize(edges);
+                    return true;
+                }
+            }
+        } else if (event->type() == QEvent::MouseMove) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (m_manualResize && (mouse->buttons() & Qt::LeftButton) && m_activeResizeEdges) {
+                const QPoint delta = mouse->globalPos() - m_resizePressGlobal;
+                QRect next = m_resizeStartGeom;
+                if (m_activeResizeEdges & Qt::LeftEdge) {
+                    const int newLeft = qMin(m_resizeStartGeom.right() - minimumWidth() + 1,
+                                             m_resizeStartGeom.left() + delta.x());
+                    next.setLeft(newLeft);
+                } else if (m_activeResizeEdges & Qt::RightEdge) {
+                    next.setWidth(qMax(minimumWidth(), m_resizeStartGeom.width() + delta.x()));
+                }
+                if (m_activeResizeEdges & Qt::TopEdge) {
+                    const int newTop = qMin(m_resizeStartGeom.bottom() - minimumHeight() + 1,
+                                            m_resizeStartGeom.top() + delta.y());
+                    next.setTop(newTop);
+                } else if (m_activeResizeEdges & Qt::BottomEdge) {
+                    next.setHeight(qMax(minimumHeight(), m_resizeStartGeom.height() + delta.y()));
+                }
+                setGeometry(next);
+                return true;
+            }
+            updateResizeCursor(mapFromGlobal(mouse->globalPos()));
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            if (m_manualResize) {
+                m_manualResize = false;
+                m_activeResizeEdges = {};
+                return true;
+            }
+        } else if (event->type() == QEvent::Leave) {
+            if (!m_manualResize && m_surface) m_surface->unsetCursor();
+        }
+    }
+    return QDialog::eventFilter(watched, event);
+}
+
+bool SettingsDialog::nativeEvent(const QByteArray &eventType, void *message, long *result) {
+#ifdef Q_OS_WIN
+    const auto *msg = static_cast<const MSG *>(message);
+    // WM_DEVICECHANGE (0x0219): refresh Windows audio outputs when a USB DAC is plugged/unplugged.
+    if (msg && msg->message == 0x0219 && m_refreshAudio) {
+        m_audioDeviceDebounce.start();
+    }
+#endif
+    return QDialog::nativeEvent(eventType, message, result);
 }
 }

@@ -157,19 +157,27 @@ double coverEdgeFade(double poseX, int sideSlots) {
 
 bool coverDrawsBehind(int rowA, const CoverPose &poseA, int rowB, const CoverPose &poseB,
                       int selectedRow, double centerDepth) {
-    const int absRelA = std::abs(rowA - selectedRow);
-    const int absRelB = std::abs(rowB - selectedRow);
-    const bool handoverA = absRelA > 0 && poseA.depth < centerDepth - coverFrontHandoverDepthEps;
-    const bool handoverB = absRelB > 0 && poseB.depth < centerDepth - coverFrontHandoverDepthEps;
+    constexpr double handoverMaxYawRad = 0.5235987755982988; // 30 degrees
+    const int relA = rowA - selectedRow;
+    const int relB = rowB - selectedRow;
+    const int absRelA = std::abs(relA);
+    const int absRelB = std::abs(relB);
+    const bool handoverA = absRelA > 0 && poseA.depth < centerDepth - coverFrontHandoverDepthEps &&
+                           std::abs(poseA.yaw) < handoverMaxYawRad;
+    const bool handoverB = absRelB > 0 && poseB.depth < centerDepth - coverFrontHandoverDepthEps &&
+                           std::abs(poseB.yaw) < handoverMaxYawRad;
     if (handoverA != handoverB) return !handoverA;
     if (handoverA && handoverB && poseA.depth != poseB.depth) return poseA.depth > poseB.depth;
     // The selected cover stays above every non-handover cover, so a tilted
     // neighbour never slices across it during a multi-album jump.
     if ((absRelA == 0) != (absRelB == 0)) return absRelB == 0;
-    // Remaining covers paint outside-in by projected distance from the screen
-    // centre. Settled and single-step order matches slot order. During fast
-    // jumps the target can be many albums ahead of the visible stacks; ranking
-    // by distance to the target would then invert one stack every frame.
+    // Covers on their destination side paint strictly outside-in by logical
+    // slot distance so fast multi-album scrubs never invert stack order.
+    const bool destA = absRelA == 0 || (relA > 0 ? poseA.x >= -0.002 : poseA.x <= 0.002);
+    const bool destB = absRelB == 0 || (relB > 0 ? poseB.x >= -0.002 : poseB.x <= 0.002);
+    if (destA && destB && absRelA != absRelB) return absRelA > absRelB;
+    // Departing covers still on the opposite side (e.g. far jumps) paint
+    // outside-in by projected distance from screen centre.
     const double distA = std::abs(poseA.x) * perspective(poseA.depth);
     const double distB = std::abs(poseB.x) * perspective(poseB.depth);
     if (distA != distB) return distA > distB;

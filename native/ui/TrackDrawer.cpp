@@ -26,13 +26,17 @@ namespace {
 enum TrackRole { SubtitleRole = Qt::UserRole + 1, NumberRole, DurationRole, FileRole, FavouriteRole };
 constexpr int rowHeight = 45;
 constexpr int numberWidth = 34;
-constexpr int durationWidth = 43;
-constexpr int favouriteWidth = 32;
-constexpr int actionsWidth = 36;
+constexpr int durationWidth = 46;
+constexpr int favouriteWidth = 28;
+constexpr int actionsWidth = 32;
 constexpr int textInset = 8;
 
 QRect favouriteRect(const QRect &row) {
-    return {row.right() + 1 - actionsWidth - durationWidth - favouriteWidth, row.top(), favouriteWidth, row.height()};
+    return {row.right() + 1 - actionsWidth - favouriteWidth, row.top(), favouriteWidth, row.height()};
+}
+
+int durationLeft(const QRect &row) {
+    return favouriteRect(row).left() - durationWidth;
 }
 
 class TrackList : public WheelList {
@@ -55,7 +59,7 @@ protected:
             ((m_titleSelection && m_titleSelection->isVisible()) ||
              (event->pos() - m_pressPoint).manhattanLength() >= QApplication::startDragDistance())) {
             const auto row = visualRect(m_pressIndex);
-            const int right = favouriteRect(row).left();
+            const int right = durationLeft(row);
             const int bottom = m_pressIndex.data(SubtitleRole).toString().isEmpty() ? row.bottom() : row.top() + 24;
             const QRect title(QPoint(row.x() + numberWidth, row.top()), QPoint(right - 1, bottom));
             if (title.contains(m_pressPoint)) {
@@ -181,16 +185,17 @@ public:
         if (current) paintMarker(painter, marker.center());
         else painter->drawText(marker, Qt::AlignCenter, index.data(NumberRole).toString());
         const int trailing = row.right() + 1 - actionsWidth;
-        painter->drawText(QRect(trailing - durationWidth, row.top(), durationWidth - 5, row.height()),
+        const int durLeft = durationLeft(row);
+        painter->drawText(QRect(durLeft, row.top(), durationWidth - 5, row.height()),
                           Qt::AlignRight | Qt::AlignVCenter, index.data(DurationRole).toString());
-        playerIcon(PlayerIcon::More).paint(painter, QRect(trailing + 10, row.center().y() - 8, 16, 16));
-        const auto heart = favouriteRect(row).center() + QPoint(4, 0);
+        playerIcon(PlayerIcon::More).paint(painter, QRect(trailing + (actionsWidth - 15) / 2, row.center().y() - 7, 15, 15));
+        const auto heart = favouriteRect(row).center();
         const bool hasFile = !index.data(FileRole).toString().isEmpty();
         const auto icon = index.data(FavouriteRole).toBool() ? PlayerIcon::FavouriteFilled : PlayerIcon::Favourite;
-        playerIcon(icon).paint(painter, QRect(heart - QPoint(8, 8), QSize(16, 16)), Qt::AlignCenter,
+        playerIcon(icon).paint(painter, QRect(heart - QPoint(7, 7), QSize(14, 14)), Qt::AlignCenter,
                                m_favouritesReady && hasFile ? QIcon::Normal : QIcon::Disabled);
 
-        const int width = qMax(0, favouriteRect(row).left() - row.left() - numberWidth - textInset);
+        const int width = qMax(0, durLeft - row.left() - numberWidth - textInset);
         QRect text(row.left() + numberWidth, row.top(), width, row.height());
         const auto subtitle = index.data(SubtitleRole).toString();
         if (!subtitle.isEmpty()) {
@@ -255,9 +260,9 @@ TrackDrawer::TrackDrawer(CoverFlowWidget *stage, const QString &title, const QSt
     setStyleSheet(
         "QFrame#trackDrawer { background: transparent; border: 0; }"
         "QLabel { background: transparent; border: 0; color: #aab0c2; font-size: 12px; }"
-        "QLabel#drawerTitle { color: #f4f5fa; font-size: 15px; font-weight: 600; }"
-        "QLabel#drawerCount { font-size: 13px; }"
-        "QPushButton { background: #222430; border: 1px solid #353748; border-radius: 15px; padding: 0; }"
+        "QLabel#drawerTitle { color: #f4f5fa; font-size: 14px; font-weight: 600; }"
+        "QLabel#drawerCount { color: #9ea6ba; font-size: 11px; font-weight: 600; }"
+        "QPushButton { background: #222430; border: 1px solid #353748; border-radius: 12px; padding: 0; }"
         "QPushButton:hover, QPushButton:focus { background: #34384d; border-color: #828aa7; }"
         "QListView { background: transparent; border: 0; outline: 0; }");
     auto *layout = new QVBoxLayout(this);
@@ -265,39 +270,33 @@ TrackDrawer::TrackDrawer(CoverFlowWidget *stage, const QString &title, const QSt
     layout->setSpacing(0);
 
     auto *header = new QHBoxLayout;
-    header->setContentsMargins(10, 7, 7, 7);
+    header->setContentsMargins(10, 5, 7, 4);
     header->setSpacing(5);
-    auto *heading = new QVBoxLayout;
-    heading->setSpacing(1);
     m_title = plainLabel(m_heading, this);
     m_title->setObjectName("drawerTitle");
     m_title->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     m_title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_title->setToolTip(m_heading);
-    heading->addWidget(m_title);
-    auto *count = plainLabel(tracks.size() == 1 ? "1 song" : QString("%1 songs").arg(tracks.size()), this);
-    count->setObjectName("drawerCount");
-    heading->addWidget(count);
-    header->addLayout(heading, 1);
-    auto iconButton = [this, header](PlayerIcon glyph, const QString &name) {
+    header->addWidget(m_title, 1);
+    auto iconButton = [this, header](PlayerIcon glyph, const QString &name, int iconPx) {
         auto *button = new QPushButton(playerIcon(glyph), QString(), this);
-        button->setFixedSize(32, 30);
-        button->setIconSize(QSize(17, 17));
+        button->setFixedSize(24, 24);
+        button->setIconSize(QSize(iconPx, iconPx));
         button->setAccessibleName(name);
         button->setToolTip(name);
         header->addWidget(button);
         return button;
     };
     if (albumContext) {
-        m_heart = iconButton(PlayerIcon::Favourite, "Favourite album");
+        m_heart = iconButton(PlayerIcon::Favourite, "Favourite album", 13);
         m_heart->setCheckable(true);
         connect(m_heart, &QPushButton::clicked, this, &TrackDrawer::albumFavouriteRequested);
     }
-    connect(iconButton(PlayerIcon::Close, "Close songs"), &QPushButton::clicked, this, &TrackDrawer::dismissRequested);
+    connect(iconButton(PlayerIcon::Close, "Close songs", 12), &QPushButton::clicked, this, &TrackDrawer::dismissRequested);
     layout->addLayout(header);
 
     auto *columns = new QHBoxLayout;
-    columns->setContentsMargins(0, 3, actionsWidth + 5, 6);
+    columns->setContentsMargins(0, 2, actionsWidth + favouriteWidth + 5, 5);
     auto column = [this](const QString &text) {
         auto *label = plainLabel(text, this);
         QFont font = label->font();
@@ -312,7 +311,13 @@ TrackDrawer::TrackDrawer(CoverFlowWidget *stage, const QString &title, const QSt
     number->setFixedWidth(numberWidth);
     number->setAlignment(Qt::AlignCenter);
     columns->addWidget(number);
-    columns->addWidget(column("TITLE"), 1);
+    columns->addWidget(column("TITLE"));
+    columns->addStretch(1);
+    auto *count = plainLabel(tracks.size() == 1 ? "1 song" : QString("%1 songs").arg(tracks.size()), this);
+    count->setObjectName("drawerCount");
+    count->setAlignment(Qt::AlignCenter);
+    columns->addWidget(count);
+    columns->addStretch(1);
     columns->addWidget(column("TIME"));
     layout->addLayout(columns);
     auto *separator = new QWidget(this);

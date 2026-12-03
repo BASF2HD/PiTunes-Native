@@ -116,6 +116,8 @@ private:
     double m_dtSmooth = coverAnimDtInitialSec;
     bool m_firstAnimFrame = true;
     double m_wheelRemainder = 0;
+    bool m_wheelMovedInGesture = false;
+    bool m_wheelPrecisionAngle = false;
     int m_target = 0;
     int m_captionRow = -1;
     AnimationMode m_animationMode = AnimationMode::Full;

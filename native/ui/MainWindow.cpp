@@ -129,7 +129,7 @@ public:
 protected:
     void resizeEvent(QResizeEvent *event) override {
         QSlider::resizeEvent(event);
-        const int width = qBound(36, this->width() * 3 / 20, 180);
+        const int width = qBound(38, this->width() * 3 / 20, 180);
         if (width == m_thumbWidth) return;
         m_thumbWidth = width;
         setStyleSheet(QString(
@@ -343,7 +343,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         footer->addLayout(outer);
         return inner;
     };
-    auto *transport = centredRow(920, 7);
+    auto *transport = centredRow(440, 7);
     m_flow->setTransportInset(footerHeight);
     auto *previous = iconButton(PlayerIcon::Previous, "Previous song", 32);
     previous->setObjectName("trackStep");
@@ -774,6 +774,17 @@ void MainWindow::browseRadio() {
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     if (watched == m_flow && m_trackDrawer && event->type() == QEvent::Wheel) {
+        if (auto *list = m_trackDrawer->findChild<QListView *>()) {
+            auto *wheel = static_cast<QWheelEvent *>(event);
+            const QPoint localPos = wheel->position().toPoint();
+            if (m_trackDrawer->geometry().contains(localPos)) {
+                QWheelEvent mapped(QPointF(list->viewport()->mapFrom(m_flow, localPos)),
+                                   wheel->globalPosition(), wheel->pixelDelta(), wheel->angleDelta(),
+                                   wheel->buttons(), wheel->modifiers(), wheel->phase(),
+                                   wheel->inverted(), wheel->source());
+                QCoreApplication::sendEvent(list->viewport(), &mapped);
+            }
+        }
         event->accept();
         return true;
     }
@@ -804,7 +815,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
 void MainWindow::placeOverlays() {
     // The side groups have equal stretch and enough room for their controls.
     const int controlRoom = qMax(3 * headerControlSize + 12, headerControlSize + m_time->sizeHint().width() + 6) + 8;
-    const int seekWidth = qMax(1, qMin(m_flow->centreCoverRect().width(), m_flow->width() - 2 * controlRoom));
+    const int desiredSeekWidth = qBound(120, qRound(m_flow->centreCoverRect().width() * 0.58), 260);
+    const int seekWidth = qMax(1, qMin(desiredSeekWidth, m_flow->width() - 2 * controlRoom));
     if (m_seek->width() != seekWidth) m_seek->setFixedWidth(seekWidth);
     m_transportPanel->setGeometry(0, m_flow->height() - footerHeight, m_flow->width(), footerHeight);
     m_fullView->move(m_transportPanel->width() - m_fullView->width() - 3,

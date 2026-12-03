@@ -4,11 +4,13 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QJsonDocument>
 #include <QPointer>
+#include <QQueue>
 #include <QSettings>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -18,8 +20,11 @@
 #include <QUuid>
 #include <QtConcurrent>
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <chrono>
+#include <deque>
+#include <mutex>
 #include <thread>
 #include <vector>
 #include <fileref.h>
@@ -34,7 +39,12 @@
 #include <riff/wav/wavfile.h>
 #include <tag.h>
 #include <miniaudio.h>
+#ifdef Q_OS_MACOS
+#include <AudioToolbox/AudioToolbox.h>
+#endif
 #ifdef Q_OS_WIN
+#include <windows.h>
+#include <winhttp.h>
 #include <objbase.h>
 #include <mmdeviceapi.h>
 #include <propsys.h>
@@ -285,74 +295,6 @@ struct AudioCom {
     T *operator->() const { return value; }
 };
 
-struct RadioStream {
-    std::atomic_bool cancelled{false}, ready{false}, finished{false};
-    QString url;
-    bool started = false;
-    ma_pcm_rb pcm{};
-    ma_uint32 channels = 0, rate = 0;
-
-    ~RadioStream() { if (ready.load()) ma_pcm_rb_uninit(&pcm); }
-
-    void decode(const QString &url) {
-        const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        if (SUCCEEDED(apartment)) {
-            if (mf().loaded && SUCCEEDED(mf().startup(kMfVersion, 0))) {
-                read(url);
-                mf().shutdown();
-            }
-            CoUninitialize();
-        }
-        finished.store(true, std::memory_order_release);
-    }
-
-private:
-    void read(const QString &url) {
-        AudioCom<IMFSourceReader> reader;
-        AudioCom<IMFMediaType> requested, actual;
-        if (cancelled.load() ||
-            FAILED(mf().createReader(reinterpret_cast<LPCWSTR>(url.utf16()), nullptr, &reader.value)) ||
-            FAILED(mf().createMediaType(&requested.value)) ||
-            FAILED(requested->SetGUID(kMfMtMajorType, kMfMediaTypeAudio)) ||
-            FAILED(requested->SetGUID(kMfMtSubtype, kMfAudioFormatFloat)) ||
-            FAILED(reader->SetCurrentMediaType(kMfFirstAudioStream, nullptr, requested.value)) ||
-            FAILED(reader->GetCurrentMediaType(kMfFirstAudioStream, &actual.value))) return;
-        UINT32 channelCount = 0, sampleRate = 0;
-        if (FAILED(actual->GetUINT32(kMfMtAudioNumChannels, &channelCount)) ||
-            FAILED(actual->GetUINT32(kMfMtAudioSampleRate, &sampleRate)) ||
-            channelCount < 1 || channelCount > 8 || sampleRate < 8000 || sampleRate > 192000) return;
-        channels = channelCount;
-        rate = sampleRate;
-        if (ma_pcm_rb_init(ma_format_f32, channels, rate / 2, nullptr, nullptr, &pcm) != MA_SUCCESS) return;
-        ready.store(true, std::memory_order_release);
-        while (!cancelled.load(std::memory_order_acquire)) {
-            AudioCom<IMFSample> sample;
-            DWORD flags = 0;
-            if (FAILED(reader->ReadSample(kMfFirstAudioStream, 0, nullptr, &flags, nullptr, &sample.value)) ||
-                (flags & kMfEndOfStream) || (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)) break;
-            if (!sample.value) continue;
-            AudioCom<IMFMediaBuffer> buffer;
-            if (FAILED(sample->ConvertToContiguousBuffer(&buffer.value))) continue;
-            BYTE *bytes = nullptr;
-            DWORD size = 0;
-            if (FAILED(buffer->Lock(&bytes, nullptr, &size))) continue;
-            ma_uint32 remaining = size / (sizeof(float) * channels);
-            while (remaining && !cancelled.load(std::memory_order_acquire)) {
-                void *destination = nullptr;
-                ma_uint32 frames = remaining;
-                if (ma_pcm_rb_acquire_write(&pcm, &frames, &destination) != MA_SUCCESS) break;
-                if (!frames) { std::this_thread::sleep_for(std::chrono::milliseconds(8)); continue; }
-                const auto count = frames * channels * sizeof(float);
-                std::memcpy(destination, bytes, count);
-                ma_pcm_rb_commit_write(&pcm, frames);
-                remaining -= frames;
-                bytes += count;
-            }
-            buffer->Unlock();
-        }
-    }
-};
-
 struct EndpointEnumerator {
     HRESULT apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     AudioCom<IMMDeviceEnumerator> enumerator;
@@ -433,7 +375,714 @@ QJsonArray windowsEndpoints(QString &message) {
     if (!anyActive) message = "Windows reports no active audio outputs. Check the DAC driver and Sound in Control Panel.";
     return result;
 }
+
+struct WinHttpHandle {
+    HINTERNET handle = nullptr;
+    explicit WinHttpHandle(HINTERNET h = nullptr) : handle(h) {}
+    WinHttpHandle(const WinHttpHandle &) = delete;
+    WinHttpHandle &operator=(const WinHttpHandle &) = delete;
+    ~WinHttpHandle() { if (handle) WinHttpCloseHandle(handle); }
+    operator HINTERNET() const { return handle; }
+};
+
+QByteArray winHttpGet(QUrl current, int maxBytes, bool sameOriginRedirect, QString &outError) {
+    WinHttpHandle session(WinHttpOpen(L"PiTunes-Native standalone", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+    if (!session) {
+        outError = "Could not initialise Windows HTTP client.";
+        return {};
+    }
+    WinHttpSetTimeouts(session, 5000, 6000, 8000, 10000);
+    DWORD protocols = 0x00000800u | 0x00002000u; // TLS 1.2 | TLS 1.3
+    if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols))) {
+        protocols = 0x00000800u; // TLS 1.2 fallback
+        WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
+    }
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+
+    const QString initialHost = current.host().toLower();
+    const bool initialSecure = current.scheme() == "https";
+    for (int hop = 0; hop <= 3; ++hop) {
+        const bool secure = current.scheme() == "https";
+        if ((!secure && current.scheme() != "http") || current.host().isEmpty() || !current.userInfo().isEmpty()) {
+            outError = "Invalid redirect URL.";
+            return {};
+        }
+        const QString host = current.host();
+        const INTERNET_PORT port = INTERNET_PORT(current.port(secure ? 443 : 80));
+        QString resource = current.path(QUrl::FullyEncoded);
+        if (resource.isEmpty()) resource = "/";
+        if (current.hasQuery()) resource += "?" + current.query(QUrl::FullyEncoded);
+
+        WinHttpHandle connection(WinHttpConnect(session, reinterpret_cast<LPCWSTR>(host.utf16()), port, 0));
+        if (!connection) {
+            outError = "Could not connect to server.";
+            return {};
+        }
+        WinHttpHandle request(WinHttpOpenRequest(
+            connection, L"GET", reinterpret_cast<LPCWSTR>(resource.utf16()),
+            nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+            secure ? WINHTTP_FLAG_SECURE : 0));
+        if (!request) {
+            outError = "Could not create HTTP request.";
+            return {};
+        }
+        const wchar_t *headers = L"Accept: application/json, image/*, */*\r\n";
+        if (!WinHttpSendRequest(request, headers, DWORD(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+            !WinHttpReceiveResponse(request, nullptr)) {
+            outError = "Network request failed.";
+            return {};
+        }
+        DWORD statusCode = 0;
+        DWORD statusSize = sizeof(statusCode);
+        if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                 WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
+            outError = "Missing HTTP status.";
+            return {};
+        }
+        if (statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308) {
+            DWORD locBytes = 0;
+            WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                nullptr, &locBytes, WINHTTP_NO_HEADER_INDEX);
+            if (locBytes == 0 || locBytes > 4096) {
+                outError = "Redirect missing location.";
+                return {};
+            }
+            std::vector<wchar_t> locBuf(locBytes / sizeof(wchar_t) + 1, L'\0');
+            if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                     locBuf.data(), &locBytes, WINHTTP_NO_HEADER_INDEX)) {
+                outError = "Could not read redirect location.";
+                return {};
+            }
+            const QUrl next = current.resolved(QUrl(QString::fromWCharArray(locBuf.data())));
+            if (sameOriginRedirect && next.host().toLower() != initialHost) {
+                outError = "Cross-origin redirect rejected.";
+                return {};
+            }
+            if (!sameOriginRedirect && initialSecure && next.scheme() != "https") {
+                outError = "Insecure redirect rejected.";
+                return {};
+            }
+            current = next;
+            continue;
+        }
+        if (statusCode < 200 || statusCode >= 300) {
+            outError = QString("HTTP error %1.").arg(statusCode);
+            return {};
+        }
+        QByteArray data;
+        for (;;) {
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(request, &avail)) {
+                outError = "Failed while reading response.";
+                return {};
+            }
+            if (avail == 0) break;
+            if (data.size() + int(avail) > maxBytes) {
+                outError = "Response exceeded maximum size.";
+                return {};
+            }
+            const int offset = data.size();
+            data.resize(offset + int(avail));
+            DWORD readBytes = 0;
+            if (!WinHttpReadData(request, data.data() + offset, avail, &readBytes)) {
+                outError = "Failed to read response payload.";
+                return {};
+            }
+            data.resize(offset + int(readBytes));
+        }
+        outError.clear();
+        return data;
+    }
+    outError = "Too many HTTP redirects.";
+    return {};
+}
 #endif
+
+QByteArray formatRadioSearchPayload(const QByteArray &raw, int limit, QString &errorOut) {
+    const auto result = QJsonDocument::fromJson(raw);
+    if (!result.isArray()) {
+        errorOut = "The radio directory returned an invalid response.";
+        return {};
+    }
+    const auto rows = result.array();
+    QJsonArray stations;
+    for (int i = 0; i < qMin(limit, rows.size()); ++i) {
+        const auto row = rows[i].toObject();
+        const auto name = row["name"].toString().trimmed();
+        const auto resolved = row["url_resolved"].toString();
+        const QUrl stream(resolved.isEmpty() ? row["url"].toString() : resolved);
+        if (name.isEmpty() || stream.host().isEmpty() || !stream.userInfo().isEmpty() ||
+            (stream.scheme() != "http" && stream.scheme() != "https")) continue;
+        stations.append(QJsonObject{{"externalUuid", row["stationuuid"]}, {"name", name},
+            {"streamUrl", stream.toString()}, {"favicon", row["favicon"]},
+            {"genre", row["tags"]}, {"country", row["countrycode"]}, {"codec", row["codec"]},
+            {"bitrate", row["bitrate"]}});
+    }
+    errorOut.clear();
+    return QJsonDocument(QJsonObject{{"stations", stations}, {"hasMore", rows.size() > limit}})
+        .toJson(QJsonDocument::Compact);
+}
+
+struct StreamBytePipe {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<char> bytes;
+    bool closed = false;
+    static constexpr size_t maxBuffered = 256 * 1024;
+
+    bool push(const char *data, size_t len, const std::atomic_bool &cancelled) {
+        size_t offset = 0;
+        while (offset < len && !cancelled.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> lock(mutex);
+            cv.wait_for(lock, std::chrono::milliseconds(40), [&] {
+                return closed || cancelled.load(std::memory_order_acquire) || bytes.size() < maxBuffered;
+            });
+            if (closed || cancelled.load(std::memory_order_acquire)) return false;
+            const size_t space = maxBuffered - bytes.size();
+            const size_t take = qMin(space, len - offset);
+            bytes.insert(bytes.end(), data + offset, data + offset + take);
+            offset += take;
+            cv.notify_all();
+        }
+        return !cancelled.load(std::memory_order_acquire);
+    }
+
+    void close() {
+        std::lock_guard<std::mutex> lock(mutex);
+        closed = true;
+        cv.notify_all();
+    }
+
+    size_t pop(char *out, size_t wanted, const std::atomic_bool &cancelled) {
+        size_t total = 0;
+        while (total < wanted && !cancelled.load(std::memory_order_acquire)) {
+            std::unique_lock<std::mutex> lock(mutex);
+            cv.wait_for(lock, std::chrono::milliseconds(40), [&] {
+                return closed || cancelled.load(std::memory_order_acquire) || !bytes.empty();
+            });
+            if (cancelled.load(std::memory_order_acquire)) break;
+            if (bytes.empty()) {
+                if (closed) break;
+                continue;
+            }
+            const size_t take = qMin(wanted - total, bytes.size());
+            std::copy_n(bytes.begin(), take, out + total);
+            bytes.erase(bytes.begin(), bytes.begin() + ptrdiff_t(take));
+            total += take;
+            cv.notify_all();
+            if (total > 0 && bytes.empty()) break;
+        }
+        return total;
+    }
+};
+
+struct RadioStream {
+    std::atomic_bool cancelled{false}, ready{false}, finished{false};
+    QString url;
+    bool started = false;
+    ma_pcm_rb pcm{};
+    ma_uint32 channels = 0, rate = 0;
+
+    ~RadioStream() { if (ready.load()) ma_pcm_rb_uninit(&pcm); }
+
+    bool initRingBuffer(ma_uint32 ch, ma_uint32 sr) {
+        if (ready.load()) return true;
+        if (ch < 1 || ch > 8 || sr < 8000 || sr > 192000) return false;
+        channels = ch;
+        rate = sr;
+        if (ma_pcm_rb_init(ma_format_f32, channels, rate * 2, nullptr, nullptr, &pcm) != MA_SUCCESS) return false;
+        ready.store(true, std::memory_order_release);
+        return true;
+    }
+
+    void pushPcmFrames(const float *samples, ma_uint32 frameCount) {
+        const auto *cursor = reinterpret_cast<const char *>(samples);
+        ma_uint32 remaining = frameCount;
+        while (remaining && !cancelled.load(std::memory_order_acquire)) {
+            void *destination = nullptr;
+            ma_uint32 frames = remaining;
+            if (ma_pcm_rb_acquire_write(&pcm, &frames, &destination) != MA_SUCCESS) break;
+            if (!frames) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(8));
+                continue;
+            }
+            const size_t byteCount = size_t(frames) * channels * sizeof(float);
+            std::memcpy(destination, cursor, byteCount);
+            ma_pcm_rb_commit_write(&pcm, frames);
+            remaining -= frames;
+            cursor += byteCount;
+        }
+    }
+
+    void decodeFromPipe(StreamBytePipe &pipe) {
+        struct ReaderCtx {
+            StreamBytePipe *pipe;
+            std::atomic_bool *cancelled;
+        } ctx{&pipe, &cancelled};
+
+        const auto readCb = [](ma_decoder *pDecoder, void *pBufferOut, size_t bytesToRead, size_t *pBytesRead) -> ma_result {
+            auto *c = static_cast<ReaderCtx *>(pDecoder->pUserData);
+            const size_t got = c->pipe->pop(static_cast<char *>(pBufferOut), bytesToRead, *c->cancelled);
+            if (pBytesRead) *pBytesRead = got;
+            return got > 0 ? MA_SUCCESS : MA_AT_END;
+        };
+
+        ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 0, 0);
+        ma_decoder dec{};
+        if (ma_decoder_init(readCb, nullptr, &ctx, &cfg, &dec) != MA_SUCCESS) return;
+        if (initRingBuffer(dec.outputChannels, dec.outputSampleRate)) {
+            std::vector<float> buf(2048 * dec.outputChannels);
+            while (!cancelled.load(std::memory_order_acquire)) {
+                ma_uint64 framesRead = 0;
+                const ma_result res = ma_decoder_read_pcm_frames(&dec, buf.data(), 2048, &framesRead);
+                if (framesRead > 0) pushPcmFrames(buf.data(), ma_uint32(framesRead));
+                if (res != MA_SUCCESS || framesRead == 0) break;
+            }
+        }
+        ma_decoder_uninit(&dec);
+    }
+
+#ifdef Q_OS_WIN
+    void readMediaFoundation(const QString &streamUrl) {
+        AudioCom<IMFSourceReader> reader;
+        AudioCom<IMFMediaType> requested, actual;
+        if (cancelled.load() ||
+            FAILED(mf().createReader(reinterpret_cast<LPCWSTR>(streamUrl.utf16()), nullptr, &reader.value)) ||
+            FAILED(mf().createMediaType(&requested.value)) ||
+            FAILED(requested->SetGUID(kMfMtMajorType, kMfMediaTypeAudio)) ||
+            FAILED(requested->SetGUID(kMfMtSubtype, kMfAudioFormatFloat)) ||
+            FAILED(reader->SetCurrentMediaType(kMfFirstAudioStream, nullptr, requested.value)) ||
+            FAILED(reader->GetCurrentMediaType(kMfFirstAudioStream, &actual.value))) return;
+        UINT32 channelCount = 0, sampleRate = 0;
+        if (FAILED(actual->GetUINT32(kMfMtAudioNumChannels, &channelCount)) ||
+            FAILED(actual->GetUINT32(kMfMtAudioSampleRate, &sampleRate)) ||
+            !initRingBuffer(channelCount, sampleRate)) return;
+        while (!cancelled.load(std::memory_order_acquire)) {
+            AudioCom<IMFSample> sample;
+            DWORD flags = 0;
+            if (FAILED(reader->ReadSample(kMfFirstAudioStream, 0, nullptr, &flags, nullptr, &sample.value)) ||
+                (flags & kMfEndOfStream) || (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)) break;
+            if (!sample.value) continue;
+            AudioCom<IMFMediaBuffer> buffer;
+            if (FAILED(sample->ConvertToContiguousBuffer(&buffer.value))) continue;
+            BYTE *bytes = nullptr;
+            DWORD size = 0;
+            if (FAILED(buffer->Lock(&bytes, nullptr, &size))) continue;
+            pushPcmFrames(reinterpret_cast<const float *>(bytes), size / (sizeof(float) * channels));
+            buffer->Unlock();
+        }
+    }
+
+    void readWinHttpMiniaudio(const QString &streamUrl) {
+        auto pipe = std::make_shared<StreamBytePipe>();
+        std::thread downloader([this, pipe, streamUrl] {
+            auto tryStream = [&](QUrl current) -> bool {
+                WinHttpHandle session(WinHttpOpen(L"PiTunes-Native standalone", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
+                if (!session) return false;
+                WinHttpSetTimeouts(session, 5000, 6000, 8000, 12000);
+                DWORD protocols = 0x00000800u | 0x00002000u;
+                if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols))) {
+                    protocols = 0x00000800u;
+                    WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
+                }
+                DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+                WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
+                for (int hop = 0; hop <= 5 && !cancelled.load(std::memory_order_acquire); ++hop) {
+                    const bool secure = current.scheme() == "https";
+                    if ((!secure && current.scheme() != "http") || current.host().isEmpty() || !current.userInfo().isEmpty())
+                        return false;
+                    const QString host = current.host();
+                    const INTERNET_PORT port = INTERNET_PORT(current.port(secure ? 443 : 80));
+                    QString resource = current.path(QUrl::FullyEncoded);
+                    if (resource.isEmpty()) resource = "/";
+                    if (current.hasQuery()) resource += "?" + current.query(QUrl::FullyEncoded);
+                    WinHttpHandle conn(WinHttpConnect(session, reinterpret_cast<LPCWSTR>(host.utf16()), port, 0));
+                    if (!conn) return false;
+                    WinHttpHandle req(WinHttpOpenRequest(conn, L"GET", reinterpret_cast<LPCWSTR>(resource.utf16()),
+                                                         nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                         secure ? WINHTTP_FLAG_SECURE : 0));
+                    if (!req) return false;
+                    const wchar_t *hdrs = L"Icy-MetaData: 0\r\nAccept: */*\r\n";
+                    if (!WinHttpSendRequest(req, hdrs, DWORD(-1), WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+                        !WinHttpReceiveResponse(req, nullptr)) return false;
+                    DWORD status = 0, sz = sizeof(status);
+                    if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX))
+                        return false;
+                    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                        DWORD locBytes = 0;
+                        WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                            nullptr, &locBytes, WINHTTP_NO_HEADER_INDEX);
+                        if (locBytes == 0 || locBytes > 4096) return false;
+                        std::vector<wchar_t> locBuf(locBytes / sizeof(wchar_t) + 1, L'\0');
+                        if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                                                 locBuf.data(), &locBytes, WINHTTP_NO_HEADER_INDEX)) return false;
+                        current = current.resolved(QUrl(QString::fromWCharArray(locBuf.data())));
+                        continue;
+                    }
+                    if (status < 200 || status >= 300) return false;
+                    char chunk[8192];
+                    while (!cancelled.load(std::memory_order_acquire)) {
+                        DWORD readBytes = 0;
+                        if (!WinHttpReadData(req, chunk, sizeof(chunk), &readBytes) || readBytes == 0) break;
+                        if (!pipe->push(chunk, readBytes, cancelled)) break;
+                    }
+                    return true;
+                }
+                return false;
+            };
+            if (!tryStream(QUrl(streamUrl)) && streamUrl.startsWith("https://", Qt::CaseInsensitive) && !cancelled.load()) {
+                tryStream(QUrl("http://" + streamUrl.mid(8)));
+            }
+            pipe->close();
+        });
+        decodeFromPipe(*pipe);
+        cancelled.store(true, std::memory_order_release);
+        pipe->close();
+        if (downloader.joinable()) downloader.join();
+    }
+#endif
+
+#ifdef Q_OS_MACOS
+    struct MacAudioStreamCtx {
+        RadioStream *owner = nullptr;
+        AudioFileStreamID parser = nullptr;
+        AudioConverterRef converter = nullptr;
+        AudioStreamBasicDescription inFormat{}, outFormat{};
+        struct Packet {
+            QByteArray data;
+            AudioStreamPacketDescription desc{};
+            bool hasDesc = false;
+        };
+        QQueue<Packet> queue;
+        Packet currentPacket;
+        bool failed = false;
+
+        ~MacAudioStreamCtx() {
+            if (converter) AudioConverterDispose(converter);
+            if (parser) AudioFileStreamClose(parser);
+        }
+
+        static void onProperty(void *inClientData, AudioFileStreamID inStream,
+                               AudioFileStreamPropertyID inPropertyID, AudioFileStreamPropertyFlags *) {
+            auto *self = static_cast<MacAudioStreamCtx *>(inClientData);
+            if (inPropertyID != kAudioFileStreamProperty_ReadyToProducePackets || self->converter || self->failed)
+                return;
+            UInt32 size = sizeof(self->inFormat);
+            if (AudioFileStreamGetProperty(inStream, kAudioFileStreamProperty_DataFormat, &size, &self->inFormat) != noErr) {
+                self->failed = true;
+                return;
+            }
+            const UInt32 ch = self->inFormat.mChannelsPerFrame ? self->inFormat.mChannelsPerFrame : 2;
+            const Float64 sr = self->inFormat.mSampleRate > 0 ? self->inFormat.mSampleRate : 44100.0;
+            self->outFormat = {};
+            self->outFormat.mSampleRate = sr;
+            self->outFormat.mFormatID = kAudioFormatLinearPCM;
+            self->outFormat.mFormatFlags = kAudioFormatFlagsNativeFloatPacked;
+            self->outFormat.mFramesPerPacket = 1;
+            self->outFormat.mChannelsPerFrame = ch;
+            self->outFormat.mBitsPerChannel = 32;
+            self->outFormat.mBytesPerFrame = 4 * ch;
+            self->outFormat.mBytesPerPacket = 4 * ch;
+            if (AudioConverterNew(&self->inFormat, &self->outFormat, &self->converter) != noErr ||
+                !self->owner->initRingBuffer(ch, ma_uint32(sr))) {
+                self->failed = true;
+                return;
+            }
+            UInt32 cookieSize = 0;
+            Boolean writable = false;
+            if (AudioFileStreamGetPropertyInfo(inStream, kAudioFileStreamProperty_MagicCookieData, &cookieSize, &writable) == noErr &&
+                cookieSize > 0 && cookieSize <= 65536) {
+                QByteArray cookie(int(cookieSize), '\0');
+                if (AudioFileStreamGetProperty(inStream, kAudioFileStreamProperty_MagicCookieData, &cookieSize, cookie.data()) == noErr) {
+                    AudioConverterSetProperty(self->converter, kAudioConverterDecompressionMagicCookie, cookieSize, cookie.constData());
+                }
+            }
+        }
+
+        static OSStatus provideInput(AudioConverterRef, UInt32 *ioNumberDataPackets, AudioBufferList *ioData,
+                                     AudioStreamPacketDescription **outDesc, void *inUserData) {
+            auto *self = static_cast<MacAudioStreamCtx *>(inUserData);
+            if (self->queue.isEmpty()) {
+                *ioNumberDataPackets = 0;
+                return -2222;
+            }
+            self->currentPacket = self->queue.dequeue();
+            *ioNumberDataPackets = 1;
+            ioData->mBuffers[0].mNumberChannels = self->inFormat.mChannelsPerFrame;
+            ioData->mBuffers[0].mDataByteSize = UInt32(self->currentPacket.data.size());
+            ioData->mBuffers[0].mData = self->currentPacket.data.data();
+            if (outDesc) {
+                *outDesc = self->currentPacket.hasDesc ? &self->currentPacket.desc : nullptr;
+            }
+            return noErr;
+        }
+
+        static void onPackets(void *inClientData, UInt32 inNumberBytes, UInt32 inNumberPackets,
+                              const void *inInputData, AudioStreamPacketDescription *inPacketDescriptions) {
+            auto *self = static_cast<MacAudioStreamCtx *>(inClientData);
+            if (!self->converter || self->failed || self->owner->cancelled.load(std::memory_order_acquire)) return;
+            const auto *raw = static_cast<const char *>(inInputData);
+            if (inPacketDescriptions) {
+                for (UInt32 i = 0; i < inNumberPackets; ++i) {
+                    const auto &d = inPacketDescriptions[i];
+                    if (d.mDataByteSize == 0 || d.mStartOffset < 0 ||
+                        UInt64(d.mStartOffset) + d.mDataByteSize > inNumberBytes) continue;
+                    Packet pkt;
+                    pkt.data = QByteArray(raw + d.mStartOffset, int(d.mDataByteSize));
+                    pkt.desc = {0, d.mVariableFramesInPacket, d.mDataByteSize};
+                    pkt.hasDesc = true;
+                    self->queue.enqueue(std::move(pkt));
+                }
+            } else if (inNumberBytes > 0 && self->inFormat.mBytesPerPacket > 0) {
+                const UInt32 bpp = self->inFormat.mBytesPerPacket;
+                for (UInt32 off = 0; off + bpp <= inNumberBytes; off += bpp) {
+                    Packet pkt;
+                    pkt.data = QByteArray(raw + off, int(bpp));
+                    self->queue.enqueue(std::move(pkt));
+                }
+            }
+            const UInt32 ch = self->outFormat.mChannelsPerFrame;
+            std::vector<float> pcmOut(2048 * ch);
+            while (!self->queue.isEmpty() && !self->owner->cancelled.load(std::memory_order_acquire)) {
+                AudioBufferList abl{};
+                abl.mNumberBuffers = 1;
+                abl.mBuffers[0].mNumberChannels = ch;
+                abl.mBuffers[0].mDataByteSize = UInt32(pcmOut.size() * sizeof(float));
+                abl.mBuffers[0].mData = pcmOut.data();
+                UInt32 frames = 2048;
+                const OSStatus st = AudioConverterFillComplexBuffer(self->converter, provideInput, self, &frames, &abl, nullptr);
+                if (frames > 0) self->owner->pushPcmFrames(pcmOut.data(), frames);
+                if (st != noErr && st != -2222) break;
+                if (st == -2222) break;
+            }
+        }
+    };
+
+    void readMacAudioToolbox(const QString &streamUrl) {
+        MacAudioStreamCtx mac;
+        mac.owner = this;
+        if (AudioFileStreamOpen(&mac, MacAudioStreamCtx::onProperty, MacAudioStreamCtx::onPackets, 0, &mac.parser) != noErr)
+            return;
+
+        QNetworkAccessManager nam;
+        QEventLoop loop;
+        QNetworkReply *reply = nullptr;
+        int redirects = 0;
+        int icyMetaInt = 0;
+        int bytesUntilMeta = 0;
+        int metaRemaining = 0;
+        int pendingLenByte = false;
+        QByteArray icyScratch;
+
+        bool streamEnded = false;
+        auto pumpReply = [&] {
+            if (!reply || cancelled.load(std::memory_order_acquire) || mac.failed) {
+                if (cancelled.load(std::memory_order_acquire) || mac.failed) loop.quit();
+                return;
+            }
+            if (ready.load(std::memory_order_acquire) && ma_pcm_rb_available_write(&pcm) < rate / 2) {
+                return;
+            }
+            while (reply && reply->bytesAvailable() > 0 && !cancelled.load(std::memory_order_acquire) && !mac.failed) {
+                if (ready.load(std::memory_order_acquire) && ma_pcm_rb_available_write(&pcm) < rate / 2) break;
+                const QByteArray chunk = reply->read(8192);
+                if (chunk.isEmpty()) break;
+                if (icyMetaInt <= 0) {
+                    if (AudioFileStreamParseBytes(mac.parser, UInt32(chunk.size()), chunk.constData(), 0) != noErr) {
+                        mac.failed = true;
+                        loop.quit();
+                        return;
+                    }
+                } else {
+                    icyScratch.clear();
+                    for (int i = 0; i < chunk.size();) {
+                        if (pendingLenByte) {
+                            metaRemaining = int(static_cast<unsigned char>(chunk[i++])) * 16;
+                            pendingLenByte = false;
+                            if (metaRemaining == 0) bytesUntilMeta = icyMetaInt;
+                        } else if (metaRemaining > 0) {
+                            const int skip = qMin(metaRemaining, chunk.size() - i);
+                            i += skip;
+                            metaRemaining -= skip;
+                            if (metaRemaining == 0) bytesUntilMeta = icyMetaInt;
+                        } else {
+                            const int take = qMin(bytesUntilMeta, chunk.size() - i);
+                            icyScratch.append(chunk.constData() + i, take);
+                            i += take;
+                            bytesUntilMeta -= take;
+                            if (bytesUntilMeta == 0) pendingLenByte = true;
+                        }
+                    }
+                    if (!icyScratch.isEmpty() &&
+                        AudioFileStreamParseBytes(mac.parser, UInt32(icyScratch.size()), icyScratch.constData(), 0) != noErr) {
+                        mac.failed = true;
+                        loop.quit();
+                        return;
+                    }
+                }
+            }
+            if (streamEnded && (!reply || reply->bytesAvailable() == 0)) {
+                loop.quit();
+            }
+        };
+
+        std::function<void(const QUrl &)> startRequest = [&](const QUrl &target) {
+            streamEnded = false;
+            QNetworkRequest req(target);
+            req.setRawHeader("User-Agent", "PiTunes-Native standalone");
+            req.setRawHeader("Icy-MetaData", "0");
+            req.setRawHeader("Accept", "*/*");
+            req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+            reply = nam.get(req);
+            reply->setReadBufferSize(64 * 1024);
+
+            QObject::connect(reply, &QNetworkReply::metaDataChanged, &loop, [&] {
+                if (!reply) return;
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if ((status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && redirects < 5) {
+                    const QUrl next = reply->url().resolved(reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl());
+                    if ((next.scheme() == "http" || next.scheme() == "https") && !next.host().isEmpty() && next.userInfo().isEmpty()) {
+                        ++redirects;
+                        auto *old = reply;
+                        reply = nullptr;
+                        old->abort();
+                        old->deleteLater();
+                        startRequest(next);
+                        return;
+                    }
+                }
+                icyMetaInt = reply->rawHeader("icy-metaint").trimmed().toInt();
+                bytesUntilMeta = icyMetaInt;
+            });
+
+            QObject::connect(reply, &QNetworkReply::readyRead, &loop, pumpReply);
+            QObject::connect(reply, &QNetworkReply::finished, &loop, [&] {
+                if (!reply) return;
+                streamEnded = true;
+                pumpReply();
+            });
+        };
+
+        QTimer pumpTimer;
+        pumpTimer.setInterval(25);
+        QObject::connect(&pumpTimer, &QTimer::timeout, &loop, pumpReply);
+        pumpTimer.start();
+
+        startRequest(QUrl(streamUrl));
+        loop.exec();
+        if (reply) {
+            reply->abort();
+            delete reply;
+            reply = nullptr;
+        }
+    }
+#endif
+
+#ifndef Q_OS_WIN
+    void readQtNetworkMiniaudio(const QString &streamUrl) {
+        auto pipe = std::make_shared<StreamBytePipe>();
+        std::thread downloader([this, pipe, streamUrl] {
+            QNetworkAccessManager nam;
+            QEventLoop loop;
+            QNetworkReply *reply = nullptr;
+            int redirects = 0;
+
+            std::function<void(const QUrl &)> startReq = [&](const QUrl &target) {
+                QNetworkRequest req(target);
+                req.setRawHeader("User-Agent", "PiTunes-Native standalone");
+                req.setRawHeader("Icy-MetaData", "0");
+                req.setRawHeader("Accept", "*/*");
+                req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+                reply = nam.get(req);
+                reply->setReadBufferSize(64 * 1024);
+                QObject::connect(reply, &QNetworkReply::metaDataChanged, &loop, [&] {
+                    if (!reply) return;
+                    const int st = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                    if ((st == 301 || st == 302 || st == 303 || st == 307 || st == 308) && redirects < 5) {
+                        const QUrl next = reply->url().resolved(reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl());
+                        if ((next.scheme() == "http" || next.scheme() == "https") && !next.host().isEmpty() && next.userInfo().isEmpty()) {
+                            ++redirects;
+                            auto *old = reply;
+                            reply = nullptr;
+                            old->abort();
+                            old->deleteLater();
+                            startReq(next);
+                        }
+                    }
+                });
+                QObject::connect(reply, &QNetworkReply::finished, &loop, [&] {
+                    if (reply) loop.quit();
+                });
+            };
+
+            QTimer pump;
+            pump.setInterval(20);
+            QObject::connect(&pump, &QTimer::timeout, &loop, [&] {
+                if (cancelled.load(std::memory_order_acquire)) {
+                    loop.quit();
+                    return;
+                }
+                while (reply && reply->bytesAvailable() > 0 && !cancelled.load(std::memory_order_acquire)) {
+                    const QByteArray chunk = reply->read(8192);
+                    if (chunk.isEmpty()) break;
+                    if (!pipe->push(chunk.constData(), size_t(chunk.size()), cancelled)) {
+                        loop.quit();
+                        return;
+                    }
+                }
+            });
+            pump.start();
+            startReq(QUrl(streamUrl));
+            loop.exec();
+            if (reply) {
+                while (reply->bytesAvailable() > 0 && !cancelled.load(std::memory_order_acquire)) {
+                    const QByteArray chunk = reply->read(8192);
+                    if (chunk.isEmpty() || !pipe->push(chunk.constData(), size_t(chunk.size()), cancelled)) break;
+                }
+                reply->abort();
+                delete reply;
+            }
+            pipe->close();
+        });
+        decodeFromPipe(*pipe);
+        cancelled.store(true, std::memory_order_release);
+        pipe->close();
+        if (downloader.joinable()) downloader.join();
+    }
+#endif
+
+    void decode(const QString &streamUrl) {
+#ifdef Q_OS_WIN
+        const auto apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (SUCCEEDED(apartment) || apartment == RPC_E_CHANGED_MODE) {
+            if (mf().loaded && SUCCEEDED(mf().startup(kMfVersion, 0))) {
+                readMediaFoundation(streamUrl);
+                if (!ready.load(std::memory_order_acquire) && !cancelled.load(std::memory_order_acquire) &&
+                    streamUrl.startsWith("https://", Qt::CaseInsensitive)) {
+                    readMediaFoundation("http://" + streamUrl.mid(8));
+                }
+                mf().shutdown();
+            }
+            if (SUCCEEDED(apartment)) CoUninitialize();
+        }
+        if (!ready.load(std::memory_order_acquire) && !cancelled.load(std::memory_order_acquire)) {
+            readWinHttpMiniaudio(streamUrl);
+        }
+#elif defined(Q_OS_MACOS)
+        readMacAudioToolbox(streamUrl);
+        if (!ready.load(std::memory_order_acquire) && !cancelled.load(std::memory_order_acquire)) {
+            readQtNetworkMiniaudio(streamUrl);
+        }
+#else
+        readQtNetworkMiniaudio(streamUrl);
+#endif
+        finished.store(true, std::memory_order_release);
+    }
+};
 }
 
 struct Backend::Data {
@@ -442,11 +1091,11 @@ struct Backend::Data {
     ma_device device{};
     bool haveContext = false, haveDecoder = false, haveDevice = false;
     ma_uint32 sampleRate = 0, channels = 0;
+    std::shared_ptr<RadioStream> radio;
+    std::weak_ptr<RadioStream> radioWorker;
 #ifdef Q_OS_WIN
     bool mfStarted = false;
     IMFSourceReader *mfReader = nullptr;
-    std::shared_ptr<RadioStream> radio;
-    std::weak_ptr<RadioStream> radioWorker;
     std::vector<float> mfBuffer;
     size_t mfOffset = 0;
 #endif
@@ -481,7 +1130,6 @@ struct Backend::Data {
 
     static void render(ma_device *device, void *output, const void *, ma_uint32 count) {
         auto *data = static_cast<Data *>(device->pUserData);
-#ifdef Q_OS_WIN
         if (data->radio) {
             auto &stream = *data->radio;
             auto *out = static_cast<float *>(output);
@@ -500,6 +1148,7 @@ struct Backend::Data {
                 data->eof.store(true, std::memory_order_release);
             return;
         }
+#ifdef Q_OS_WIN
         if (data->mfReader) {
             auto *out = static_cast<float *>(output);
             const ma_uint32 ch = data->channels ? data->channels : 2;
@@ -580,7 +1229,6 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
     }
     m_finishPlayback.setInterval(100);
     connect(&m_finishPlayback, &QTimer::timeout, this, [this] {
-#ifdef Q_OS_WIN
         if (m_data->radio && !m_data->haveDevice) {
             auto &stream = *m_data->radio;
             if (!stream.started && m_data->radioWorker.expired()) {
@@ -607,11 +1255,8 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
             }
             return;
         }
-#endif
         if (!m_data->playing || !m_data->eof.load(std::memory_order_acquire)) return;
-#ifdef Q_OS_WIN
         if (m_data->radio) { stop(); return; }
-#endif
         int following = m_data->repeatMode == "song" ? m_data->position : m_data->position + 1;
         if (following >= m_data->queue.size() && m_data->repeatMode == "all") following = 0;
         if (following < m_data->queue.size()) play(following);
@@ -654,15 +1299,22 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
         const QUrlQuery args(url);
         QUrl target(args.queryItemValue("url", QUrl::FullyDecoded));
         const int limit = qBound(1, args.queryItemValue("limit").toInt(), 80);
+        QUrlQuery search;
+        const QStringList mirrors{
+            "https://de1.api.radio-browser.info/json/stations/search",
+            "https://fi1.api.radio-browser.info/json/stations/search",
+            "https://at1.api.radio-browser.info/json/stations/search",
+            "http://de1.api.radio-browser.info/json/stations/search",
+            "http://fi1.api.radio-browser.info/json/stations/search"
+        };
         if (searchRadio) {
-            target = QUrl("https://de1.api.radio-browser.info/json/stations/search");
-            QUrlQuery search;
             search.addQueryItem("name", args.queryItemValue("q", QUrl::FullyDecoded).left(140));
             search.addQueryItem("limit", QString::number(limit + 1));
             search.addQueryItem("offset", QString::number(qBound(0, args.queryItemValue("offset").toInt(), 2000)));
             search.addQueryItem("hidebroken", "true");
             search.addQueryItem("order", "clickcount");
             search.addQueryItem("reverse", "true");
+            target = QUrl(mirrors.first());
             target.setQuery(search);
         }
         if ((target.scheme() != "https" && target.scheme() != "http") || target.host().isEmpty() ||
@@ -670,48 +1322,98 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
             callback({}, "Invalid station artwork URL.");
             return;
         }
-        QNetworkRequest request(target);
-        request.setRawHeader("User-Agent", "PiTunes-Native standalone");
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-            searchRadio ? QNetworkRequest::SameOriginRedirectPolicy : QNetworkRequest::NoLessSafeRedirectPolicy);
-        request.setMaximumRedirectsAllowed(3);
-        auto *reply = m_radioNetwork.get(request);
         constexpr int maxBytes = 512 * 1024;
-        reply->setReadBufferSize(maxBytes + 1);
-        auto data = std::make_shared<QByteArray>();
-        connect(reply, &QNetworkReply::readyRead, reply, [reply, data] {
-            data->append(reply->read(maxBytes + 1 - data->size()));
-            if (data->size() > maxBytes) reply->abort();
-        });
-        QTimer::singleShot(12000, reply, [reply] { if (!reply->isFinished()) reply->abort(); });
-        connect(reply, &QNetworkReply::finished, this,
-                [reply, data, searchRadio, limit, callback = std::move(callback)] {
-            const auto networkError = reply->error();
-            reply->deleteLater();
-            if (networkError != QNetworkReply::NoError) {
-                callback({}, searchRadio ? "Could not reach the radio directory over HTTPS." : "Station logo unavailable.");
-                return;
+#ifdef Q_OS_WIN
+        const bool loopback = target.host() == "127.0.0.1" || target.host().compare("localhost", Qt::CaseInsensitive) == 0;
+        if (searchRadio || !loopback) {
+            struct RadioFetchResult { QByteArray payload; QString error; };
+            auto *watcher = new QFutureWatcher<RadioFetchResult>(this);
+            connect(watcher, &QFutureWatcher<RadioFetchResult>::finished, this,
+                    [watcher, callback = std::move(callback)] {
+                const auto res = watcher->result();
+                watcher->deleteLater();
+                callback(res.payload, res.error);
+            });
+            watcher->setFuture(QtConcurrent::run([searchRadio, mirrors, search, target, limit, maxBytes]() -> RadioFetchResult {
+                if (!searchRadio) {
+                    QString err;
+                    auto bytes = winHttpGet(target, maxBytes, false, err);
+                    if (!err.isEmpty() && target.scheme() == "https") {
+                        QUrl httpFallback = target;
+                        httpFallback.setScheme("http");
+                        bytes = winHttpGet(httpFallback, maxBytes, false, err);
+                    }
+                    if (!err.isEmpty()) return {{}, "Station logo unavailable."};
+                    return {bytes, {}};
+                }
+                for (const auto &mirror : mirrors) {
+                    QUrl candidate(mirror);
+                    candidate.setQuery(search);
+                    QString err;
+                    const auto raw = winHttpGet(candidate, maxBytes, true, err);
+                    if (!err.isEmpty()) continue;
+                    QString parseErr;
+                    const auto formatted = formatRadioSearchPayload(raw, limit, parseErr);
+                    if (parseErr.isEmpty()) return {formatted, {}};
+                }
+                return {{}, "Could not reach the radio directory over HTTPS."};
+            }));
+            return;
+        }
+#endif
+        auto tryMirror = std::make_shared<std::function<void(int)>>();
+        QPointer<Backend> guard(this);
+        *tryMirror = [this, guard, tryMirror, searchRadio, mirrors, search, target, limit, maxBytes,
+                      callback = std::move(callback)](int index) mutable {
+            if (!guard) return;
+            QUrl reqUrl = target;
+            if (searchRadio) {
+                reqUrl = QUrl(mirrors.value(index));
+                reqUrl.setQuery(search);
             }
-            if (!searchRadio) { callback(*data, {}); return; }
-            const auto result = QJsonDocument::fromJson(*data);
-            if (!result.isArray()) { callback({}, "The radio directory returned an invalid response."); return; }
-            const auto rows = result.array();
-            QJsonArray stations;
-            for (int i = 0; i < qMin(limit, rows.size()); ++i) {
-                const auto row = rows[i].toObject();
-                const auto name = row["name"].toString().trimmed();
-                const auto resolved = row["url_resolved"].toString();
-                const QUrl stream(resolved.isEmpty() ? row["url"].toString() : resolved);
-                if (name.isEmpty() || stream.host().isEmpty() || !stream.userInfo().isEmpty() ||
-                    (stream.scheme() != "http" && stream.scheme() != "https")) continue;
-                stations.append(QJsonObject{{"externalUuid", row["stationuuid"]}, {"name", name},
-                    {"streamUrl", stream.toString()}, {"favicon", row["favicon"]},
-                    {"genre", row["tags"]}, {"country", row["countrycode"]}, {"codec", row["codec"]},
-                    {"bitrate", row["bitrate"]}});
-            }
-            callback(QJsonDocument(QJsonObject{{"stations", stations}, {"hasMore", rows.size() > limit}})
-                         .toJson(QJsonDocument::Compact), {});
-        });
+            QNetworkRequest request(reqUrl);
+            request.setRawHeader("User-Agent", "PiTunes-Native standalone");
+            request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                searchRadio ? QNetworkRequest::SameOriginRedirectPolicy : QNetworkRequest::NoLessSafeRedirectPolicy);
+            request.setMaximumRedirectsAllowed(3);
+            auto *reply = m_radioNetwork.get(request);
+            reply->setReadBufferSize(maxBytes + 1);
+            auto data = std::make_shared<QByteArray>();
+            connect(reply, &QNetworkReply::readyRead, reply, [reply, data, maxBytes] {
+                data->append(reply->read(maxBytes + 1 - data->size()));
+                if (data->size() > maxBytes) reply->abort();
+            });
+            QTimer::singleShot(8000, reply, [reply] { if (!reply->isFinished()) reply->abort(); });
+            connect(reply, &QNetworkReply::finished, this,
+                    [guard, reply, data, tryMirror, index, mirrorsCount = mirrors.size(), searchRadio, limit, callback]() mutable {
+                const auto networkError = reply->error();
+                reply->deleteLater();
+                if (!guard) return;
+                if (networkError != QNetworkReply::NoError) {
+                    if (searchRadio && index + 1 < mirrorsCount) {
+                        (*tryMirror)(index + 1);
+                        return;
+                    }
+                    *tryMirror = nullptr;
+                    callback({}, searchRadio ? "Could not reach the radio directory over HTTPS." : "Station logo unavailable.");
+                    return;
+                }
+                if (!searchRadio) {
+                    *tryMirror = nullptr;
+                    callback(*data, {});
+                    return;
+                }
+                QString parseErr;
+                const auto formatted = formatRadioSearchPayload(*data, limit, parseErr);
+                if (!parseErr.isEmpty() && index + 1 < mirrorsCount) {
+                    (*tryMirror)(index + 1);
+                    return;
+                }
+                *tryMirror = nullptr;
+                callback(formatted, parseErr);
+            });
+        };
+        (*tryMirror)(0);
         return;
     }
     if (!mutation && url.path() == "/api/art") {
@@ -974,7 +1676,6 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
     }
     m_data->problem.clear();
     m_data->radioError.clear();
-#ifdef Q_OS_WIN
     if (path == "/api/player/radio/play") {
         QJsonObject station = body;
         const auto stationId = body["stationId"].toString();
@@ -999,7 +1700,6 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         m_finishPlayback.start();
         return status();
     }
-#endif
     if (path == "/api/player/play") {
         const auto file = body["file"].toString();
         if (!file.isEmpty()) {
@@ -1083,10 +1783,7 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
 QJsonObject Backend::status() const {
     const auto &d = *m_data;
     const double elapsed = d.sampleRate ? double(d.frames.load()) / d.sampleRate : 0;
-    bool radio = false;
-#ifdef Q_OS_WIN
-    radio = bool(d.radio);
-#endif
+    const bool radio = bool(d.radio);
     return {{"inputSource", radio ? "radio" : "local"},
             {"status", QJsonObject{{"state", d.playing ? "play" : d.paused ? "pause" : "stop"},
                                   {"elapsed", elapsed}, {"duration", d.seconds}, {"playlistlength", d.queue.size()},
@@ -1100,11 +1797,11 @@ void Backend::stop() {
     m_finishPlayback.stop();
     if (d.haveDevice) { ma_device_uninit(&d.device); d.haveDevice = false; }
     if (d.haveDecoder) { ma_decoder_uninit(&d.decoder); d.haveDecoder = false; }
-#ifdef Q_OS_WIN
     if (d.radio) {
         d.radio->cancelled.store(true, std::memory_order_release);
         d.radio.reset();
     }
+#ifdef Q_OS_WIN
     if (d.mfReader) { d.mfReader->Release(); d.mfReader = nullptr; }
     d.mfBuffer.clear();
     d.mfOffset = 0;
