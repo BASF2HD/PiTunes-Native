@@ -158,28 +158,20 @@ double coverEdgeFade(double poseX, int sideSlots) {
 bool coverDrawsBehind(int rowA, const CoverPose &poseA, int rowB, const CoverPose &poseB,
                       int selectedRow, double centerDepth) {
     constexpr double handoverMaxYawRad = 0.5235987755982988; // 30 degrees
-    const int relA = rowA - selectedRow;
-    const int relB = rowB - selectedRow;
-    const int absRelA = std::abs(relA);
-    const int absRelB = std::abs(relB);
+    const double handoverMaxX = sideStart * 0.5;
+    const int absRelA = std::abs(rowA - selectedRow);
+    const int absRelB = std::abs(rowB - selectedRow);
     const bool handoverA = absRelA > 0 && poseA.depth < centerDepth - coverFrontHandoverDepthEps &&
-                           std::abs(poseA.yaw) < handoverMaxYawRad;
+                           std::abs(poseA.yaw) < handoverMaxYawRad && std::abs(poseA.x) < handoverMaxX;
     const bool handoverB = absRelB > 0 && poseB.depth < centerDepth - coverFrontHandoverDepthEps &&
-                           std::abs(poseB.yaw) < handoverMaxYawRad;
-    if (handoverA != handoverB) return !handoverA;
-    if (handoverA && handoverB && poseA.depth != poseB.depth) return poseA.depth > poseB.depth;
-    // The selected cover stays above every non-handover cover, so a tilted
-    // neighbour never slices across it during a multi-album jump.
-    if ((absRelA == 0) != (absRelB == 0)) return absRelB == 0;
-    // Covers on their destination side paint strictly outside-in by logical
-    // slot distance so fast multi-album scrubs never invert stack order.
-    const bool destA = absRelA == 0 || (relA > 0 ? poseA.x >= -0.002 : poseA.x <= 0.002);
-    const bool destB = absRelB == 0 || (relB > 0 ? poseB.x >= -0.002 : poseB.x <= 0.002);
-    if (destA && destB && absRelA != absRelB) return absRelA > absRelB;
-    // Departing covers still on the opposite side (e.g. far jumps) paint
-    // outside-in by projected distance from screen centre.
-    const double distA = std::abs(poseA.x) * perspective(poseA.depth);
-    const double distB = std::abs(poseB.x) * perspective(poseB.depth);
+                           std::abs(poseB.yaw) < handoverMaxYawRad && std::abs(poseB.x) < handoverMaxX;
+    const int tierA = handoverA ? 2 : (absRelA == 0 ? 1 : 0);
+    const int tierB = handoverB ? 2 : (absRelB == 0 ? 1 : 0);
+    if (tierA != tierB) return tierA < tierB;
+    if (tierA == 2 && poseA.depth != poseB.depth) return poseA.depth > poseB.depth;
+    // Strictly transitive outside-in order by horizontal distance from screen centre.
+    const double distA = std::abs(poseA.x);
+    const double distB = std::abs(poseB.x);
     if (distA != distB) return distA > distB;
     if (absRelA != absRelB) return absRelA > absRelB;
     return rowA < rowB;
