@@ -85,6 +85,9 @@ integration and physical Atom visual/performance acceptance remain pending.
 
 Windows player integration now uses Direct3D 9Ex/9 for the existing live
 Cover Flow shelf. Physical Atom visual and interaction validation is pending.
+The Windows interaction check exercises Play, Next Song and Next Album through
+native mouse input and verifies that the Direct3D viewport remains opaque and
+repaints after transport input.
 
 Windows standalone now saves album and song favourites, creates and appends
 ordered regular playlists, browses artists, and supports radio directory

@@ -739,3 +739,13 @@ non-handover, non-selected covers by projected distance from the screen centre
 so fast multi-album jumps do not invert stack draw order. Added unit tests in
 `NativeTests.cpp` for wide-viewport side slots, edge fade shifting, and
 far-target draw order; CI validation pending push.
+
+## Windows transport redraw regression
+
+Removed the transparent Win32 paint style added to the Direct3D child window
+with the trackpad input changes. The child remains opaque while native hit
+testing and wheel forwarding route input to the Qt controls. The Windows
+packaging smoke test now clicks Play, Next Song and Next Album through
+`SendInput`, checks for a repaint, and verifies the child window style while
+Direct3D is running. Flicker during clicks on the owner's graphics driver
+requires a physical retest.

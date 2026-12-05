@@ -169,20 +169,10 @@ public:
     QPaintEngine *paintEngine() const override { return nullptr; }
 protected:
     void paintEvent(QPaintEvent *) override { m_paint(); }
-    void showEvent(QShowEvent *event) override {
-        QWidget::showEvent(event);
-        if (const auto hwnd = reinterpret_cast<HWND>(winId())) {
-            const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if (!(exStyle & WS_EX_TRANSPARENT))
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
-        }
-    }
     bool nativeEvent(const QByteArray &type, void *message, long *result) override {
         const auto *event = static_cast<MSG *>(message);
-        // Qt's attribute excludes this widget from Qt hit testing. The native
-        // child HWND also needs to pass OS hit testing and precision touchpad
-        // wheel/gesture messages to the top-level window so sibling overlays
-        // (TrackDrawer) and CoverFlowWidget receive them reliably.
+        // Keep the Direct3D surface opaque and leave its Win32 paint order
+        // intact. Route native input through the underlying Qt controls.
         if (event->message == WM_NCHITTEST) {
             *result = HTTRANSPARENT;
             return true;

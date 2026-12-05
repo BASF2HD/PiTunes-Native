@@ -115,8 +115,15 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_WIN
     if (parser.isSet("interaction-check")) {
         if (!parser.isSet("demo")) return 2;
-        struct Results { bool menu = false, drawer = false, song = false; };
+        struct Results {
+            bool menu = false, drawer = false, song = false;
+            bool play = false, next = false, album = false;
+            quint64 paintsBeforeTransport = 0;
+        };
         auto result = std::make_shared<Results>();
+        auto *flow = window.findChild<PiTunes::CoverFlowWidget *>();
+        const bool expectDirect3d = QGuiApplication::platformName() == "windows" &&
+            !qEnvironmentVariableIsSet("PITUNES_SOFTWARE_RENDER");
         const auto click = [](QWidget *widget, QPoint point) {
             if (!widget) return;
             const auto global = widget->mapToGlobal(point);
@@ -127,10 +134,23 @@ int main(int argc, char **argv) {
             inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
             SendInput(2, inputs, sizeof(INPUT));
         };
-        const auto clickButton = [&window, click](const QString &name) {
+        const auto findButton = [&window](const QString &name) -> QToolButton * {
             for (auto *button : window.findChildren<QToolButton *>())
-                if (button->accessibleName() == name) { click(button, button->rect().center()); return; }
+                if (button->accessibleName() == name) return button;
+            return nullptr;
         };
+        const auto clickButton = [findButton, click](const QString &name) {
+            if (auto *button = findButton(name)) click(button, button->rect().center());
+        };
+        const auto watchButton = [&window, findButton, result](const QString &name, bool Results::*clicked) {
+            if (auto *button = findButton(name)) {
+                QObject::connect(button, &QToolButton::clicked, &window,
+                    [result, clicked] { (*result).*clicked = true; });
+            }
+        };
+        watchButton("Play or pause", &Results::play);
+        watchButton("Next song", &Results::next);
+        watchButton("Next album", &Results::album);
         QTimer::singleShot(500, &window, [clickButton] { clickButton("Songs"); });
         QTimer::singleShot(1000, &window, [result, clickButton] {
             auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
@@ -148,14 +168,40 @@ int main(int argc, char **argv) {
             if (list && list->model()->rowCount())
                 click(list->viewport(), list->visualRect(list->model()->index(0, 0)).center());
         });
-        QTimer::singleShot(2300, &window, [result, &app] {
+        QTimer::singleShot(2150, &window, [&window, result, flow, clickButton] {
+            auto *drawer = window.findChild<PiTunes::TrackDrawer *>();
+            if (drawer && drawer->isVisible()) clickButton("Open songs drawer");
+            if (flow) result->paintsBeforeTransport = flow->paintCount();
+        });
+        QTimer::singleShot(2450, &window, [clickButton] { clickButton("Play or pause"); });
+        QTimer::singleShot(2700, &window, [clickButton] { clickButton("Next song"); });
+        QTimer::singleShot(2950, &window, [clickButton] { clickButton("Next album"); });
+        QTimer::singleShot(3700, &window, [result, flow, expectDirect3d, &app] {
+            bool opaqueViewport = false;
+            if (flow) {
+                const auto children = flow->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+                for (auto *widget : children) {
+                    if (!widget->isVisible() || !widget->testAttribute(Qt::WA_PaintOnScreen)) continue;
+                    const auto hwnd = reinterpret_cast<HWND>(widget->internalWinId());
+                    opaqueViewport = hwnd && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT);
+                    break;
+                }
+            }
+            const bool direct3d = flow && flow->renderingCapabilities().value("initialised").toBool();
+            const bool repainted = flow && flow->paintCount() > result->paintsBeforeTransport;
             QSaveFile report("interaction-report.txt");
             if (report.open(QIODevice::WriteOnly)) {
-                report.write(QString("native_menu=%1\nnative_drawer=%2\nnative_song=%3\n")
-                    .arg(result->menu).arg(result->drawer).arg(result->song).toUtf8());
+                report.write(QString("native_menu=%1\nnative_drawer=%2\nnative_song=%3\n"
+                                     "native_play=%4\nnative_next=%5\nnative_album=%6\n"
+                                     "direct3d=%7\nopaque_viewport=%8\ntransport_repaint=%9\n")
+                    .arg(result->menu).arg(result->drawer).arg(result->song)
+                    .arg(result->play).arg(result->next).arg(result->album)
+                    .arg(direct3d).arg(opaqueViewport).arg(repainted).toUtf8());
                 report.commit();
             }
-            app.exit(result->menu && result->drawer && result->song ? 0 : 1);
+            app.exit(result->menu && result->drawer && result->song && result->play &&
+                result->next && result->album && repainted &&
+                (!expectDirect3d || (direct3d && opaqueViewport)) ? 0 : 1);
         });
     }
 #endif
