@@ -57,14 +57,53 @@ Simple mixer control 'Auto-Mute Mode',0
             outputs = audio_output.list_alsa_devices(pc=True)
         self.assertEqual(outputs[0]["label"], "Built-in Audio (Realtek ALC272)")
         self.assertEqual(outputs[0]["alsa"], "plughw:CARD=Intel,DEV=0")
-        outputs[0]["controls"] = [{"name": "Speaker", "port": True, "volume": True, "state": "on"},
-                                  {"name": "Auto-Mute Mode", "port": False, "volume": False, "state": "Enabled"}]
+        outputs[0]["controls"] = audio_output.parse_mixer_controls(
+            "Simple mixer control 'Speaker',0\n  Capabilities: pvolume pswitch\n"
+            "  Front Left: Playback 48 [65%] [on]\n"
+        )
         with patch.object(audio_output, "_selected_pc_device", return_value=outputs[0]), \
                 patch.object(audio_output, "_run_pc_audio") as run:
             audio_output.apply_pc_mixer({"alsa": outputs[0]["alsa"], "control": "Speaker", "state": "mute"})
             run.assert_called_once_with(["amixer", "-q", "-c", "0", "sset", "Speaker", "mute"])
             with self.assertRaises(ValueError):
                 audio_output.apply_pc_mixer({"alsa": outputs[0]["alsa"], "control": "Speaker", "percent": 101})
+
+    def test_automatic_output_exposes_active_master_and_pcm_without_guessing(self):
+        controls = audio_output.parse_mixer_controls(
+            "Simple mixer control 'Master',0\n  Capabilities: pvolume pswitch\n"
+            "  Mono: Playback 20 [32%] [on]\n"
+            "Simple mixer control 'PCM',0\n  Capabilities: pvolume\n"
+            "  Front Left: Playback 25 [25%]\n"
+            "Simple mixer control 'Mic Boost',0\n  Capabilities: pvolume\n"
+            "  Front Left: Playback 4 [40%]\n"
+        )
+        self.assertEqual([(row["name"], row["switch"]) for row in controls if row["level"]],
+                         [("Master", True), ("PCM", False)])
+        analog = {"alsa": "plughw:CARD=Intel,DEV=0", "card": 1, "device": 0, "kind": "analog",
+                  "label": "Built-in Audio (Realtek ALC272)", "controls": controls}
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            marker = root / "pitunes-pc-image"
+            marker.touch()
+            config = root / "mpd.conf"
+            config.write_text('        # PiTunes automatic playback device\n        device "plughw:1,0"\n')
+            with patch.object(audio_output, "PC_IMAGE", marker), \
+                    patch.object(audio_output, "MPD_CONFIG", config), \
+                    patch.object(audio_output, "list_alsa_devices", side_effect=lambda **_: [analog]), \
+                    patch.object(audio_output, "_run_pc_audio") as run:
+                default, explicit = audio_output.audio_devices_payload({})["devices"]
+                self.assertEqual((default["alsa"], default["controls"]), ("default", controls))
+                self.assertEqual(explicit, analog)
+                audio_output.apply_pc_mixer({"alsa": "default", "control": "Master", "percent": 62})
+                run.assert_called_once_with(["amixer", "-q", "-c", "1", "sset", "Master", "62%"])
+                run.reset_mock()
+                audio_output.apply_pc_mixer({"alsa": "default", "control": "PCM", "percent": 70, "state": "unmute"})
+                run.assert_called_once_with(["amixer", "-q", "-c", "1", "sset", "PCM", "70%"])
+                for name in ("PCM", "Mic Boost"):
+                    with self.assertRaises(ValueError):
+                        audio_output.apply_pc_mixer({"alsa": "default", "control": name, "state": "unmute"})
+                config.write_text('        device "plughw:CARD=Intel,DEV=0"\n')
+                self.assertNotIn("controls", audio_output.audio_devices_payload({})["devices"][0])
 
     def test_automatic_route_prefers_local_analogue(self):
         import sys

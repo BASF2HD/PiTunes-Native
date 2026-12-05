@@ -150,6 +150,13 @@ rm -rf "${BOOT_SOURCE}"
 kernels=("${TARGET}"/boot/vmlinuz-*)
 [ "${#kernels[@]}" = 1 ] && test -s "${kernels[0]}"
 release="${kernels[0]##*/vmlinuz-}"
+for driver in b43 snd_hda_intel snd_hda_codec_realtek; do
+  if ! module=$(run modinfo -k "${release}" -n "${driver}") ||
+     [[ "${module}" != '(builtin)' && ( "${module}" != /* || ! -s "${TARGET}${module}" ) ]]; then
+    printf 'Missing driver %s for kernel %s\n' "${driver}" "${release}" >&2
+    exit 1
+  fi
+done
 if [[ "${ARCH}" = i386 ]]; then
   test -s "${TARGET}/lib/modules/${release}/modules.alias"
   test -s "${TARGET}/etc/systemd/system/pitunes-bcm4312-import.service"
@@ -158,7 +165,8 @@ if [[ "${ARCH}" = i386 ]]; then
     exit 1
   fi
 fi
-printf 'PiTunes PC USB\nArchitecture: %s\nSource commit: %s\nKernel: %s\n' "${ARCH}" "${COMMIT:-unknown}" "${release}" \
+printf 'PiTunes PC USB\nArchitecture: %s\nSource commit: %s\nKernel: %s\nDrivers: b43, snd_hda_intel, snd_hda_codec_realtek\n' \
+  "${ARCH}" "${COMMIT:-unknown}" "${release}" \
   >"${TARGET}/boot/efi/PITUNES-BUILD.txt"
 
 for unit in nginx.service mpd.service pitunes-api.service lightdm.service NetworkManager.service; do

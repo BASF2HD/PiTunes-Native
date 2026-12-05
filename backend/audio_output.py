@@ -18,8 +18,11 @@ HATS_FILE = PROJECT_ROOT / "config" / "dac-hats.json"
 APPLY_SCRIPT = PROJECT_ROOT / "scripts" / "apply-audio-output.sh"
 
 PC_IMAGE = Path("/etc/pitunes-pc-image")
+MPD_CONFIG = Path("/etc/mpd.conf")
+AUTO_DEVICE = re.compile(r'(?m)(^        # PiTunes automatic playback device\n        device +)"([^"\r\n]+)"$')
 VALID_ROUTES = frozenset({"usb-dac", "dac-hat", "hdmi", "headphones", "pc-alsa"})
 CONTROL_NAME = re.compile(r"[ A-Za-z0-9_.+()-]{1,60}")
+OUTPUT_LEVEL_CONTROLS = frozenset({"Master", "PCM", "Speaker", "Headphone"})
 
 # Kernel/ALSA identifiers mapped to short labels when device text is too technical.
 CARD_ALIASES = {
@@ -217,7 +220,8 @@ def parse_mixer_controls(output: str) -> list[dict[str, Any]]:
             state = ("/".join(dict.fromkeys(values)) if values else
                      enum[1] if enum and enum[1] in ("Enabled", "Disabled") else "")
             percentages = re.findall(r"(?m)^.+Playback[^\n]*?\[(\d+)%\]", body)
-            controls.append({"name": label, "volume": volume, "port": port, "state": state,
+            controls.append({"name": label, "volume": volume, "port": port, "switch": switch,
+                             "level": label in OUTPUT_LEVEL_CONTROLS and (volume or switch), "state": state,
                              "percent": int(percentages[0]) if percentages else None})
     return controls
 
@@ -254,6 +258,12 @@ def normalize_route(route: str | None) -> str:
 def audio_devices_payload(settings: dict[str, Any]) -> dict[str, Any]:
     pc = PC_IMAGE.is_file()
     devices = list_alsa_devices(pc=pc)
+    if pc:
+        automatic = _find_pc_device(devices, "default")
+        default = {"label": "ALSA default", "card": -1, "device": 0}
+        if automatic:
+            default = {**automatic, "label": f"Automatic · {automatic['label']}"}
+        devices.insert(0, {**default, "alsa": "default"})
     routes = [
         {"id": "hdmi", "label": "HDMI"},
         {"id": "headphones", "label": "3.5 mm Headphones"},
@@ -262,7 +272,7 @@ def audio_devices_payload(settings: dict[str, Any]) -> dict[str, Any]:
     ]
     return {
         "platform": "pc" if pc else "pi",
-        "devices": ([{"alsa": "default", "label": "ALSA default", "card": -1, "device": 0}] + devices) if pc else devices,
+        "devices": devices,
         "hats": [] if pc else load_dac_hats(),
         "routes": ([{"id": "pc-alsa", "label": "ALSA playback"}] + routes[:-1]) if pc else routes,
         "current": {
@@ -274,12 +284,25 @@ def audio_devices_payload(settings: dict[str, Any]) -> dict[str, Any]:
         },
     }
 
+def _find_pc_device(devices: list[dict[str, Any]], alsa: str) -> dict[str, Any] | None:
+    if alsa == "default":
+        try:
+            match = AUTO_DEVICE.search(MPD_CONFIG.read_text())
+        except OSError:
+            return None
+        if not match:
+            return None
+        alsa = match[2]
+    numeric = re.fullmatch(r"(?:plug)?hw:(\d+),(\d+)", alsa or "")
+    address = (int(numeric[1]), int(numeric[2])) if numeric else None
+    return next((entry for entry in devices if entry["alsa"] == alsa
+                 or (entry["card"], entry["device"]) == address), None)
 
 
 def _selected_pc_device(alsa: str) -> dict[str, Any]:
     if not PC_IMAGE.is_file():
         raise ValueError("This control is available on PC images.")
-    device = next((entry for entry in list_alsa_devices(pc=True) if entry["alsa"] == alsa), None)
+    device = _find_pc_device(list_alsa_devices(pc=True), alsa)
     if not device:
         raise ValueError("Select a detected audio device first.")
     return device
@@ -296,17 +319,17 @@ def apply_pc_mixer(body: dict[str, Any]) -> dict[str, Any]:
         action = body.get("state")
         if action in ("Enabled", "Disabled"):
             args.append(action)
-    elif control["port"]:
+    elif control["level"]:
         if "percent" in body:
             percent = body["percent"]
             if type(percent) is not int or not control["volume"] or not 0 <= percent <= 100:
                 raise ValueError("Volume must be a supported percent from 0 to 100.")
             args.append(f"{percent}%")
         action = body.get("state")
-        if action in ("mute", "unmute"):
+        if control["switch"] and action in ("mute", "unmute"):
             args.append(action)
     if not args:
-        raise ValueError("Select a supported speaker, headphone or auto-mute setting.")
+        raise ValueError("Select a supported hardware level or auto-mute setting.")
     _run_pc_audio(["amixer", "-q", "-c", str(device["card"]), "sset", name, *args])
     return {"ok": True, "message": f"{name} updated."}
 
@@ -338,9 +361,8 @@ def _run_pc_audio(command: list[str], data: bytes | None = None) -> None:
 
 
 def test_pc_audio(body: dict[str, Any]) -> dict[str, Any]:
-    alsa = body.get("alsa")
-    _selected_pc_device(alsa)
-    _run_pc_audio(["aplay", "-q", "-D", alsa], _test_clip())
+    device = _selected_pc_device(body.get("alsa"))
+    _run_pc_audio(["aplay", "-q", "-D", device["alsa"]], _test_clip())
     return {"ok": True, "message": "Test tone sent to the selected output."}
 
 

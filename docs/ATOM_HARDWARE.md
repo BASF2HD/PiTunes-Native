@@ -116,12 +116,13 @@ The regular template now opens in Full animation mode. Settings → System offer
 15, 20, 30 or 60 FPS limits. CoverFlow retains full-resolution artwork, projected
 reflections and stopped idle rendering. Saved Lightweight settings migrate to On.
 
-In PC Audio, select the analogue **Output device**. Automatic also resolves
-a detected built-in analogue PCM before the MPD service starts. Selecting the
-analogue PCM explicitly exposes the reported speaker and headphone settings.
-Auto-Mute is the codec's own jack-sense behavior. The test button plays a
-half-second low-level tone only after confirmation and while MPD is stopped.
-Existing mixer levels are left alone at boot.
+In PC Audio, select the analogue **Output device** or leave it on Automatic.
+Automatic resolves a built-in analogue PCM before MPD starts. **Hardware
+level** exposes the selected card's Master, PCM, Speaker and Headphone
+controls when the codec reports them. MPD software volume and ALSA hardware
+levels are separate. Auto-Mute is the codec's own jack-sense behavior. The
+test button plays a half-second low-level tone after confirmation and while
+MPD is stopped. Existing mixer levels are left alone at boot.
 
 When macOS sees the USB under `diskutil list external physical` but Finder does
 not mount it, identify the FAT EFI partition by its size (134 MB) and use

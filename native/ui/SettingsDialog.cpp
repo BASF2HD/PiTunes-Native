@@ -671,13 +671,15 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         portLayout->addWidget(portState);
         portLayout->addWidget(portVolume);
         portLayout->addWidget(applyPort);
-        auto *portLabel = new QLabel("Speaker / headphone");
+        auto *portLabel = new QLabel("Hardware level");
         audio->addRow(portLabel, portRow);
         portLabel->hide(); portRow->hide();
         const auto showPort = [=] {
             const auto info = portControl->currentData().toJsonObject();
             const auto state = textValue(info["state"]);
             const bool automatic = textValue(info["name"]) == "Auto-Mute Mode";
+            const bool hasSwitch = boolValue(info["switch"]) || boolValue(info["port"]);
+            portState->setVisible(automatic || hasSwitch);
             portState->clear();
             if (automatic) {
                 portState->addItems({"Enabled", "Disabled"});
@@ -694,9 +696,12 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         connect(applyPort, &QPushButton::clicked, this, [=] {
             const auto info = portControl->currentData().toJsonObject();
             const auto name = textValue(info["name"]);
-            const QString state = name == "Auto-Mute Mode" ? portState->currentText()
-                : portState->currentIndex() == 0 ? "unmute" : "mute";
-            QJsonObject command{{"alsa", device->currentData().toString()}, {"control", name}, {"state", state}};
+            QJsonObject command{{"alsa", device->currentData().toString()}, {"control", name}};
+            if (!portState->isHidden()) {
+                const QString state = name == "Auto-Mute Mode" ? portState->currentText()
+                    : portState->currentIndex() == 0 ? "unmute" : "mute";
+                command.insert("state", state);
+            }
             if (!portVolume->isHidden()) command.insert("percent", portVolume->value());
             api->post("/api/audio/mixer", command, result);
         });
@@ -720,7 +725,8 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
                 const auto info = entry.toObject();
                 const auto name = textValue(info["name"]);
                 if (boolValue(info["volume"])) mixerControl->addItem(name, name);
-                if (boolValue(info["port"]) || name == "Auto-Mute Mode") portControl->addItem(name, info);
+                if (boolValue(info["level"]) || boolValue(info["port"]) || name == "Auto-Mute Mode")
+                    portControl->addItem(name, info);
                 const auto state = textValue(info["state"]);
                 if (!state.isEmpty()) status << name + ": " + state;
             }
@@ -729,14 +735,15 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             const bool pc = route->currentData().toString() == "pc-alsa";
             const int chosenPort = portControl->findText(previousPort);
             if (chosenPort >= 0) portControl->setCurrentIndex(chosenPort);
-            const bool showPorts = !preview && pc && device->currentData(Qt::UserRole + 2).toString() == "analog"
-                && portControl->count() > 0;
+            const bool analog = device->currentData(Qt::UserRole + 2).toString() == "analog";
+            const bool showPorts = !preview && pc && analog && portControl->count() > 0;
             portLabel->setVisible(showPorts);
             portRow->setVisible(showPorts);
             testOutput->setVisible(!preview && pc);
-            testOutput->setEnabled(device->currentIndex() > 0);
+            testOutput->setEnabled(device->currentIndex() > 0 || analog);
             showPort();
-            const bool showControl = pc && mixer->currentText() == "hardware" && mixerControl->count() > 1;
+            const bool showControl = pc && device->currentIndex() > 0 && mixer->currentText() == "hardware"
+                && mixerControl->count() > 1;
             mixerControl->setVisible(showControl);
             mixerLabel->setVisible(showControl);
             ports->setText(status.join(" · "));
@@ -807,7 +814,14 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             for (const auto &v : o["devices"].toArray()) {
                 const auto d = v.toObject();
                 const auto id = textValue(d["alsa"]);
-                if (id == "default") continue;
+                if (id == "default") {
+                    if (pc && !textValue(d["kind"]).isEmpty()) {
+                        device->setItemText(0, textValue(d["label"]));
+                        device->setItemData(0, d["controls"].toArray(), Qt::UserRole + 1);
+                        device->setItemData(0, textValue(d["kind"]), Qt::UserRole + 2);
+                    }
+                    continue;
+                }
                 const auto availability = textValue(d["availability"]);
                 auto label = textValue(d["label"]);
                 if (windows && !availability.isEmpty()) label += " · " + availability;

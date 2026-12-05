@@ -5,9 +5,8 @@ from pathlib import Path
 import re
 import tempfile
 
-from audio_output import _proc_pcm_devices
+from audio_output import AUTO_DEVICE, _proc_pcm_devices
 
-AUTO_DEVICE = re.compile(r'(?m)(^        # PiTunes automatic playback device\n        device +)".*"$')
 DEVICE = re.compile(r"plughw:(?:CARD=[A-Za-z0-9_]+,DEV=\d+|\d+,\d+)")
 
 

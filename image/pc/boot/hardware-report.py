@@ -171,7 +171,9 @@ def collect():
                 continue
             values = sorted(set(re.findall(r"\[(on|off)\]|Item0: '(Enabled|Disabled)'", output)))
             observed = "/".join(a or b for a, b in values)
-            yield f"Card {index}: {control} {observed or 'present'}"
+            levels = list(dict.fromkeys(re.findall(r"(?m)^.+Playback[^\n]*?\[(\d{1,3}%)\]", output)))
+            details = " ".join(value for value in ("/".join(levels), observed) if value)
+            yield f"Card {index}: {control} {details or 'present'}"
 
     yield "\nService state"
     for unit in UNITS:

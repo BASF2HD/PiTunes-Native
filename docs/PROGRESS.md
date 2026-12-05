@@ -749,3 +749,18 @@ packaging smoke test now clicks Play, Next Song and Next Album through
 `SendInput`, checks for a repaint, and verifies the child window style while
 Direct3D is running. Flicker during clicks on the owner's graphics driver
 requires a physical retest.
+
+## Atom wireless and hardware volume follow-up
+
+The hardware report recovered from the owner's `a374445` i386 USB shows
+the BCM4312 bound to b43 with all three LP-PHY firmware files missing.
+It detects the Realtek ALC272 analogue PCM. PC builds verify that the kernel
+includes b43, Intel HDA and the Realtek codec driver. The public image retains
+the offline firmware importer. The package containing the extracted firmware
+stays local to the owner.
+
+PC Audio resolves the boot-selected analogue PCM from MPD's configuration
+and exposes its Master and PCM hardware levels alongside the existing port
+controls. The boot report includes ALSA playback percentages when available.
+Existing hardware levels remain in place at boot. Wireless association and
+the physical speaker level require a retest on the Atom.
