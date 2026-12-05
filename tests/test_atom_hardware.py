@@ -92,7 +92,9 @@ Simple mixer control 'Auto-Mute Mode',0
                     patch.object(audio_output, "list_alsa_devices", side_effect=lambda **_: [analog]), \
                     patch.object(audio_output, "_run_pc_audio") as run:
                 default, explicit = audio_output.audio_devices_payload({})["devices"]
-                self.assertEqual((default["alsa"], default["controls"]), ("default", controls))
+                self.assertEqual((default["alsa"], default["resolved_device"]), ("default", analog))
+                self.assertNotIn("kind", default)
+                self.assertNotIn("analog", default["label"].lower())
                 self.assertEqual(explicit, analog)
                 audio_output.apply_pc_mixer({"alsa": "default", "control": "Master", "percent": 62})
                 run.assert_called_once_with(["amixer", "-q", "-c", "1", "sset", "Master", "62%"])
@@ -103,7 +105,7 @@ Simple mixer control 'Auto-Mute Mode',0
                     with self.assertRaises(ValueError):
                         audio_output.apply_pc_mixer({"alsa": "default", "control": name, "state": "unmute"})
                 config.write_text('        device "plughw:CARD=Intel,DEV=0"\n')
-                self.assertNotIn("controls", audio_output.audio_devices_payload({})["devices"][0])
+                self.assertNotIn("resolved_device", audio_output.audio_devices_payload({})["devices"][0])
 
     def test_automatic_route_prefers_local_analogue(self):
         import sys

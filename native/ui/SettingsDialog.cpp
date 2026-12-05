@@ -815,10 +815,11 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
                 const auto d = v.toObject();
                 const auto id = textValue(d["alsa"]);
                 if (id == "default") {
-                    if (pc && !textValue(d["kind"]).isEmpty()) {
-                        device->setItemText(0, textValue(d["label"]));
-                        device->setItemData(0, d["controls"].toArray(), Qt::UserRole + 1);
-                        device->setItemData(0, textValue(d["kind"]), Qt::UserRole + 2);
+                    const auto resolved = d["resolved_device"].toObject();
+                    if (pc && !resolved.isEmpty()) {
+                        device->setItemText(0, "Automatic · " + textValue(resolved["label"]));
+                        device->setItemData(0, resolved["controls"].toArray(), Qt::UserRole + 1);
+                        device->setItemData(0, textValue(resolved["kind"]), Qt::UserRole + 2);
                     }
                     continue;
                 }

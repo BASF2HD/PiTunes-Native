@@ -260,10 +260,10 @@ def audio_devices_payload(settings: dict[str, Any]) -> dict[str, Any]:
     devices = list_alsa_devices(pc=pc)
     if pc:
         automatic = _find_pc_device(devices, "default")
-        default = {"label": "ALSA default", "card": -1, "device": 0}
+        default = {"alsa": "default", "label": "ALSA default", "card": -1, "device": 0}
         if automatic:
-            default = {**automatic, "label": f"Automatic · {automatic['label']}"}
-        devices.insert(0, {**default, "alsa": "default"})
+            default["resolved_device"] = automatic
+        devices.insert(0, default)
     routes = [
         {"id": "hdmi", "label": "HDMI"},
         {"id": "headphones", "label": "3.5 mm Headphones"},
