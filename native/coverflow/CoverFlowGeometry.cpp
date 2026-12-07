@@ -6,17 +6,19 @@
 namespace PiTunes {
 namespace {
 constexpr double pi = 3.141592653589793;
-// Normalized Apple iTunes 10.7 Cover Flow perspective (matching NaviGlassPlayer
-// normalizePerspective=true): +/-60 deg side angle, 97% outer front-edge height,
-// ~66.8% inner edge height, ~60% visible width on slot +/-1, ~13.9% side step,
-// and horizon 54% down from the top edge of the centre cover.
+// Normalized Apple iTunes 10.7 Cover Flow perspective (matching Coverflow-research
+// 9428f12 normalizePerspective=true): +/-60 deg side angle, 97% outer front-edge
+// height, ~66.8% inner edge height, ~59.8% visible width on slot +/-1, ~13.9% side
+// step, 54% horizon, and seamless reflection join.
 constexpr double sideAngle = 60. * pi / 180.;
 constexpr double focalLength = 1.855;
+constexpr double depthNear = 0.5;
+constexpr double depthFar = 20.0;
 constexpr double outerEdgeScale = 0.97;
 constexpr double sinSideAngle = 0.8660254037844386; // sin(60 deg)
 constexpr double sideDepth = focalLength * (1.0 / outerEdgeScale - 1.0) + 0.5 * sinSideAngle;
-constexpr double gapInset = 0.115;
-constexpr double sideStart = 1.0 - gapInset; // 0.885 in cover-width units
+constexpr double gapInset = 0.118;
+constexpr double sideStart = 1.0 - gapInset; // 0.882 in cover-width units
 constexpr double sideStep = 1.0 / 7.0;       // W - trunc(6*W/7)
 constexpr double outerExtra = (6.0 / 7.0) / 4.0;
 constexpr double horizon = 0.54;
@@ -26,6 +28,11 @@ constexpr double edgeFadeStartAlpha = 0.30;
 
 double perspective(double depth) {
     return focalLength / (focalLength + depth);
+}
+
+double ndcDepth(double depth) {
+    const double zEye = std::max(depthNear, focalLength + depth);
+    return std::clamp((depthFar / (depthFar - depthNear)) * (1.0 - depthNear / zEye), 0.0, 1.0);
 }
 
 // The side stack keeps the same slot spacing for every slot up to `stackSlots`.
@@ -71,11 +78,12 @@ CoverPose coverPose(double distance, int sideSlots) {
 int coverVisibleSideSlots(double halfViewport) {
     // A settled side cover's outer front edge projects at
     // (railOffset + 0.5 * cos(sideAngle)) * outerEdgeScale cover widths from the
-    // centre. Return the last uniform stack slot whose outer edge is on screen.
+    // centre. Match Coverflow-research (9428f12) coverflow_model.hpp: expand up
+    // to 24 side slots per side on ultrawide viewports.
     const double outerHalfWidth = 0.5 * std::cos(sideAngle);
     const double fit = 1. + (halfViewport / outerEdgeScale - sideStart - outerHalfWidth) / sideStep;
     if (!(fit > double(coverSideSlots))) return coverSideSlots;
-    return int(std::min(fit, 512.));
+    return std::min(coverMaxExpandedSideSlots, std::max(coverSideSlots, int(std::ceil(fit))));
 }
 
 double coverMoveProgress(double seconds) {
@@ -155,6 +163,18 @@ double coverEdgeFade(double poseX, int sideSlots) {
     return coverEdgeFade(shifted);
 }
 
+CoverDepthMode coverDepthMode(double poseX) {
+    return std::abs(poseX) < sideStart - 1e-6 ? CoverDepthMode::Less : CoverDepthMode::Always;
+}
+
+bool coverDrawsOutsideIn(int rowA, const CoverPose &poseA, int rowB, const CoverPose &poseB) {
+    const double distA = std::abs(poseA.x);
+    const double distB = std::abs(poseB.x);
+    if (std::abs(distA - distB) > 1e-9) return distA > distB;
+    if (std::abs(poseA.depth - poseB.depth) > 1e-9) return poseA.depth > poseB.depth;
+    return rowA < rowB;
+}
+
 bool coverDrawsBehind(int rowA, const CoverPose &poseA, int rowB, const CoverPose &poseB,
                       int selectedRow, double centerDepth) {
     constexpr double handoverMaxYawRad = 0.5235987755982988; // 30 degrees
@@ -187,7 +207,8 @@ CoverQuads projectCover(const CoverPose &pose, double pixels, const QPointF &ori
     const auto quad = [&](double top, double bottom) {
         return QPolygonF({point(-.5, top), point(.5, top), point(.5, bottom), point(-.5, bottom)});
     };
-    return {quad(0., 1.), quad(1. + reflectionGap, 1.5 + reflectionGap)};
+    return {quad(0., 1.), quad(1. + reflectionGap, 1.5 + reflectionGap),
+            ndcDepth(pose.depth + 0.5 * sine), ndcDepth(pose.depth - 0.5 * sine)};
 }
 
 double coverReach(double halfViewport) {

@@ -29,7 +29,8 @@ struct Vertex { float x, y, z, rhw; DWORD color; float u, v; };
 // edge is proportional to 1/w. D3D uses that ratio to interpolate UVs across
 // the face without a seam between triangles.
 void band(Vertex *out, const QPolygonF &quad, float top, float bottom,
-          int topLight, int bottomLight, bool reflected, float scaleU, float scaleV) {
+          int topLight, int bottomLight, bool reflected, float scaleU, float scaleV,
+          float leftZ, float rightZ) {
     const double left = quad[3].y() - quad[0].y();
     const double right = quad[2].y() - quad[1].y();
     const double normal = (left + right) * .5;
@@ -37,7 +38,8 @@ void band(Vertex *out, const QPolygonF &quad, float top, float bottom,
         const int end = edge ? 2 : 3;
         const QPointF p = quad[edge] + (quad[end] - quad[edge]) * t;
         const float v = reflected ? 1.f - .5f * t : t;
-        return Vertex{float(p.x() - .5), float(p.y() - .5), .5f, float((edge ? right : left) / normal),
+        return Vertex{float(p.x() - .5), float(p.y() - .5), edge ? rightZ : leftZ,
+                      float((edge ? right : left) / normal),
                       D3DCOLOR_XRGB(light, light, light), float(edge) * scaleU, v * scaleV};
     };
     out[0] = vertex(0, top, topLight);
@@ -53,6 +55,7 @@ struct D3dShelf::Data {
     HMODULE dll = nullptr;
     Com<IDirect3DDevice9> device;
     IDirect3DDevice9Ex *ex = nullptr; // same owned reference as device
+    D3DFORMAT depthFormat = D3DFMT_UNKNOWN;
     struct Texture {
         Com<IDirect3DTexture9> object;
         qint64 bytes = 0;
@@ -96,6 +99,10 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
         p.BackBufferHeight = UINT(pixels.height());
         p.BackBufferFormat = D3DFMT_UNKNOWN;
         p.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+        if (state->depthFormat != D3DFMT_UNKNOWN) {
+            p.EnableAutoDepthStencil = TRUE;
+            p.AutoDepthStencilFormat = state->depthFormat;
+        }
         return p;
     };
     const auto adapterFor = [&](IDirect3D9 *api) {
@@ -126,6 +133,20 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
         capabilities["maximumTextureHeight"] = int(caps.MaxTextureHeight);
         capabilities["argbTextures"] = SUCCEEDED(api->CheckDeviceFormat(index, D3DDEVTYPE_HAL,
             D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_A8R8G8B8));
+        D3DDISPLAYMODE mode{};
+        const D3DFORMAT adapterFmt = SUCCEEDED(api->GetAdapterDisplayMode(index, &mode))
+            ? mode.Format : D3DFMT_X8R8G8B8;
+        state->depthFormat = D3DFMT_UNKNOWN;
+        for (const D3DFORMAT candidate : {D3DFMT_D24S8, D3DFMT_D16}) {
+            if (SUCCEEDED(api->CheckDeviceFormat(index, D3DDEVTYPE_HAL, adapterFmt,
+                    D3DUSAGE_DEPTHSTENCIL, D3DRTYPE_SURFACE, candidate)) &&
+                SUCCEEDED(api->CheckDepthStencilMatch(index, D3DDEVTYPE_HAL, adapterFmt,
+                    adapterFmt, candidate))) {
+                state->depthFormat = candidate;
+                break;
+            }
+        }
+        capabilities["depthBuffer"] = state->depthFormat != D3DFMT_UNKNOWN;
         if (FAILED(result)) return result;
         const DWORD filtering = D3DPTFILTERCAPS_MINFLINEAR | D3DPTFILTERCAPS_MAGFLINEAR;
         if ((caps.TextureFilterCaps & filtering) != filtering || caps.MaxTextureWidth < 512 ||
@@ -262,22 +283,36 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
     counters = {};
     counters.textures = int(d->textures.size());
     counters.textureBytes = allocated;
-    if (!check(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.f, 0)) || !check(device->BeginScene())) return false;
+    const bool hasDepth = d->depthFormat != D3DFMT_UNKNOWN;
+    const DWORD clearFlags = D3DCLEAR_TARGET | (hasDepth ? D3DCLEAR_ZBUFFER : 0);
+    if (!check(device->Clear(0, nullptr, clearFlags, 0, 1.f, 0)) || !check(device->BeginScene())) return false;
     bool ok = true;
     for (const bool reflected : {true, false}) {
+        if (!reflected && hasDepth) {
+            if (!check(device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.f, 0))) {
+                ok = false;
+                break;
+            }
+        }
         device->SetRenderState(D3DRS_ALPHABLENDENABLE, !reflected);
         for (const auto &card : cards) {
             if (reflected && card.reflection.isEmpty()) continue;
+            const bool useZ = !card.overlay && hasDepth;
+            device->SetRenderState(D3DRS_ZENABLE, useZ ? D3DZB_TRUE : D3DZB_FALSE);
+            device->SetRenderState(D3DRS_ZWRITEENABLE, useZ ? TRUE : FALSE);
+            if (useZ) device->SetRenderState(D3DRS_ZFUNC, card.depthTest ? D3DCMP_LESS : D3DCMP_ALWAYS);
             device->SetRenderState(D3DRS_SRCBLEND, card.overlay ? D3DBLEND_ONE : D3DBLEND_SRCALPHA);
             const auto &texture = d->textures.at(art.at(card.art).cacheKey());
             const float fade = card.overlay ? 1.f : std::clamp(card.brightness, 0.f, 1.f);
             const auto lit = [fade](int base) { return int(base * fade + .5f); };
+            const float lz = std::clamp(card.leftZ, 0.f, 1.f);
+            const float rz = std::clamp(card.rightZ, 0.f, 1.f);
             Vertex vertices[18];
             if (reflected) {
-                band(vertices, card.reflection, 0.f, .40f, lit(95), lit(78), true, texture.scaleU, texture.scaleV);
-                band(vertices + 6, card.reflection, .40f, .66f, lit(78), lit(61), true, texture.scaleU, texture.scaleV);
-                band(vertices + 12, card.reflection, .66f, 1.f, lit(61), 0, true, texture.scaleU, texture.scaleV);
-            } else band(vertices, card.face, 0.f, 1.f, lit(255), lit(255), false, texture.scaleU, texture.scaleV);
+                band(vertices, card.reflection, 0.f, .40f, lit(102), lit(82), true, texture.scaleU, texture.scaleV, lz, rz);
+                band(vertices + 6, card.reflection, .40f, .66f, lit(82), lit(62), true, texture.scaleU, texture.scaleV, lz, rz);
+                band(vertices + 12, card.reflection, .66f, 1.f, lit(62), 0, true, texture.scaleU, texture.scaleV, lz, rz);
+            } else band(vertices, card.face, 0.f, 1.f, lit(255), lit(255), false, texture.scaleU, texture.scaleV, lz, rz);
             if (!check(device->SetTexture(0, d->textures.at(art.at(card.art).cacheKey()).object.ptr)) ||
                 !check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, reflected ? 6 : 2, vertices, sizeof(Vertex)))) {
                 ok = false;

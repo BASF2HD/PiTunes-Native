@@ -119,6 +119,7 @@ private:
     bool m_wheelMovedInGesture = false;
     bool m_wheelPrecisionAngle = false;
     int m_target = 0;
+    int m_settledIndex = 0;
     int m_captionRow = -1;
     AnimationMode m_animationMode = AnimationMode::Full;
     bool m_dragging = false, m_sampleFrames = false;

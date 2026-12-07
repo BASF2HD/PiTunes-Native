@@ -92,9 +92,9 @@ Artwork ArtworkCache::decode(const QByteArray &data, int size) {
     // masking and alpha-blending every projected reflection on every frame.
     painter.drawImage(QPoint(0, 0), reflected, source);
     QLinearGradient fade(0, 0, 0, result.reflection.height());
-    fade.setColorAt(0, QColor(0, 0, 0, 160));
-    fade.setColorAt(.40, QColor(0, 0, 0, 177));
-    fade.setColorAt(.66, QColor(0, 0, 0, 194));
+    fade.setColorAt(0, QColor(0, 0, 0, 153));
+    fade.setColorAt(.40, QColor(0, 0, 0, 173));
+    fade.setColorAt(.66, QColor(0, 0, 0, 193));
     fade.setColorAt(1, Qt::black);
     painter.fillRect(result.reflection.rect(), fade);
     painter.end();

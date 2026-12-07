@@ -1309,7 +1309,7 @@ private slots:
         const auto right = projectCover(coverPose(1.), 100., {});
         const auto left = projectCover(coverPose(-1.), 100., {});
         QVERIFY(right.face[0].x() < centre.face[1].x());
-        QVERIFY(right.face[1].x() - centre.face[1].x() > 60.);
+        QVERIFY(qAbs((right.face[1].x() - centre.face[1].x()) - 59.8) < 0.3);
         QVERIFY(right.face[2].y() > 97. && right.face[2].y() < 100.);
         QVERIFY(right.face[3].y() < 88.);
         QCOMPARE(right.face[2].y(), left.face[3].y());
@@ -1495,6 +1495,25 @@ private slots:
         QVERIFY(coverDrawsBehind(12, coverPose(2.), 11, coverPose(1.), 30, farTarget.depth));
         QVERIFY(coverDrawsBehind(9, coverPose(-2.), 10, coverPose(-1.), 30, farTarget.depth));
         QVERIFY(!coverDrawsBehind(11, coverPose(1.), 12, coverPose(2.), 30, farTarget.depth));
+
+        // Coverflow-research (9428f12) per-cover Z-buffer rules & NDC depths:
+        // center transition zone uses LESS, side stacks use ALWAYS, and NDC Z
+        // is strictly closer at center than side outer edge < side inner edge.
+        QCOMPARE(coverDepthMode(coverPose(0.).x), CoverDepthMode::Less);
+        QCOMPARE(coverDepthMode(0.5), CoverDepthMode::Less);
+        QCOMPARE(coverDepthMode(-0.5), CoverDepthMode::Less);
+        QCOMPARE(coverDepthMode(coverPose(1.).x), CoverDepthMode::Always);
+        QCOMPARE(coverDepthMode(coverPose(-1.).x), CoverDepthMode::Always);
+        QCOMPARE(coverDepthMode(coverPose(8.).x), CoverDepthMode::Always);
+        const auto leftQuad = projectCover(coverPose(-1.), 100., {});
+        QVERIFY(centre.leftNdcZ > 0.0 && centre.leftNdcZ < 1.0);
+        QCOMPARE(centre.leftNdcZ, centre.rightNdcZ);
+        QVERIFY(centre.leftNdcZ < right.rightNdcZ);
+        QVERIFY(right.rightNdcZ < right.leftNdcZ);
+        QCOMPARE(leftQuad.leftNdcZ, right.rightNdcZ);
+        QCOMPARE(leftQuad.rightNdcZ, right.leftNdcZ);
+        QVERIFY(coverDrawsOutsideIn(12, coverPose(2.), 11, coverPose(1.)));
+        QVERIFY(coverDrawsOutsideIn(11, coverPose(1.), 10, coverPose(0.)));
     }
     void nearerReflectionHidesItsNeighbour() {
         HttpFixture server;

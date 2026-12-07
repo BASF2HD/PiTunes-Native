@@ -15,6 +15,9 @@ public:
         QPolygonF face, reflection;
         bool overlay = false;
         float brightness = 1.f;
+        bool depthTest = false;
+        float leftZ = 0.5f;
+        float rightZ = 0.5f;
     };
     struct Counters {
         int draws = 0;

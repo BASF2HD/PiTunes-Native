@@ -6,7 +6,11 @@ namespace PiTunes {
 struct CoverQuads {
     QPolygonF face;
     QPolygonF reflection;
+    double leftNdcZ = 0.5;
+    double rightNdcZ = 0.5;
 };
+
+enum class CoverDepthMode { Always = 8, Less = 2 };
 
 struct CoverPose {
     double x = 0.;
@@ -15,9 +19,10 @@ struct CoverPose {
 };
 
 // Validated Apple iTunes 10.7 dual-rate exponential animation constants
-// matching NaviGlassPlayer's coverflow-engine.js.
+// matching Coverflow-research (9428f12) / coverflow_model.hpp.
 constexpr int coverSideSlots = 8;
 constexpr int coverFadeSlots = 5;
+constexpr int coverMaxExpandedSideSlots = 24;
 constexpr int coverActiveWindowRadius = coverSideSlots + coverFadeSlots;
 constexpr double coverAnimDtInitialSec = 0.033;
 constexpr double coverAnimDtMinSec = 0.001;
@@ -31,6 +36,7 @@ constexpr double coverAnimSettleAngleRad = 0.5 * 3.141592653589793 / 180.0;
 constexpr double coverAnimSettlePx = 0.5;
 constexpr double coverAnimSettleDepth = 0.003;
 constexpr double coverFrontHandoverDepthEps = 0.008;
+constexpr double coverReflectionSeamOpacity = 0.4000000059604645;
 
 // Retained for tools/windows/coverflow-lab compatibility.
 constexpr double coverMoveDuration = .42;
@@ -49,6 +55,8 @@ bool stepCoverPose(CoverPose &pose, const CoverPose &target, double dtSmooth, do
 double coverAlpha(double poseX);
 double coverEdgeFade(double poseX);
 double coverEdgeFade(double poseX, int sideSlots);
+CoverDepthMode coverDepthMode(double poseX);
+bool coverDrawsOutsideIn(int rowA, const CoverPose &poseA, int rowB, const CoverPose &poseB);
 bool coverDrawsBehind(int rowA, const CoverPose &poseA, int rowB, const CoverPose &poseB,
                       int selectedRow, double centerDepth);
 

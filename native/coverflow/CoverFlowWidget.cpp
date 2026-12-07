@@ -21,6 +21,7 @@
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace PiTunes {
 namespace {
@@ -337,6 +338,7 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
     connect(model, &QAbstractItemModel::modelReset, this, [this] {
         m_wheelIdle.stop();
         m_target = 0;
+        m_settledIndex = 0;
         m_wheelRemainder = 0.;
         m_wheelAxis = 0;
         m_wheelMovedInGesture = false;
@@ -451,25 +453,36 @@ void CoverFlowWidget::select(int index, bool animate) {
     const bool changed = m_target != index;
     const int prevTarget = m_target;
     if (moving) {
-        // Exact Apple iTunes 10.7 in-flight retargeting: preserve live poses of
-        // all active covers and spawn newly entering covers at their clamped
-        // previous-slot edge so rapid sweeps redirect without jumping.
+        // Exact Apple iTunes 10.7 unbounded fast-scroll streaming (Coverflow-research
+        // 9428f12): keep m_settledIndex anchored until settled, preserve live poses of
+        // active covers, and lazily spawn entering covers at their true unbounded
+        // distance from m_settledIndex (bounded for multi-thousand-album jumps).
         const int radius = activeWindowRadius();
         const int stackSlots = sideSlots();
         const int count = m_model->rowCount();
+        constexpr int maxStreamSpan = 64;
+        const auto spawnPose = [&](int row) {
+            const int relSettled = qBound(-(maxStreamSpan + radius), row - m_settledIndex, maxStreamSpan + radius);
+            return coverPose(relSettled, stackSlots);
+        };
         if (!m_moving) {
             const int prevLo = qMax(0, prevTarget - radius);
             const int prevHi = qMin(count - 1, prevTarget + radius);
             for (int row = prevLo; row <= prevHi; ++row) {
-                if (!m_poses.contains(row)) m_poses.insert(row, coverPose(row - prevTarget, stackSlots));
+                if (!m_poses.contains(row)) m_poses.insert(row, spawnPose(row));
             }
         }
-        const int lo = qMax(0, index - radius);
-        const int hi = qMin(count - 1, index + radius);
-        for (int row = lo; row <= hi; ++row) {
-            if (!m_poses.contains(row)) {
-                const int clampedPrevRel = qBound(-radius, row - prevTarget, radius);
-                m_poses.insert(row, coverPose(clampedPrevRel, stackSlots));
+        if (std::abs(index - prevTarget) <= maxStreamSpan) {
+            const int spanLo = qMax(0, qMin(prevTarget, index) - radius);
+            const int spanHi = qMin(count - 1, qMax(prevTarget, index) + radius);
+            for (int row = spanLo; row <= spanHi; ++row) {
+                if (!m_poses.contains(row)) m_poses.insert(row, spawnPose(row));
+            }
+        } else {
+            const int lo = qMax(0, index - radius);
+            const int hi = qMin(count - 1, index + radius);
+            for (int row = lo; row <= hi; ++row) {
+                if (!m_poses.contains(row)) m_poses.insert(row, spawnPose(row));
             }
         }
         m_target = index;
@@ -513,14 +526,17 @@ bool CoverFlowWidget::stepMotion() {
     for (auto it = m_poses.begin(); it != m_poses.end();) {
         const int row = it.key();
         const int rel = row - m_target;
-        const int clampedRel = qBound(-(radius + 1), rel, radius + 1);
-        const CoverPose target = coverPose(clampedRel, stackSlots);
-        if (stepCoverPose(it.value(), target, m_dtSmooth, pixels)) {
-            stillMoving = true;
-            ++it;
-        } else if (std::abs(rel) > radius) {
+        const CoverPose target = coverPose(rel, stackSlots);
+        const bool moved = stepCoverPose(it.value(), target, m_dtSmooth, pixels);
+        const bool offWindow = std::abs(rel) > radius;
+        const bool offScreenSameSide = offWindow &&
+            coverEdgeFade(it.value().x, stackSlots) <= 0.001 &&
+            coverEdgeFade(target.x, stackSlots) <= 0.001 &&
+            it.value().x * target.x >= 0.;
+        if (offScreenSameSide || (!moved && offWindow)) {
             it = m_poses.erase(it);
         } else {
+            if (moved) stillMoving = true;
             ++it;
         }
     }
@@ -543,6 +559,7 @@ void CoverFlowWidget::settle() {
     m_firstAnimFrame = true;
     m_dtSmooth = coverAnimDtInitialSec;
     m_poses.clear();
+    m_settledIndex = m_target;
     m_visualPosition = m_target;
     updateCaption();
     prefetch();
@@ -816,9 +833,12 @@ void CoverFlowWidget::paintDirect3d() {
         if (edgeFade <= 0.001) continue;
         ordered.append({row, pose, edgeFade});
     }
+    const bool hasDepth = gpu.renderer.capabilities.value("depthBuffer").toBool();
     const double centerDepth = poseAt(m_target).depth;
-    std::sort(ordered.begin(), ordered.end(), [this, centerDepth](const OrderedRow &a, const OrderedRow &b) {
-        return coverDrawsBehind(a.row, a.pose, b.row, b.pose, m_target, centerDepth);
+    std::sort(ordered.begin(), ordered.end(), [this, hasDepth, centerDepth](const OrderedRow &a, const OrderedRow &b) {
+        return hasDepth
+            ? coverDrawsOutsideIn(a.row, a.pose, b.row, b.pose)
+            : coverDrawsBehind(a.row, a.pose, b.row, b.pose, m_target, centerDepth);
     });
     m_hits.clear();
     for (const auto &entry : ordered) {
@@ -854,7 +874,9 @@ void CoverFlowWidget::paintDirect3d() {
         }
         QTransform scale;
         scale.scale(dpr, dpr);
-        cards.append({images.size(), scale.map(quads.face), scale.map(quads.reflection), false, float(entry.edgeFade)});
+        const bool depthTest = coverDepthMode(entry.pose.x) == CoverDepthMode::Less;
+        cards.append({images.size(), scale.map(quads.face), scale.map(quads.reflection), false,
+                      float(entry.edgeFade), depthTest, float(quads.leftNdcZ), float(quads.rightNdcZ)});
         images.append(image);
     }
     const int coverCards = cards.size();
@@ -1042,22 +1064,24 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
     for (auto it = m_poses.cbegin(); it != m_poses.cend(); ++it) {
         if (it.key() < first || it.key() > last) addCard(it.key());
     }
-    const double centerDepth = poseAt(m_target).depth;
-    std::sort(cards.begin(), cards.end(), [this, centerDepth](const Card &a, const Card &b) {
-        return coverDrawsBehind(a.row, a.pose, b.row, b.pose, m_target, centerDepth);
+    std::sort(cards.begin(), cards.end(), [](const Card &a, const Card &b) {
+        return coverDrawsOutsideIn(a.row, a.pose, b.row, b.pose);
     });
 
     // Mask neighbouring reflections back to front. Paint covers in a separate
     // pass so a sloping reflection never cuts through an adjacent cover face.
+    // Within each pass, apply the exact iTunes 10.7 per-cover depth rule
+    // (Coverflow-research 9428f12): ALWAYS on side stacks, LESS in the center
+    // transition zone via a 1D pixel-column Z-buffer.
     painter.setPen(Qt::NoPen);
     painter.setBrush(Qt::black);
     const auto cached = [&](const Card &card) {
         return normalTarget && card.art
             ? sideTexture(card.album->artUrl, *card.art, card.pose, size, devicePixelRatioF()) : nullptr;
     };
-    // Reflections and faces each preserve their own ordering. A cover
-    // behind an opaque neighbour need not sample the hidden source pixels.
     const bool clipOverlaps = normalTarget && animating();
+    const int stageWidth = qMax(0, width());
+    const int stageHeight = qMax(0, height());
     const auto paintLayer = [&](bool reflected) {
         QRegion blocked;
         QVarLengthArray<QRegion, 48> clips(clipOverlaps ? cards.size() : 0);
@@ -1066,19 +1090,64 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
             const auto &poly = reflected ? card.quads.reflection : card.quads.face;
             clips[index] = QRegion(poly.boundingRect().toAlignedRect().intersected(rect())).subtracted(blocked);
             const bool opaque = card.edgeFade >= 0.999 &&
+                coverDepthMode(card.pose.x) == CoverDepthMode::Always &&
                 (reflected || !card.art || !card.art->cover.hasAlphaChannel());
             if (opaque) blocked += opaqueInterior(poly);
         }
+        QVarLengthArray<float, 2048> zBuffer(stageWidth);
+        std::fill(zBuffer.begin(), zBuffer.end(), std::numeric_limits<float>::infinity());
         for (int index = 0; index < cards.size(); ++index) {
             const auto &card = cards[index];
             const auto &poly = reflected ? card.quads.reflection : card.quads.face;
             if (clipOverlaps && clips[index].isEmpty()) continue;
-            const bool clipped = clipOverlaps &&
+            const double x0 = poly[0].x();
+            const double x1 = poly[1].x();
+            const double wSpan = x1 - x0;
+            if (wSpan < 0.5 || stageWidth <= 0) continue;
+            const int leftPx = qMax(0, qFloor(x0));
+            const int rightPx = qMin(stageWidth - 1, qCeil(x1));
+            if (rightPx < leftPx) continue;
+            const bool useLess = coverDepthMode(card.pose.x) == CoverDepthMode::Less;
+            const double z0 = card.quads.leftNdcZ;
+            const double z1 = card.quads.rightNdcZ;
+            QVarLengthArray<QPair<int, int>, 8> zSpans;
+            int spanStart = -1;
+            for (int px = leftPx; px <= rightPx; ++px) {
+                const double s = std::clamp((px + 0.5 - x0) / wSpan, 0.0, 1.0);
+                const float z = float(z0 + s * (z1 - z0));
+                const bool passes = !useLess || z < zBuffer[px];
+                if (passes) {
+                    zBuffer[px] = z;
+                    if (spanStart < 0) spanStart = px;
+                } else if (spanStart >= 0) {
+                    zSpans.append({spanStart, px - 1});
+                    spanStart = -1;
+                }
+            }
+            if (spanStart >= 0) zSpans.append({spanStart, rightPx});
+            if (zSpans.isEmpty()) continue;
+            const bool zClipped = zSpans.size() > 1 || zSpans[0].first > leftPx || zSpans[0].second < rightPx;
+            const bool overlapClipped = clipOverlaps &&
                 clips[index] != QRegion(poly.boundingRect().toAlignedRect().intersected(rect()));
+            const bool clipped = overlapClipped || zClipped;
+            QRegion effectiveClip;
+            if (clipped) {
+                if (zClipped) {
+                    for (const auto &span : zSpans) {
+                        effectiveClip += QRect(span.first, 0, span.second - span.first + 1, stageHeight);
+                    }
+                    effectiveClip = overlapClipped
+                        ? effectiveClip.intersected(clips[index])
+                        : effectiveClip.intersected(poly.boundingRect().toAlignedRect().intersected(rect()));
+                    if (effectiveClip.isEmpty()) continue;
+                } else {
+                    effectiveClip = clips[index];
+                }
+            }
             const bool faded = card.edgeFade < 0.999;
             if (clipped || faded) {
                 painter.save();
-                if (clipped) painter.setClipRegion(clips[index], Qt::IntersectClip);
+                if (clipped) painter.setClipRegion(effectiveClip, Qt::IntersectClip);
                 if (faded) painter.setOpacity(painter.opacity() * card.edgeFade);
             }
             const bool useMotionArt = normalTarget && animating() && !m_glViewport;
@@ -1097,7 +1166,7 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                                   reflected ? side->reflection : side->face);
             } else if (image && !image->isNull()) {
                 auto *scratch = useMotionArt && devicePixelRatioF() == 1. ? &m_motionProjection : nullptr;
-                drawProjected(painter, *image, poly, scratch, clipped ? clips[index].boundingRect() : rect());
+                drawProjected(painter, *image, poly, scratch, clipped ? effectiveClip.boundingRect() : rect());
             } else {
                 painter.setBrush(reflected ? Qt::black : QColor::fromHsv((card.row * 37 + 210) % 360, 65, 42));
                 painter.setPen(Qt::NoPen);

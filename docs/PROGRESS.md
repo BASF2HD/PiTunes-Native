@@ -764,3 +764,29 @@ and exposes its Master and PCM hardware levels alongside the existing port
 controls. The boot report includes ALSA playback percentages when available.
 Existing hardware levels remain in place at boot. Wireless association and
 the physical speaker level require a retest on the Atom.
+
+## Cover Flow alignment with Coverflow-research (9428f12)
+
+Updated native Cover Flow to match the validated findings in
+`BASF2HD/Coverflow-research` (`9428f12`):
+- **Per-cover hardware Z-buffer (`D3DCMP_LESS` in center transition zone,
+  `D3DCMP_ALWAYS` on side stacks):** Added perspective-correct NDC edge depths
+  (`leftNdcZ`, `rightNdcZ`) to `projectCover()`, `coverDepthMode()`, and
+  outside-in draw ordering (`coverDrawsOutsideIn()`). `D3dShelf` now probes and
+  enables an auto depth-stencil buffer (`D24S8` / `D16`), clears Z between
+  reflection and face passes, and switches `D3DRS_ZFUNC` per cover while
+  keeping overlays unoccluded (`D3DRS_ZENABLE = FALSE`). `CoverFlowWidget`'s
+  QPainter/OpenGL path applies the mathematically equivalent 1D pixel-column
+  Z-buffer per pass.
+- **Unbounded fast-scroll streaming:** Anchored `m_settledIndex` until
+  navigation settles, spawning entering covers at their true unbounded slot
+  offset from `m_settledIndex` (capped for multi-thousand-album jumps) and
+  retargeting active covers without clamping at `±(radius + 1)`, pruning
+  off-screen covers once invisible on the same side.
+- **Normalized geometry & reflection seam:** Aligned normalized `gapInset` to
+  `0.118` (`~59.8%` visible slot ±1 width), capped expanded wide-viewport
+  `coverVisibleSideSlots()` at 24 per side (`coverMaxExpandedSideSlots`), and
+  aligned the reflection seam opacity to `0.40` (`102/255`).
+- Added unit tests in `tests/native/NativeTests.cpp` for `coverDepthMode()`,
+  NDC depth ordering/symmetry, and outside-in ordering; Windows/Linux CI and
+  image validation triggered via GitHub Actions.
