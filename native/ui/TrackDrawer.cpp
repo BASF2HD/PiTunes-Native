@@ -24,7 +24,7 @@
 namespace PiTunes {
 namespace {
 enum TrackRole { SubtitleRole = Qt::UserRole + 1, NumberRole, DurationRole, FileRole, FavouriteRole };
-constexpr int rowHeight = 38;
+constexpr int rowHeight = 40;
 constexpr int numberWidth = 34;
 constexpr int durationWidth = 46;
 constexpr int favouriteWidth = 28;
@@ -179,7 +179,8 @@ public:
 
         QFont font = option.font;
 #ifdef Q_OS_WIN
-        font.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+        font.setHintingPreference(QFont::PreferNoHinting);
+        font.setStyleStrategy(QFont::PreferAntialias);
 #endif
         font.setPixelSize(11);
         painter->setFont(font);
@@ -202,12 +203,12 @@ public:
         QRect text(row.left() + numberWidth, row.top(), width, row.height());
         const auto subtitle = index.data(SubtitleRole).toString();
         if (!subtitle.isEmpty()) {
-            font.setPixelSize(10);
+            font.setPixelSize(11);
             painter->setFont(font);
             painter->setPen(QColor("#a7abba"));
-            painter->drawText(text.adjusted(0, 19, 0, -3), Qt::AlignLeft | Qt::AlignVCenter,
+            painter->drawText(text.adjusted(0, 20, 0, -3), Qt::AlignLeft | Qt::AlignVCenter,
                               painter->fontMetrics().elidedText(subtitle, Qt::ElideRight, width));
-            text.adjust(0, 2, 0, -17);
+            text.adjust(0, 2, 0, -18);
         }
         font.setPixelSize(12);
         font.setWeight(QFont::DemiBold);

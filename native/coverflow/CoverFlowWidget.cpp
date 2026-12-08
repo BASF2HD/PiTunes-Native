@@ -170,7 +170,11 @@ public:
     QPaintEngine *paintEngine() const override { return nullptr; }
 protected:
     void paintEvent(QPaintEvent *) override { m_paint(); }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    bool nativeEvent(const QByteArray &type, void *message, qintptr *result) override {
+#else
     bool nativeEvent(const QByteArray &type, void *message, long *result) override {
+#endif
         const auto *event = static_cast<MSG *>(message);
         // Keep the Direct3D surface opaque and leave its Win32 paint order
         // intact. Route native input through the underlying Qt controls.
@@ -780,7 +784,8 @@ void CoverFlowWidget::paintCaption(QPainter &painter) {
     const int textWidth = textArea.width();
     QFont font = painter.font();
 #ifdef Q_OS_WIN
-    font.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    font.setHintingPreference(QFont::PreferNoHinting);
+    font.setStyleStrategy(QFont::PreferAntialias);
 #endif
     int lineTop = textArea.y();
     for (int i = 0; i < caption.size(); ++i) {
@@ -1266,14 +1271,32 @@ void CoverFlowWidget::wheelEvent(QWheelEvent *e) {
     if (dominant != 0) m_wheelIdle.start();
     e->accept();
 }
-void CoverFlowWidget::mousePressEvent(QMouseEvent *e) { m_press = e->localPos(); m_dragging = false; setFocus(); }
+void CoverFlowWidget::mousePressEvent(QMouseEvent *e) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    m_press = e->position();
+#else
+    m_press = e->localPos();
+#endif
+    m_dragging = false;
+    setFocus();
+}
 void CoverFlowWidget::mouseMoveEvent(QMouseEvent *e) {
-    if ((e->buttons() & Qt::LeftButton) && (e->localPos() - m_press).manhattanLength() > 18) m_dragging = true;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const QPointF pos = e->position();
+#else
+    const QPointF pos = e->localPos();
+#endif
+    if ((e->buttons() & Qt::LeftButton) && (pos - m_press).manhattanLength() > 18) m_dragging = true;
 }
 void CoverFlowWidget::mouseReleaseEvent(QMouseEvent *e) {
-    if (m_dragging) select(m_target + (e->localPos().x() < m_press.x() ? 1 : -1));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const QPointF pos = e->position();
+#else
+    const QPointF pos = e->localPos();
+#endif
+    if (m_dragging) select(m_target + (pos.x() < m_press.x() ? 1 : -1));
     else for (auto it = m_hits.crbegin(); it != m_hits.crend(); ++it) {
-        if (!it->second.containsPoint(e->localPos(), Qt::OddEvenFill)) continue;
+        if (!it->second.containsPoint(pos, Qt::OddEvenFill)) continue;
         if (it->first != m_target) select(it->first);
         else if (const auto *entry = m_model->entry(m_target); entry && entry->kind != CoverEntry::StationCover)
             emit activated(m_target);
@@ -1282,8 +1305,13 @@ void CoverFlowWidget::mouseReleaseEvent(QMouseEvent *e) {
 }
 void CoverFlowWidget::mouseDoubleClickEvent(QMouseEvent *e) {
     if (e->button() != Qt::LeftButton) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const QPointF pos = e->position();
+#else
+    const QPointF pos = e->localPos();
+#endif
     for (auto it = m_hits.crbegin(); it != m_hits.crend(); ++it) {
-        if (!it->second.containsPoint(e->localPos(), Qt::OddEvenFill)) continue;
+        if (!it->second.containsPoint(pos, Qt::OddEvenFill)) continue;
         const auto *entry = m_model->entry(it->first);
         if (entry && entry->kind == CoverEntry::StationCover) {
             select(it->first);
@@ -1313,8 +1341,13 @@ bool CoverFlowWidget::event(QEvent *e) {
 
     if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchUpdate) {
         const auto *touch = static_cast<QTouchEvent *>(e);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        if (!touch->points().isEmpty()) {
+            const auto point = touch->points().first().position();
+#else
         if (!touch->touchPoints().isEmpty()) {
             const auto point = touch->touchPoints().first().pos();
+#endif
             if (e->type() == QEvent::TouchBegin) m_press = point;
             else if (e->type() == QEvent::TouchEnd) {
                 const double dx = point.x() - m_press.x();

@@ -98,6 +98,27 @@ protected:
     }
 };
 
+class RoundPlayButton : public QToolButton {
+public:
+    using QToolButton::QToolButton;
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF circle = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+        const bool hot = underMouse() || hasFocus();
+        QLinearGradient fill(circle.topLeft(), circle.bottomLeft());
+        fill.setColorAt(0.0, hot ? QColor("#3c4152") : QColor("#373942"));
+        fill.setColorAt(1.0, hot ? QColor("#2a2e3b") : QColor("#20222a"));
+        painter.setBrush(fill);
+        painter.setPen(QPen(hot ? QColor("#b5bac8") : QColor("#686b78"), 1.0));
+        painter.drawEllipse(circle);
+        const QSize sz = iconSize();
+        const QRect iconRect((width() - sz.width()) / 2, (height() - sz.height()) / 2, sz.width(), sz.height());
+        icon().paint(&painter, iconRect, Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled);
+    }
+};
+
 class PositionSlider : public QSlider {
 public:
     explicit PositionSlider(QWidget *parent) : QSlider(Qt::Horizontal, parent) {}
@@ -184,10 +205,8 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         "border: 1px solid #383b45; border-radius: 14px; }"
         "QToolButton#trackStep:hover, QToolButton#trackStep:focus { border-radius: 16px;"
           "border: 1px solid rgba(225,232,245,48); background: rgba(225,232,245,34); }"
-        "QToolButton#mainPlay { border: 1px solid #686b78; border-radius: 17px;"
-          "background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #373942,stop:1 #20222a); }"
-        "QToolButton#mainPlay:hover, QToolButton#mainPlay:focus { border-color: #b5bac8; background: #343846; }"
-        "QToolButton#browseTab { border-radius: 0; border: 1px solid transparent; font-size: 9px; font-weight: 400; }"
+        "QToolButton#mainPlay { border: 0; background: transparent; }"
+        "QToolButton#browseTab { border-radius: 0; border: 1px solid transparent; font-size: 10px; font-weight: 400; }"
         "QToolButton#browseTab:hover, QToolButton#browseTab:focus { background: transparent; border-color: transparent; }");
     const auto iconButton = [root](PlayerIcon icon, const QString &label, int side = 32) {
         auto *button = new QToolButton(root);
@@ -350,9 +369,13 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     previous->setObjectName("trackStep");
     connect(previous, &QToolButton::clicked, this, [this] { command("/api/player/previous"); });
     transport->addWidget(previous);
-    m_play = iconButton(PlayerIcon::Play, "Play or pause", 34);
-    m_play->setObjectName("mainPlay");
+    m_play = new RoundPlayButton(root);
+    m_play->setFixedSize(34, 34);
     m_play->setIconSize(QSize(22, 22));
+    m_play->setIcon(playerIcon(PlayerIcon::Play));
+    m_play->setAccessibleName("Play or pause");
+    m_play->setToolTip("Play or pause");
+    m_play->setObjectName("mainPlay");
     m_play->setProperty("playing", false);
     connect(m_play, &QToolButton::clicked, this, [this] {
         if (m_player.track.file.isEmpty() && m_player.queueLength == 0) showAlbum(m_flow->currentIndex(), true);

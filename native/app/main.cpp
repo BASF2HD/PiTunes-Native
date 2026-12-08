@@ -25,8 +25,10 @@ int main(int argc, char **argv) {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 #endif
 #endif
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+#endif
 #ifdef Q_OS_WIN
     QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 #endif
@@ -59,9 +61,10 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_WIN
     QFont uiFont("Segoe UI");
     uiFont.setPixelSize(12);
-    // Windows GDI ClearType drops to 1-bit aliased glyphs on transparent ARGB32
-    // overlay captures; grayscale antialiasing stays crisp on every surface.
-    uiFont.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    // PreferNoHinting selects DirectWrite on Qt 5 (avoiding legacy GDI hinting)
+    // and keeps smooth fractional typography on Qt 6 DirectWrite.
+    uiFont.setHintingPreference(QFont::PreferNoHinting);
+    uiFont.setStyleStrategy(QFont::PreferAntialias);
     app.setFont(uiFont);
 #endif
 

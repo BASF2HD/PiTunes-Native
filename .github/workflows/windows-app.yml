@@ -21,44 +21,52 @@ jobs:
       matrix:
         include:
           - arch: x86
+            qt_major: 5
+            qt_version: 5.15.2
             qt: win32_mingw81
             tools: qt.tools.win32_mingw810
             compiler: mingw810_32
             platform: mingw81_32
           - arch: x64
-            qt: win64_mingw81
-            tools: qt.tools.win64_mingw810
-            compiler: mingw810_64
-            platform: mingw81_64
+            qt_major: 6
+            qt_version: 6.7.3
+            qt: win64_mingw
+            tools: qt.tools.win64_mingw1120
+            compiler: mingw1120_64
+            platform: mingw_64
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install archived Qt 5.15.2 and matching MinGW 8.1
+      - name: Install Qt ${{ matrix.qt_version }} and matching MinGW
         shell: pwsh
         env:
+          QT_VERSION: ${{ matrix.qt_version }}
           QT_ARCHIVE: ${{ matrix.qt }}
           QT_TOOLS: ${{ matrix.tools }}
         run: |
           python -m pip install aqtinstall==3.3.0
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -m aqt install-qt windows desktop 5.15.2 $env:QT_ARCHIVE -O sdk
+          python -m aqt install-qt windows desktop $env:QT_VERSION $env:QT_ARCHIVE -O sdk
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m aqt install-tool windows desktop tools_mingw $env:QT_TOOLS -O sdk
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build and run regression tests
         shell: pwsh
         env:
+          QT_MAJOR: ${{ matrix.qt_major }}
+          QT_VERSION: ${{ matrix.qt_version }}
           COMPILER: ${{ matrix.compiler }}
           PLATFORM: ${{ matrix.platform }}
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
-          $qt = "$PWD/sdk/5.15.2/$env:PLATFORM"
+          $qt = "$PWD/sdk/$env:QT_VERSION/$env:PLATFORM"
           $mingw = "$PWD/sdk/Tools/$env:COMPILER/bin"
           $env:Path = "$mingw;$qt/bin;$env:Path"
           $cpu = if ($env:PACKAGE_ARCH -eq 'x86') { '-march=i686 -msse2 -mno-avx -mno-avx2' } else { '-mno-avx -mno-avx2' }
-          cmake -S . -B build -G Ninja "-DCMAKE_CXX_FLAGS=$cpu" "-DCMAKE_C_FLAGS=$cpu" "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_CXX_COMPILER=$mingw/g++.exe" -DCMAKE_BUILD_TYPE=Release -DPITUNES_LOCAL_BACKEND=ON
+          $useQt6 = if ($env:QT_MAJOR -eq '6') { 'ON' } else { 'OFF' }
+          cmake -S . -B build -G Ninja "-DCMAKE_CXX_FLAGS=$cpu" "-DCMAKE_C_FLAGS=$cpu" "-DCMAKE_PREFIX_PATH=$qt" "-DCMAKE_CXX_COMPILER=$mingw/g++.exe" -DCMAKE_BUILD_TYPE=Release -DPITUNES_LOCAL_BACKEND=ON "-DPITUNES_USE_QT6=$useQt6"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --parallel 4
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -71,17 +79,21 @@ jobs:
       - name: Package the Windows application and installer
         shell: pwsh
         env:
+          QT_MAJOR: ${{ matrix.qt_major }}
+          QT_VERSION: ${{ matrix.qt_version }}
           PACKAGE_ARCH: ${{ matrix.arch }}
           COMPILER: ${{ matrix.compiler }}
           PLATFORM: ${{ matrix.platform }}
         run: |
-          $qt = "$PWD/sdk/5.15.2/$env:PLATFORM"
+          $qt = "$PWD/sdk/$env:QT_VERSION/$env:PLATFORM"
           $mingw = "$PWD/sdk/Tools/$env:COMPILER/bin"
           $env:Path = "$mingw;$qt/bin;$env:Path"
           New-Item PiTunes -ItemType Directory | Out-Null
           Copy-Item build/PiTunes.exe, LICENSE, THIRD_PARTY_NOTICES.md, docs/WINDOWS_APP.md PiTunes
-          foreach ($module in @("Core","Gui","Network","Sql","Svg","Widgets")) {
-            Copy-Item "$qt/bin/Qt5$module.dll" PiTunes
+          $modules = @("Core","Gui","Network","Sql","Svg","Widgets")
+          if ($env:QT_MAJOR -eq '6') { $modules += @("OpenGL","OpenGLWidgets") }
+          foreach ($module in $modules) {
+            Copy-Item "$qt/bin/Qt$($env:QT_MAJOR)$module.dll" PiTunes
           }
           New-Item PiTunes/platforms, PiTunes/sqldrivers, PiTunes/imageformats -ItemType Directory | Out-Null
           Copy-Item "$qt/plugins/platforms/qwindows.dll", "$qt/plugins/platforms/qoffscreen.dll" PiTunes/platforms
@@ -97,8 +109,14 @@ jobs:
           New-Item PiTunes/licenses/taglib, PiTunes/licenses/miniaudio, PiTunes/licenses/qt -ItemType Directory -Force | Out-Null
           Copy-Item build/_deps/taglib-src/COPYING.* PiTunes/licenses/taglib
           Copy-Item build/_deps/miniaudio-src/LICENSE PiTunes/licenses/miniaudio
-          foreach ($license in @("LICENSE.LGPL3","LICENSE.GPL3")) {
-            Invoke-WebRequest "https://raw.githubusercontent.com/qt/qtbase/v5.15.2/$license" -OutFile "PiTunes/licenses/qt/$license"
+          if ($env:QT_MAJOR -eq '6') {
+            foreach ($license in @("LGPL-3.0-only.txt","GPL-3.0-only.txt")) {
+              Invoke-WebRequest "https://raw.githubusercontent.com/qt/qtbase/v$env:QT_VERSION/LICENSES/$license" -OutFile "PiTunes/licenses/qt/$license"
+            }
+          } else {
+            foreach ($license in @("LICENSE.LGPL3","LICENSE.GPL3")) {
+              Invoke-WebRequest "https://raw.githubusercontent.com/qt/qtbase/v5.15.2/$license" -OutFile "PiTunes/licenses/qt/$license"
+            }
           }
           foreach ($entry in Get-ChildItem PiTunes -Recurse -Filter *.dll) {
             if ($entry.Name -match "webengine|webkit|chromium|libEGL|libGLES|opengl32sw") { throw "Unexpected renderer: $($entry.Name)" }

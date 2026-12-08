@@ -1111,7 +1111,11 @@ bool SettingsDialog::eventFilter(QObject *watched, QEvent *event) {
     return QDialog::eventFilter(watched, event);
 }
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+bool SettingsDialog::nativeEvent(const QByteArray &eventType, void *message, qintptr *result) {
+#else
 bool SettingsDialog::nativeEvent(const QByteArray &eventType, void *message, long *result) {
+#endif
 #ifdef Q_OS_WIN
     const auto *msg = static_cast<const MSG *>(message);
     // WM_DEVICECHANGE (0x0219): refresh Windows audio outputs when a USB DAC is plugged/unplugged.
