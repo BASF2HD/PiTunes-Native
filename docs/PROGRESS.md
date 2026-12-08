@@ -823,3 +823,30 @@ Implemented the Windows-only engineering improvements from
 - Added unit tests in `tests/native/NativeTests.cpp` for GPU-only decode,
   64×64 disk micro-thumbnails, fast-wheel axis locking, and Windows session
   persistence; CI build triggered on `windows-app.yml`.
+
+## Qt 6.7.3 Windows x64 build & UI crispness pass (`e0204b9`)
+
+- Added dual Qt 5 / Qt 6 support (`option(PITUNES_USE_QT6 ... OFF)` in
+  `CMakeLists.txt`, keeping Qt 5.15 as the default for Windows x86 / Win7 / Atom
+  and all Linux ARM/x86/x64 appliance targets).
+- Switched the Windows `x64` package in `.github/workflows/windows-app.yml` to
+  **Qt 6.7.3** (`win64_mingw`, MinGW 11.2.0) for native DirectWrite text
+  rendering and fractional DPI scaling on Windows 10/11, while keeping Windows
+  `x86` on **Qt 5.15.2** (`win32_mingw81`, MinGW 8.1.0) for Windows 7 / Atom.
+- Replaced fixed 48×48 raster icon pixmaps in `PlayerIcons.cpp` with a vector
+  `PlayerIconEngine` (`QIconEngine`), replaced CSS `border-radius` play circle
+  with antialiased `RoundPlayButton`, enabled DirectWrite `PreferNoHinting` on
+  Windows, tuned UI font sizes across navigation/drawer/menus/dialogs, and
+  hardened D3D9 MSAA + 1-px transparent feather border in `D3dShelf.cpp`.
+- Fixed Qt 6 compatibility across `D3dShelf.cpp` (`std::clamp`), `Backend.cpp`
+  (MinGW 11.2.0 Media Foundation / WASAPI header order), `SettingsDialog.cpp`
+  (`globalPosition()`, `qintptr`), and `NativeTests.cpp` (sending each
+  `QMouseEvent` before constructing the next so Qt 6's shared `QEventPoint` is
+  not overwritten).
+- **Verified CI (`e0204b9`):**
+  [Windows app run 48087290905](https://github.com/BASF2HD/PiTunes-Native/actions/runs/48087290905)
+  passed both `x86` (Qt 5.15.2, 52/52 tests + portable ZIP + Inno Setup
+  installer + DPI sweep) and `x64` (Qt 6.7.3, 52/52 tests + portable ZIP +
+  Inno Setup installer + native D3D9 surface & interaction checks). Physical
+  Windows 10/11 & Windows 7 visual sharpness verification remains pending on
+  real hardware.
