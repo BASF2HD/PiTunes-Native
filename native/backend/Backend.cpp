@@ -41,10 +41,6 @@
 #include <mpeg/mpegfile.h>
 #include <riff/wav/wavfile.h>
 #include <tag.h>
-#include <miniaudio.h>
-#ifdef Q_OS_MACOS
-#include <AudioToolbox/AudioToolbox.h>
-#endif
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <winhttp.h>
@@ -55,6 +51,10 @@
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#endif
+#include <miniaudio.h>
+#ifdef Q_OS_MACOS
+#include <AudioToolbox/AudioToolbox.h>
 #endif
 
 namespace PiTunes {
