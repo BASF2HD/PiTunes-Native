@@ -1245,16 +1245,12 @@ void CoverFlowWidget::wheelEvent(QWheelEvent *e) {
     }
     const int activeAxis = m_wheelAxis ? m_wheelAxis : axis;
     const int dominant = activeAxis == 2 ? delta.y() : delta.x();
-#ifdef Q_OS_WIN
-    const int signedDominant = (activeAxis == 1 && !pixelScroll) ? -dominant : dominant;
-#else
-    const int signedDominant = dominant;
-#endif
     // NaviGlassPlayer accumulates whole-cover steps from clamped wheel
-    // packets. Precision touchpads on Windows send sub-120 angleDelta packets.
+    // packets. Precision touchpads on Windows send sub-120 angleDelta packets,
+    // and Qt 5 already normalizes WM_MOUSEHWHEEL sign into angleDelta().x().
     const double step = pixelScroll
-        ? qBound(-1.2, -signedDominant * .018, 1.2)
-        : (m_wheelPrecisionAngle ? qBound(-1.2, -signedDominant / 60., 1.2) : -signedDominant / 120.);
+        ? qBound(-1.2, -dominant * .018, 1.2)
+        : (m_wheelPrecisionAngle ? qBound(-1.2, -dominant / 60., 1.2) : -dominant / 120.);
     m_wheelRemainder += step;
     const int steps = int(m_wheelRemainder + std::copysign(1.e-9, m_wheelRemainder));
     m_wheelRemainder -= steps;
@@ -1262,7 +1258,7 @@ void CoverFlowWidget::wheelEvent(QWheelEvent *e) {
         m_wheelMovedInGesture = true;
         select(m_target + steps);
     }
-    if (signedDominant != 0) m_wheelIdle.start();
+    if (dominant != 0) m_wheelIdle.start();
     e->accept();
 }
 void CoverFlowWidget::mousePressEvent(QMouseEvent *e) { m_press = e->localPos(); m_dragging = false; setFocus(); }
