@@ -26,6 +26,7 @@ public:
     CoverFlowWidget *coverFlow() const { return m_flow; }
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
 private:
     void refreshPlayer();
     void command(const QString &path, const QJsonObject &body = {});
@@ -67,6 +68,8 @@ private:
     void choosePlaylist(const QJsonArray &ids);
     void createPlaylist(const QJsonArray &ids);
     void appendToPlaylist(const QString &id, const QJsonArray &tracks, int row);
+    void saveWindowsSession() const;
+    void restoreWindowsSession();
     ApiClient *m_api;
     LibraryModel *m_library;
     ArtworkCache *m_artwork;
@@ -99,6 +102,10 @@ private:
     QString m_currentPlaylistId;
     QSet<QString> m_albumFavourites, m_trackFavourites, m_pendingFavourites;
     int m_pendingAlbumRow = -1;
+    QString m_restoreAlbumId;
+    int m_restoreRow = -1;
+    QString m_restoreTrackFile;
+    double m_restoreTrackElapsed = 0.;
     quint64 m_playerGeneration = 0, m_drawerGeneration = 0, m_favouritesRevision = 0;
     quint64 m_pendingInspection = 0;
     struct Command { QString path; QJsonObject body; };

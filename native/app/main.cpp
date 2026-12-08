@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QFileInfo>
+#include <QSettings>
 #include <QTimer>
 #include <QScreen>
 #include <QSaveFile>
@@ -18,7 +19,13 @@
 #endif
 
 int main(int argc, char **argv) {
+#ifdef Q_OS_WIN
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+#endif
+#endif
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
 #ifdef Q_OS_WIN
     QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 #endif
@@ -81,13 +88,31 @@ int main(int argc, char **argv) {
     if (backend) QObject::connect(backend.get(), &PiTunes::Backend::libraryChanged,
                                   &window, &PiTunes::MainWindow::reloadStandaloneLibrary);
 #endif
+    bool restoredMaximized = false;
     if (parser.isSet("window-size")) {
         const auto parts = parser.value("window-size").split('x');
         if (parts.size() == 2) window.resize(qBound(320, parts[0].toInt(), 3840), qBound(320, parts[1].toInt(), 2160));
-    } else if (const auto *screen = QGuiApplication::primaryScreen()) {
-        window.resize(window.size().boundedTo(screen->availableGeometry().size() - QSize(24, 48)));
+    } else {
+        bool geometryRestored = false;
+#ifdef Q_OS_WIN
+        if (!parser.isSet("demo") && !parser.isSet("fullscreen")) {
+            QSettings preferences;
+            const auto saved = preferences.value("windows/windowGeometry").toByteArray();
+            if (!saved.isEmpty() && window.restoreGeometry(saved)) {
+                geometryRestored = true;
+                restoredMaximized = preferences.value("windows/windowMaximized", false).toBool();
+            }
+        }
+#endif
+        if (!geometryRestored) {
+            if (const auto *screen = QGuiApplication::primaryScreen()) {
+                window.resize(window.size().boundedTo(screen->availableGeometry().size() - QSize(24, 48)));
+            }
+        }
     }
-    if (parser.isSet("fullscreen")) window.showFullScreen(); else window.show();
+    if (parser.isSet("fullscreen")) window.showFullScreen();
+    else if (restoredMaximized) window.showMaximized();
+    else window.show();
     if (parser.isSet("screenshot")) {
         const auto path = QFileInfo(parser.value("screenshot")).absoluteFilePath();
         QTimer::singleShot(qBound(0, parser.value("screenshot-delay").toInt(), 30000), &window, [&window, path, &app] {

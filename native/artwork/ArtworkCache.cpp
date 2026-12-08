@@ -1,5 +1,7 @@
 #include "ArtworkCache.h"
 #include <QBuffer>
+#include <QDir>
+#include <QFile>
 #include <QFutureWatcher>
 #include <QElapsedTimer>
 #include <QImageReader>
@@ -36,16 +38,57 @@ static QByteArray compatibleSvg(const QByteArray &data) {
     return converted.toUtf8();
 }
 ArtworkCache::ArtworkCache(ApiClient *api, int budgetMiB, QObject *parent, int thumbnailPx)
-    : QObject(parent), m_api(api), m_cache(qBound(4, budgetMiB, 32) * 1024 * 1024) {
+    : QObject(parent), m_api(api), m_cache(qBound(4, budgetMiB, 32) * 1024 * 1024),
+      m_microCache(16 * 1024 * 1024) {
     m_edge = thumbnailPx > 0 ? qBound(64, thumbnailPx, 420) : budgetMiB <= 6 ? 256 : 320;
     m_workers.setMaxThreadCount(QThread::idealThreadCount() <= 2 ? 1 : 2);
     m_workers.setExpiryTimeout(5000);
+#ifdef Q_OS_WIN
+    const auto localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    if (!localAppData.isEmpty()) {
+        m_diskCacheDir = QDir(localAppData).filePath("PiTunes/art-cache");
+    }
+#endif
 }
 ArtworkCache::~ArtworkCache() { m_workers.waitForDone(); }
+void ArtworkCache::setGpuOnly(bool gpuOnly) {
+    m_gpuOnly = gpuOnly;
+#ifdef Q_OS_WIN
+    if (m_gpuOnly) {
+        const int workers = qBound(4, QThread::idealThreadCount(), 6);
+        m_maxActive = workers;
+        m_workers.setMaxThreadCount(workers);
+        return;
+    }
+#endif
+    m_maxActive = 2;
+    m_workers.setMaxThreadCount(QThread::idealThreadCount() <= 2 ? 1 : 2);
+}
 const Artwork *ArtworkCache::find(const QString &key) const { return m_cache.object(key); }
+const QImage *ArtworkCache::findMicro(const QString &key) const {
+    if (key.isEmpty()) return nullptr;
+    if (const auto *cached = m_microCache.object(key)) return cached;
+    if (m_diskCacheDir.isEmpty()) return nullptr;
+    const QUrl url(key);
+    if (url.path() != "/api/art") return nullptr;
+    const auto id = QUrlQuery(url).queryItemValue("album_id");
+    if (id.isEmpty()) return nullptr;
+    const QString path = QDir(m_diskCacheDir).filePath("64/" + id + ".jpg");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return nullptr;
+    QImage micro;
+    if (!micro.loadFromData(file.read(64 * 1024))) return nullptr;
+    micro = micro.convertToFormat(QImage::Format_RGB32);
+    const int bytes = int(micro.sizeInBytes());
+    if (bytes <= 0 || bytes > m_microCache.maxCost()) return nullptr;
+    m_microCache.insert(key, new QImage(micro), bytes);
+    return m_microCache.object(key);
+}
 int ArtworkCache::prefetchCapacity() const {
-    // Four bytes per cover pixel plus a reflection at half height and half-res motion copies.
-    return qMax(1, m_cache.maxCost() / (m_edge * m_edge * 8));
+    // Four bytes per cover pixel; CPU raster also keeps a half-height reflection
+    // and half-res motion copies.
+    const int bytesPerPixel = m_gpuOnly ? 4 : 8;
+    return qMax(1, m_cache.maxCost() / (m_edge * m_edge * bytesPerPixel));
 }
 void ArtworkCache::prefetch(const QStringList &keys) {
     // A desired window must itself fit in cache, or eviction would continuously
@@ -60,7 +103,7 @@ void ArtworkCache::insert(const QString &key, Artwork artwork) {
                       artwork.motionCover.sizeInBytes() + artwork.motionReflection.sizeInBytes();
     if (cost > 0 && cost <= m_cache.maxCost()) m_cache.insert(key, new Artwork(std::move(artwork)), int(cost));
 }
-Artwork ArtworkCache::decode(const QByteArray &data, int size) {
+Artwork ArtworkCache::decode(const QByteArray &data, int size, bool includeCpuExtras) {
     Artwork result;
     if (data.isEmpty() || data.size() > 4 * 1024 * 1024) return result;
     const int edge = qBound(64, size, 420);
@@ -83,6 +126,7 @@ Artwork ArtworkCache::decode(const QByteArray &data, int size) {
     result.cover = decoded.scaled(edge, edge, Qt::KeepAspectRatio, Qt::SmoothTransformation)
                            .convertToFormat(decoded.hasAlphaChannel() ? QImage::Format_ARGB32_Premultiplied
                                                                       : QImage::Format_RGB32);
+    if (!includeCpuExtras) return result;
     const auto reflected = result.cover.mirrored(false, true);
     const QRect source(0, 0, result.cover.width(), result.cover.height() / 2);
     result.reflection = QImage(source.size(), QImage::Format_RGB32);
@@ -109,7 +153,7 @@ Artwork ArtworkCache::decode(const QByteArray &data, int size) {
 }
 void ArtworkCache::pump() {
     for (const auto &key : m_desired) {
-        if (m_active.size() >= 2) break;
+        if (m_active.size() >= m_maxActive) break;
         if (key.isEmpty() || m_cache.contains(key) || m_active.contains(key) || m_failed.contains(key)) continue;
         m_active.insert(key);
         QPointer<ArtworkCache> guard(this);
@@ -122,7 +166,7 @@ void ArtworkCache::pump() {
         m_api->bytes(url.toString(QUrl::FullyEncoded), [this, guard, key, request](QByteArray bytes, QString error) {
             if (!guard) return;
             const bool desired = m_desired.contains(key);
-            if (!desired || !error.isEmpty()) {
+            if (!error.isEmpty() || bytes.isEmpty()) {
                 m_active.remove(key);
                 if (desired) m_failed.insert(key);
                 pump();
@@ -132,19 +176,23 @@ void ArtworkCache::pump() {
             connect(watcher, &QFutureWatcher<Artwork>::finished, this, [this, key, watcher] {
                 auto artwork = watcher->result();
                 m_active.remove(key);
-                if (m_desired.contains(key)) {
-                    if (artwork.cover.isNull()) { m_failed.insert(key); }
-                    else { insert(key, std::move(artwork)); }
-                    emit ready(key);
+                const bool stillDesired = m_desired.contains(key);
+                if (artwork.cover.isNull()) {
+                    if (stillDesired) m_failed.insert(key);
+                } else {
+                    // Keep finished decodes warm in LRU even if the user scrolled past.
+                    insert(key, std::move(artwork));
                 }
+                if (stillDesired) emit ready(key);
                 watcher->deleteLater(); pump();
             });
             const int edge = m_edge;
+            const bool cpuExtras = !m_gpuOnly;
             const auto transferMs = request.elapsed();
-            watcher->setFuture(QtConcurrent::run(&m_workers, [bytes = std::move(bytes), edge, request, transferMs] {
+            watcher->setFuture(QtConcurrent::run(&m_workers, [bytes = std::move(bytes), edge, cpuExtras, request, transferMs] {
                 QElapsedTimer timer;
                 timer.start();
-                auto artwork = decode(bytes, edge);
+                auto artwork = decode(bytes, edge, cpuExtras);
                 artwork.requestedAtMs = request.msecsSinceReference();
                 artwork.transferMs = transferMs;
                 artwork.decodeMs = timer.elapsed();

@@ -178,9 +178,7 @@ protected:
             *result = HTTRANSPARENT;
             return true;
         }
-        if (event->message == WM_MOUSEWHEEL || event->message == 0x020E /* WM_MOUSEHWHEEL */ ||
-            event->message == 0x025E /* WM_POINTERWHEEL */ || event->message == 0x025F /* WM_POINTERHWHEEL */ ||
-            event->message == 0x0119 /* WM_GESTURE */) {
+        if (event->message == WM_MOUSEWHEEL || event->message == 0x020E /* WM_MOUSEHWHEEL */) {
             if (auto *top = window()) {
                 const auto topHwnd = reinterpret_cast<HWND>(top->winId());
                 if (topHwnd && topHwnd != event->hwnd) {
@@ -299,6 +297,7 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
 #ifdef Q_OS_WIN
     if (QGuiApplication::platformName() == "windows" && !qEnvironmentVariableIsSet("PITUNES_SOFTWARE_RENDER")) {
         m_direct3d = std::make_unique<Direct3dState>();
+        m_artwork->setGpuOnly(true);
         qApp->installEventFilter(this);
         m_d3dViewport = new D3dViewport(this, [this] { paintDirect3d(); });
         m_d3dViewport->setGeometry(rect());
@@ -454,13 +453,20 @@ void CoverFlowWidget::select(int index, bool animate) {
     const int prevTarget = m_target;
     if (moving) {
         // Exact Apple iTunes 10.7 unbounded fast-scroll streaming (Coverflow-research
-        // 9428f12): keep m_settledIndex anchored until settled, preserve live poses of
-        // active covers, and lazily spawn entering covers at their true unbounded
-        // distance from m_settledIndex (bounded for multi-thousand-album jumps).
+        // 7c370d7): keep m_settledIndex anchored until settled, preserve live poses of
+        // active covers, and rebase off-screen spawn anchors from round(m_visualPosition)
+        // on >64-album jumps or mid-flight direction reversals.
         const int radius = activeWindowRadius();
         const int stackSlots = sideSlots();
         const int count = m_model->rowCount();
         constexpr int maxStreamSpan = 64;
+        const int currentDir = index > prevTarget ? 1 : (index < prevTarget ? -1 : 0);
+        const int prevDir = prevTarget > m_settledIndex ? 1 : (prevTarget < m_settledIndex ? -1 : 0);
+        const bool reversed = m_moving && currentDir != 0 && prevDir != 0 && currentDir != prevDir;
+        const bool largeJump = std::abs(index - m_settledIndex) > maxStreamSpan;
+        if (reversed || largeJump) {
+            m_settledIndex = qBound(0, qRound(m_visualPosition), qMax(0, count - 1));
+        }
         const auto spawnPose = [&](int row) {
             const int relSettled = qBound(-(maxStreamSpan + radius), row - m_settledIndex, maxStreamSpan + radius);
             return coverPose(relSettled, stackSlots);
@@ -806,6 +812,7 @@ void CoverFlowWidget::paintDirect3d() {
     bool opened = !gpu.renderer.backend.isEmpty() || gpu.renderer.open(m_d3dViewport->winId(), pixels, gpu.retryEx);
     const auto fail = [this, &gpu] {
         gpu.failed = true;
+        m_artwork->setGpuOnly(false);
         m_d3dViewport->hide();
         m_d3dViewport->deleteLater();
         m_d3dViewport = nullptr;
@@ -852,6 +859,7 @@ void CoverFlowWidget::paintDirect3d() {
         const auto *art = m_artwork->find(album->artUrl);
         QImage image;
         if (art && !art->cover.isNull()) image = art->cover;
+        else if (const auto *micro = m_artwork->findMicro(album->artUrl); micro && !micro->isNull()) image = *micro;
         else {
             const auto key = album->artUrl + album->title;
             if (const auto *cached = gpu.placeholders.object(key)) image = *cached;
@@ -933,9 +941,13 @@ void CoverFlowWidget::paintDirect3d() {
         const auto powerOfTwo = [](int value) { int n = 1; while (n < value) n *= 2; return n; };
         QHash<qint64, qint64> needed;
         QHash<qint64, int> uses;
+        const bool featherBorder = gpu.renderer.capabilities.value("msaaSamples").toInt() == 0;
         for (const auto &card : cards) {
             const auto &source = images.at(card.art);
-            needed.insert(source.cacheKey(), qint64(powerOfTwo(source.width())) * powerOfTwo(source.height()) * 4);
+            const int pad = (!card.overlay && featherBorder) ? 2 : 0;
+            const qint64 w = powerOfTwo(source.width() + pad);
+            const qint64 h = powerOfTwo(source.height() + pad);
+            needed.insert(source.cacheKey(), card.overlay ? (w * h * 4) : (w * h * 16 / 3));
             ++uses[source.cacheKey()];
         }
         qint64 total = 0;
@@ -1225,16 +1237,24 @@ void CoverFlowWidget::wheelEvent(QWheelEvent *e) {
     if (!pixelScroll && rawDominant != 0 && std::abs(rawDominant) < 120) {
         m_wheelPrecisionAngle = true;
     }
-    if ((pixelScroll || m_wheelPrecisionAngle) && !m_wheelAxis && rawDominant != 0) {
+    // Lock gesture axis on the first non-zero packet regardless of magnitude
+    // so fast flicks (|angleDelta| >= 120) cannot oscillate between interleaved
+    // WM_MOUSEHWHEEL and WM_MOUSEWHEEL packets.
+    if (!m_wheelAxis && rawDominant != 0) {
         m_wheelAxis = axis;
     }
-    const int dominant = ((pixelScroll || m_wheelPrecisionAngle) && m_wheelAxis ? m_wheelAxis : axis) == 2
-        ? delta.y() : delta.x();
+    const int activeAxis = m_wheelAxis ? m_wheelAxis : axis;
+    const int dominant = activeAxis == 2 ? delta.y() : delta.x();
+#ifdef Q_OS_WIN
+    const int signedDominant = (activeAxis == 1 && !pixelScroll) ? -dominant : dominant;
+#else
+    const int signedDominant = dominant;
+#endif
     // NaviGlassPlayer accumulates whole-cover steps from clamped wheel
     // packets. Precision touchpads on Windows send sub-120 angleDelta packets.
     const double step = pixelScroll
-        ? qBound(-1.2, -dominant * .018, 1.2)
-        : (m_wheelPrecisionAngle ? qBound(-1.2, -dominant / 60., 1.2) : -dominant / 120.);
+        ? qBound(-1.2, -signedDominant * .018, 1.2)
+        : (m_wheelPrecisionAngle ? qBound(-1.2, -signedDominant / 60., 1.2) : -signedDominant / 120.);
     m_wheelRemainder += step;
     const int steps = int(m_wheelRemainder + std::copysign(1.e-9, m_wheelRemainder));
     m_wheelRemainder -= steps;
@@ -1242,7 +1262,7 @@ void CoverFlowWidget::wheelEvent(QWheelEvent *e) {
         m_wheelMovedInGesture = true;
         select(m_target + steps);
     }
-    if (dominant != 0) m_wheelIdle.start();
+    if (signedDominant != 0) m_wheelIdle.start();
     e->accept();
 }
 void CoverFlowWidget::mousePressEvent(QMouseEvent *e) { m_press = e->localPos(); m_dragging = false; setFocus(); }

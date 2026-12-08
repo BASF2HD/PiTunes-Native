@@ -37,6 +37,7 @@
 #include <QTcpSocket>
 #include <QTest>
 #include <QTemporaryDir>
+#include <QDir>
 #include <QFile>
 #include <QToolButton>
 #include <QUrlQuery>
@@ -1605,6 +1606,94 @@ private slots:
         QTRY_VERIFY(backdrop().green() > backdrop().red() + 30);
         menu.hide();
     }
+    void artworkGpuOnlyAndFastWheelAxisLock() {
+        QImage image(160, 160, QImage::Format_RGB32);
+        image.fill(Qt::darkCyan);
+        QByteArray png;
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        QVERIFY(image.save(&buffer, "PNG"));
+
+        const auto gpuArt = ArtworkCache::decode(png, 128, false);
+        QCOMPARE(gpuArt.cover.size(), QSize(128, 128));
+        QVERIFY(gpuArt.reflection.isNull());
+        QVERIFY(gpuArt.motionCover.isNull());
+        QVERIFY(gpuArt.motionReflection.isNull());
+
+        QTemporaryDir diskCache;
+        QVERIFY(diskCache.isValid());
+        QVERIFY(QDir(diskCache.path()).mkpath("64"));
+        QImage microSrc(64, 64, QImage::Format_RGB32);
+        microSrc.fill(Qt::magenta);
+        QVERIFY(microSrc.save(QDir(diskCache.path()).filePath("64/42.jpg"), "JPEG", 82));
+
+        HttpFixture server;
+        ApiClient api(server.url());
+        ArtworkCache cache(&api, 8);
+        cache.setDiskCacheDir(diskCache.path());
+        const auto *micro = cache.findMicro("/api/art?album_id=42");
+        QVERIFY(micro && !micro->isNull());
+        QCOMPARE(micro->size(), QSize(64, 64));
+
+        LibraryModel library(&api);
+        library.setDemo();
+        CoverFlowWidget widget(&library, &cache);
+        widget.resize(800, 400);
+        widget.show();
+        // Fast vertical wheel flick (|angleDelta| >= 120) must lock the axis so
+        // an interleaved horizontal packet cannot jump the cover back.
+        auto sendAngle = [&widget](QPoint angle) {
+            QWheelEvent event(QPointF(400, 150), QPointF(400, 150), {}, angle,
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(&widget, &event);
+        };
+        sendAngle({0, -240});
+        QCOMPARE(widget.currentIndex(), 2);
+        sendAngle({240, 0});
+        QCOMPARE(widget.currentIndex(), 2);
+        sendAngle({0, -120});
+        QCOMPARE(widget.currentIndex(), 3);
+    }
+#ifdef Q_OS_WIN
+    void windowsSessionPersistsAndRestores() {
+        QSettings().remove("windows/windowGeometry");
+        QSettings().remove("windows/windowMaximized");
+        QSettings().remove("windows/session");
+        HttpFixture server;
+        server.respond = [](const QByteArray &req) {
+            if (req.startsWith("GET /api/library/albums")) {
+                return HttpFixture::Response{R"({"albums":[{"id":"1","title":"One"},{"id":"2","title":"Two"},{"id":"3","title":"Three"}],"total":3})"};
+            }
+            return HttpFixture::Response{"{}"};
+        };
+        {
+            MainWindow first(server.url());
+            first.resize(920, 560);
+            first.show();
+            auto *library = first.findChild<LibraryModel *>();
+            QVERIFY(library);
+            QTRY_COMPARE(library->rowCount(), 3);
+            first.coverFlow()->select(2, false);
+            QCOMPARE(first.coverFlow()->currentIndex(), 2);
+            first.close();
+        }
+        QSettings saved;
+        QVERIFY(!saved.value("windows/windowGeometry").toByteArray().isEmpty());
+        QCOMPARE(saved.value("windows/session/selectedRow").toInt(), 2);
+        QCOMPARE(saved.value("windows/session/selectedAlbumId").toString(), QString("3"));
+        {
+            MainWindow second(server.url());
+            second.show();
+            auto *library = second.findChild<LibraryModel *>();
+            QVERIFY(library);
+            QTRY_COMPARE(library->rowCount(), 3);
+            QTRY_COMPARE(second.coverFlow()->currentIndex(), 2);
+        }
+        QSettings().remove("windows/windowGeometry");
+        QSettings().remove("windows/windowMaximized");
+        QSettings().remove("windows/session");
+    }
+#endif
 };
 QTEST_MAIN(NativeTests)
 #include "NativeTests.moc"

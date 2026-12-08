@@ -29,6 +29,7 @@
 #include <QStandardItemModel>
 #include <QUrlQuery>
 #include <QVBoxLayout>
+#include <QCloseEvent>
 #include <QSettings>
 #include <QShortcut>
 #include <QStyleOptionSlider>
@@ -498,6 +499,39 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         syncAlbumStrip();
     });
     connect(m_library, &LibraryModel::pageLoaded, this, [this] {
+        if (!m_restoreAlbumId.isEmpty() || m_restoreRow >= 0) {
+            int foundRow = -1;
+            if (!m_restoreAlbumId.isEmpty()) {
+                for (int i = 0; i < m_library->rowCount(); ++i) {
+                    if (const auto *a = m_library->album(i); a && a->id == m_restoreAlbumId) {
+                        foundRow = i;
+                        break;
+                    }
+                }
+            }
+            if (foundRow < 0 && m_restoreRow >= 0 && m_restoreRow < m_library->rowCount()) {
+                foundRow = m_restoreRow;
+            }
+            if (foundRow >= 0) {
+                m_initialAlbumFocused = true;
+                m_restoreAlbumId.clear();
+                m_restoreRow = -1;
+                m_flow->select(foundRow, false);
+            } else if (m_library->rowCount() < m_library->total() &&
+                       (m_restoreRow < 0 || m_restoreRow < m_library->total())) {
+                m_library->loadNext();
+            } else {
+                m_restoreAlbumId.clear();
+                m_restoreRow = -1;
+            }
+        }
+        if (!m_restoreTrackFile.isEmpty() && m_api->isStandalone() && m_library->rowCount() > 0) {
+            const QString file = m_restoreTrackFile;
+            const double elapsed = m_restoreTrackElapsed;
+            m_restoreTrackFile.clear();
+            m_restoreTrackElapsed = 0.;
+            command("/api/player/restore", {{"file", file}, {"seconds", elapsed}});
+        }
         if (m_pendingAlbumRow >= 0) selectAlbumOnStrip(qMin(m_pendingAlbumRow, qMax(0, m_library->total() - 1)));
         else focusInitialPlaybackAlbum();
         syncAlbumStrip();
@@ -519,13 +553,84 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     });
     m_poll.setInterval(1500); connect(&m_poll, &QTimer::timeout, this, &MainWindow::refreshPlayer);
     if (m_demo) m_library->setDemo();
-    else { m_library->reload(); refreshPlayer(); m_poll.start(); }
+    else {
+#ifdef Q_OS_WIN
+        restoreWindowsSession();
+#else
+        m_library->reload();
+#endif
+        refreshPlayer();
+        m_poll.start();
+    }
     m_flow->setFocus();
+}
+void MainWindow::closeEvent(QCloseEvent *event) {
+#ifdef Q_OS_WIN
+    if (!m_demo) saveWindowsSession();
+#endif
+    QMainWindow::closeEvent(event);
+}
+void MainWindow::saveWindowsSession() const {
+    QSettings preferences;
+    preferences.setValue("windows/windowGeometry", saveGeometry());
+    preferences.setValue("windows/windowMaximized", isMaximized());
+    preferences.setValue("windows/session/activeBrowse", m_activeBrowse);
+    preferences.setValue("windows/session/albumScope", m_albumScope);
+    preferences.setValue("windows/session/albumSort", m_albumSort);
+    preferences.setValue("windows/session/artistFilter", m_artistFilter);
+    preferences.setValue("windows/session/artistSort", m_artistSort);
+    preferences.setValue("windows/session/songScope", m_songScope);
+    preferences.setValue("windows/session/songSort", m_songSort);
+    preferences.setValue("windows/session/playlistId", m_currentPlaylistId);
+    preferences.setValue("windows/session/playlistSort", m_playlistSort);
+    const int selected = m_flow ? m_flow->currentIndex() : 0;
+    preferences.setValue("windows/session/selectedRow", selected);
+    const auto *album = m_library ? m_library->album(selected) : nullptr;
+    preferences.setValue("windows/session/selectedAlbumId", album ? album->id : QString());
+    preferences.setValue("windows/session/lastTrackFile", m_player.track.file);
+    preferences.setValue("windows/session/lastTrackElapsed", m_player.elapsed);
+}
+void MainWindow::restoreWindowsSession() {
+    QSettings preferences;
+    m_albumScope = preferences.value("windows/session/albumScope").toString();
+    m_albumSort = preferences.value("windows/session/albumSort", "year-desc").toString();
+    m_artistFilter = preferences.value("windows/session/artistFilter").toString();
+    m_artistSort = preferences.value("windows/session/artistSort", "year-desc").toString();
+    m_songScope = preferences.value("windows/session/songScope", "all").toString();
+    m_songSort = preferences.value("windows/session/songSort").toString();
+    m_currentPlaylistId = preferences.value("windows/session/playlistId").toString();
+    m_playlistSort = preferences.value("windows/session/playlistSort").toString();
+    m_restoreAlbumId = preferences.value("windows/session/selectedAlbumId").toString();
+    m_restoreRow = preferences.value("windows/session/selectedRow", -1).toInt();
+    m_restoreTrackFile = preferences.value("windows/session/lastTrackFile").toString();
+    m_restoreTrackElapsed = preferences.value("windows/session/lastTrackElapsed", 0.).toDouble();
+    const QString tab = preferences.value("windows/session/activeBrowse", "Albums").toString();
+    if (tab == "Artists") {
+        selectBrowseTab("Artists");
+        browseArtistShelf();
+    } else if (tab == "Songs") {
+        selectBrowseTab("Songs");
+        browseSongs();
+    } else if (tab == "Playlists") {
+        selectBrowseTab("Playlists");
+        browsePlaylistShelf();
+    } else if (tab == "More") {
+        browseRadio();
+    } else {
+        selectBrowseTab("Albums");
+        browseAlbums(m_albumScope, m_albumSort);
+    }
 }
 void MainWindow::reloadStandaloneLibrary() {
     if (!m_api->isStandalone()) return;
-    selectBrowseTab("Albums");
-    browseAlbums(m_albumScope, m_albumSort);
+    if (m_activeBrowse == "Artists") browseArtistShelf();
+    else if (m_activeBrowse == "Songs") browseSongs();
+    else if (m_activeBrowse == "Playlists") browsePlaylistShelf();
+    else if (m_activeBrowse == "More") browseRadio();
+    else {
+        selectBrowseTab("Albums");
+        browseAlbums(m_albumScope, m_albumSort);
+    }
 }
 
 void MainWindow::setMessage(const QString &message) {

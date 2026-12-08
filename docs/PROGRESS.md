@@ -790,3 +790,36 @@ Updated native Cover Flow to match the validated findings in
 - Added unit tests in `tests/native/NativeTests.cpp` for `coverDepthMode()`,
   NDC depth ordering/symmetry, and outside-in ordering; Windows/Linux CI and
   image validation triggered via GitHub Actions.
+
+## Windows-only Cover Flow, HiDPI, artwork cache, and session improvements (Coverflow-research 7c370d7)
+
+Implemented the Windows-only engineering improvements from
+`BASF2HD/Coverflow-research` (`7c370d7`, `docs/INTEGRATION_GUIDE.md` §6):
+- **2-tier persistent disk artwork cache & GPU decode pipeline:** Added a
+  persistent 2-tier JPEG thumbnail cache (`64×64` instant fast-scroll tier +
+  `320×320` display tier under `%LOCALAPPDATA%\PiTunes\art-cache\`) populated
+  on demand and pre-warmed asynchronously after library scan in `Backend.cpp`.
+  `ArtworkCache` now skips unused CPU reflection/motion bitmaps on Windows
+  Direct3D (`setGpuOnly(true)`), raises decode workers to 4–6, retains finished
+  decodes in LRU even when scrolled past, and serves instant `64×64`
+  micro-thumbnails via `findMicro()` before Tier-2 upgrades.
+- **Windows fast-scroll input & spawn stability:** Locked `m_wheelAxis` on the
+  first non-zero wheel packet regardless of magnitude, normalized
+  `WM_MOUSEHWHEEL` sign on Windows, stopped forwarding `WM_POINTER*` /
+  `WM_GESTURE` alongside `WM_MOUSE*WHEEL` in `D3dViewport::nativeEvent()`, and
+  rebased `m_settledIndex` from `qRound(m_visualPosition)` on >64-album jumps
+  or mid-flight reversals.
+- **HiDPI text/icons & D3D9 texture sharpness:** Enabled
+  `Qt::AA_UseHighDpiPixmaps`, `PassThrough` DPI rounding, and an embedded
+  `PerMonitorV2` manifest (`native/app/pitunes.manifest` via `pitunes.rc`).
+  `D3dShelf` now composites `card.overlay` with `D3DTEXF_POINT` and
+  integer-snapped pixel coordinates, builds full mipmap chains for cover quads,
+  enables 4×–8× anisotropic filtering, and enables hardware MSAA (with a 1-px
+  transparent feather-border fallback when MSAA is unavailable).
+- **Windows session & geometry persistence:** Saved and restored window
+  geometry/maximized state, active browse tab/filter/sort, selected album, and
+  last played track/position (paused via `/api/player/restore`) through
+  `QSettings` on Windows.
+- Added unit tests in `tests/native/NativeTests.cpp` for GPU-only decode,
+  64×64 disk micro-thumbnails, fast-wheel axis locking, and Windows session
+  persistence; CI build triggered on `windows-app.yml`.

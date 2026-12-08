@@ -1,6 +1,7 @@
 #include "Backend.h"
 #include "models/Domain.h"
 
+#include <QBuffer>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
@@ -8,9 +9,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
+#include <QImage>
 #include <QJsonDocument>
 #include <QPointer>
 #include <QQueue>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -229,6 +232,51 @@ QByteArray embeddedArt(const QString &file) {
         }
     }
     return {};
+}
+
+QByteArray saveJpegTier(const QImage &source, int edge, int quality, const QString &destPath) {
+    QImage scaled = source.width() > edge || source.height() > edge
+        ? source.scaled(edge, edge, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+        : source;
+    QByteArray encoded;
+    QBuffer buffer(&encoded);
+    buffer.open(QIODevice::WriteOnly);
+    if (!scaled.save(&buffer, "JPEG", quality) || encoded.isEmpty()) return {};
+    QDir().mkpath(QFileInfo(destPath).absolutePath());
+    QSaveFile file(destPath);
+    if (file.open(QIODevice::WriteOnly) && file.write(encoded) == encoded.size()) {
+        file.commit();
+    }
+    return encoded;
+}
+
+QByteArray ensureArtCached(const QString &cacheDir, int albumId, const QString &trackPath,
+                           const QString &folderArt, int requestedSize) {
+    const bool wantMicro = requestedSize > 0 && requestedSize <= 96;
+    const QString microPath = QDir(cacheDir).filePath(QString("64/%1.jpg").arg(albumId));
+    const QString displayPath = QDir(cacheDir).filePath(QString("320/%1.jpg").arg(albumId));
+    const QString &preferredPath = wantMicro ? microPath : displayPath;
+    if (!cacheDir.isEmpty() && albumId > 0) {
+        QFile cached(preferredPath);
+        if (cached.size() > 0 && cached.size() <= 4 * 1024 * 1024 && cached.open(QIODevice::ReadOnly)) {
+            return cached.readAll();
+        }
+    }
+    QByteArray raw;
+    if (!trackPath.isEmpty()) raw = embeddedArt(trackPath);
+    if (raw.isEmpty() && !folderArt.isEmpty()) {
+        QFile file(folderArt);
+        if (file.size() > 0 && file.size() <= 4 * 1024 * 1024 && file.open(QIODevice::ReadOnly)) {
+            raw = file.read(4 * 1024 * 1024 + 1);
+        }
+    }
+    if (raw.isEmpty() || cacheDir.isEmpty() || albumId <= 0) return raw;
+    QImage decoded;
+    if (!decoded.loadFromData(raw) || decoded.isNull()) return raw;
+    const QByteArray microBytes = saveJpegTier(decoded, 64, 82, microPath);
+    const QByteArray displayBytes = saveJpegTier(decoded, 320, 88, displayPath);
+    return wantMicro ? (microBytes.isEmpty() ? raw : microBytes)
+                     : (displayBytes.isEmpty() ? raw : displayBytes);
 }
 
 QJsonObject song(const QSqlQuery &q) {
@@ -1222,7 +1270,19 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
         const auto storage = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QDir().mkpath(storage);
         m_index = QDir(storage).filePath("library.sqlite3");
-    } else m_index = std::move(indexPath);
+#ifdef Q_OS_WIN
+        const auto localAppData = qEnvironmentVariable("LOCALAPPDATA");
+        m_artCache = localAppData.isEmpty()
+            ? QDir(storage).filePath("art-cache")
+            : QDir(localAppData).filePath("PiTunes/art-cache");
+#endif
+    } else {
+        m_index = std::move(indexPath);
+#ifdef Q_OS_WIN
+        m_artCache = QFileInfo(m_index).dir().filePath("art-cache");
+#endif
+    }
+    m_artWarmCancel = std::make_shared<std::atomic<bool>>(false);
     {
         Database db(m_index);
         if (db.connection.isOpen()) schema(db.connection);
@@ -1266,6 +1326,7 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
 }
 
 Backend::~Backend() {
+    if (m_artWarmCancel) m_artWarmCancel->store(true, std::memory_order_release);
     stop();
 #ifdef Q_OS_WIN
     if (m_data->mfStarted && mf().shutdown) mf().shutdown();
@@ -1288,9 +1349,41 @@ void Backend::scan() {
         m_data->scanError = watcher->result();
         watcher->deleteLater();
         emit libraryChanged();
+#ifdef Q_OS_WIN
+        warmArtCache();
+#endif
     });
     const QString index = m_index, folder = m_folder;
     watcher->setFuture(QtConcurrent::run([index, folder] { return scanLibrary(index, folder); }));
+}
+
+void Backend::warmArtCache() {
+    if (m_artCache.isEmpty() || !m_artWarmCancel) return;
+    const QString index = m_index;
+    const QString cacheDir = m_artCache;
+    const auto cancel = m_artWarmCancel;
+    QtConcurrent::run([index, cacheDir, cancel] {
+        struct AlbumArtSource { int id; QString trackPath; QString folderArt; };
+        QVector<AlbumArtSource> pending;
+        {
+            Database db(index);
+            if (!db.connection.isOpen()) return;
+            QSqlQuery q(db.connection);
+            if (!q.exec("SELECT a.id, COALESCE((SELECT t.file FROM tracks t WHERE t.album_id=a.id ORDER BY t.track,t.title LIMIT 1), ''), a.art FROM albums a"))
+                return;
+            while (q.next()) {
+                const int id = q.value(0).toInt();
+                const QString microPath = QDir(cacheDir).filePath(QString("64/%1.jpg").arg(id));
+                const QString displayPath = QDir(cacheDir).filePath(QString("320/%1.jpg").arg(id));
+                if (QFileInfo::exists(microPath) && QFileInfo::exists(displayPath)) continue;
+                pending.append({id, q.value(1).toString(), q.value(2).toString()});
+            }
+        }
+        for (const auto &item : pending) {
+            if (cancel->load(std::memory_order_acquire)) break;
+            ensureArtCached(cacheDir, item.id, item.trackPath, item.folderArt, 320);
+        }
+    });
 }
 
 void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, ApiClient::BytesCallback callback) {
@@ -1417,11 +1510,26 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
         return;
     }
     if (!mutation && url.path() == "/api/art") {
+        const QUrlQuery args(url);
+        const int albumId = args.queryItemValue("album_id").toInt();
+        const int reqSize = args.queryItemValue("size").toInt();
+        const QString cacheDir = m_artCache;
+#ifdef Q_OS_WIN
+        if (!cacheDir.isEmpty() && albumId > 0) {
+            const bool wantMicro = reqSize > 0 && reqSize <= 96;
+            const QString cachedPath = QDir(cacheDir).filePath(
+                QString("%1/%2.jpg").arg(wantMicro ? "64" : "320").arg(albumId));
+            QFile cached(cachedPath);
+            if (cached.size() > 0 && cached.size() <= 4 * 1024 * 1024 && cached.open(QIODevice::ReadOnly)) {
+                callback(cached.readAll(), {});
+                return;
+            }
+        }
+#endif
         QString path;
         QString trackPath;
         {
             Database db(m_index);
-            const int albumId = QUrlQuery(url).queryItemValue("album_id").toInt();
             QSqlQuery tq(db.connection);
             tq.prepare("SELECT file FROM tracks WHERE album_id=? ORDER BY track,title LIMIT 1");
             tq.addBindValue(albumId);
@@ -1437,17 +1545,8 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
             watcher->deleteLater();
             callback(bytes, bytes.isEmpty() ? QString("No album artwork.") : QString());
         });
-        watcher->setFuture(QtConcurrent::run([path, trackPath] {
-            if (!trackPath.isEmpty()) {
-                const auto embedded = embeddedArt(trackPath);
-                if (!embedded.isEmpty()) return embedded;
-            }
-            if (!path.isEmpty()) {
-                QFile file(path);
-                return file.size() > 0 && file.size() <= 4 * 1024 * 1024 && file.open(QIODevice::ReadOnly)
-                    ? file.read(4 * 1024 * 1024 + 1) : QByteArray();
-            }
-            return QByteArray();
+        watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize] {
+            return ensureArtCached(cacheDir, albumId, trackPath, path, reqSize);
         }));
         return;
     }
@@ -1700,6 +1799,35 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         m_finishPlayback.start();
         return status();
     }
+    if (path == "/api/player/restore") {
+        const auto file = body["file"].toString();
+        const double seconds = qMax(0., body["seconds"].toDouble());
+        if (file.isEmpty() || !QFileInfo(file).isFile()) return status();
+        QStringList queue;
+        {
+            Database db(m_index);
+            QSqlQuery aq(db.connection);
+            aq.prepare("SELECT album_id FROM tracks WHERE file=?");
+            aq.addBindValue(file);
+            if (aq.exec() && aq.next()) {
+                const int albumId = aq.value(0).toInt();
+                QSqlQuery tq(db.connection);
+                tq.prepare("SELECT file FROM tracks WHERE album_id=? ORDER BY track,title");
+                tq.addBindValue(albumId);
+                if (tq.exec()) {
+                    while (tq.next()) queue.append(tq.value(0).toString());
+                }
+            }
+        }
+        int first = queue.indexOf(file);
+        if (first < 0) { queue.prepend(file); first = 0; }
+        m_data->queue = std::move(queue);
+        play(first, true);
+        if (m_data->haveDevice && seconds > 0. && m_data->seconds > 0.) {
+            mutate("/api/player/seek", {{"seconds", qBound(0., seconds, m_data->seconds)}});
+        }
+        return status();
+    }
     if (path == "/api/player/play") {
         const auto file = body["file"].toString();
         if (!file.isEmpty()) {
@@ -1814,7 +1942,7 @@ void Backend::stop() {
     d.seconds = 0;
 }
 
-void Backend::play(int position) {
+void Backend::play(int position, bool startPaused) {
     auto &d = *m_data;
     stop();
     d.position = position;
@@ -1880,10 +2008,10 @@ void Backend::play(int position) {
         if (ma_decoder_get_length_in_pcm_frames(&d.decoder, &frames) == MA_SUCCESS)
             decodedSeconds = double(frames) / d.sampleRate;
     }
-    startOutput(decodedSeconds);
+    startOutput(decodedSeconds, startPaused);
 }
 
-void Backend::startOutput(double decodedSeconds) {
+void Backend::startOutput(double decodedSeconds, bool startPaused) {
     auto &d = *m_data;
     if (!d.openContext()) { stop(); d.problem = "Could not initialise the local sound system."; return; }
     auto config = ma_device_config_init(ma_device_type_playback);
@@ -1921,6 +2049,11 @@ void Backend::startOutput(double decodedSeconds) {
     d.haveDevice = true;
     if (d.mixer == "software") ma_device_set_master_volume(&d.device, d.volume / 100.f);
     d.seconds = decodedSeconds;
+    if (startPaused) {
+        d.playing = false;
+        d.paused = true;
+        return;
+    }
     if (ma_device_start(&d.device) != MA_SUCCESS) {
         stop();
         d.problem = "Could not start the selected output device.";
