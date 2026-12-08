@@ -178,7 +178,7 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
             }
         }
         state->maxAnisotropy = (caps.TextureFilterCaps & D3DPTFILTERCAPS_MINFANISOTROPIC)
-            ? qBound<DWORD>(1, caps.MaxAnisotropy, 8) : 1;
+            ? std::clamp<DWORD>(caps.MaxAnisotropy, 1u, 8u) : 1u;
         state->mipLinear = (caps.TextureFilterCaps & D3DPTFILTERCAPS_MIPFLINEAR) != 0;
         capabilities["msaaSamples"] = int(state->msaa);
         capabilities["maxAnisotropy"] = int(state->maxAnisotropy);
@@ -229,7 +229,7 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
         backend = "Direct3D 9 HAL";
     }
     const double available = capabilities.value("availableMemoryBytes").toDouble();
-    if (available > 0) state->budget = qBound<qint64>(48 * 1024 * 1024, qint64(available / 8), 192 * 1024 * 1024);
+    if (available > 0) state->budget = std::clamp<qint64>(qint64(available / 8), 48ll * 1024 * 1024, 192ll * 1024 * 1024);
     capabilities["textureBudgetBytes"] = double(state->budget);
     auto *device = state->device.ptr;
     device->SetFVF(fvf);
