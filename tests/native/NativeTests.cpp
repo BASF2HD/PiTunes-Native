@@ -666,20 +666,27 @@ private slots:
         const QPoint start = dialog->pos();
         const QPoint local(45, 14);
         const QPoint global = titleBar->mapToGlobal(local);
-        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent move(QEvent::MouseMove, local + QPoint(42, 23), global + QPoint(42, 23),
-                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        const auto makeMouse = [](QEvent::Type type, QPoint l, QPoint g, Qt::MouseButton b, Qt::MouseButtons bs) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            return QMouseEvent(type, l, l, g, b, bs, Qt::NoModifier);
+#else
+            return QMouseEvent(type, l, g, b, bs, Qt::NoModifier);
+#endif
+        };
+        QMouseEvent press = makeMouse(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton);
+        QMouseEvent move = makeMouse(QEvent::MouseMove, local + QPoint(42, 23), global + QPoint(42, 23),
+                                     Qt::NoButton, Qt::LeftButton);
         QCoreApplication::sendEvent(titleBar, &press);
         QCoreApplication::sendEvent(titleBar, &move);
         QTRY_COMPARE(dialog->pos(), start + QPoint(42, 23));
         const QSize beforeResize = dialog->size();
         const QPoint gripLocal = grip->rect().center();
         const QPoint gripGlobal = grip->mapToGlobal(gripLocal);
-        QMouseEvent gripPress(QEvent::MouseButtonPress, gripLocal, gripGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent gripMove(QEvent::MouseMove, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
-                             Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent gripRelease(QEvent::MouseButtonRelease, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
-                                Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QMouseEvent gripPress = makeMouse(QEvent::MouseButtonPress, gripLocal, gripGlobal, Qt::LeftButton, Qt::LeftButton);
+        QMouseEvent gripMove = makeMouse(QEvent::MouseMove, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
+                                         Qt::NoButton, Qt::LeftButton);
+        QMouseEvent gripRelease = makeMouse(QEvent::MouseButtonRelease, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
+                                            Qt::LeftButton, Qt::NoButton);
         QCoreApplication::sendEvent(grip, &gripPress);
         QCoreApplication::sendEvent(grip, &gripMove);
         QCoreApplication::sendEvent(grip, &gripRelease);

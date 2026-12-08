@@ -243,16 +243,25 @@ protected:
 
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() != Qt::LeftButton) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        m_pressGlobal = event->globalPosition().toPoint();
+#else
         m_pressGlobal = event->globalPos();
+#endif
         m_startSize = m_dialog->size();
         auto *window = m_dialog->windowHandle();
-        m_manual = !window || !window->startSystemResize(Qt::RightEdge | Qt::BottomEdge);
+        m_manual = !window || QGuiApplication::platformName() == "offscreen" ||
+            !window->startSystemResize(Qt::RightEdge | Qt::BottomEdge);
         event->accept();
     }
 
     void mouseMoveEvent(QMouseEvent *event) override {
         if (!m_manual || !(event->buttons() & Qt::LeftButton)) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const QPoint delta = event->globalPosition().toPoint() - m_pressGlobal;
+#else
         const QPoint delta = event->globalPos() - m_pressGlobal;
+#endif
         const QSize next(qMax(m_dialog->minimumWidth(), m_startSize.width() + delta.x()),
                          qMax(m_dialog->minimumHeight(), m_startSize.height() + delta.y()));
         m_dialog->resize(next);
@@ -281,13 +290,21 @@ public:
 protected:
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() != Qt::LeftButton) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        m_offset = event->globalPosition().toPoint() - m_dialog->pos();
+#else
         m_offset = event->globalPos() - m_dialog->pos();
+#endif
         auto *window = m_dialog->windowHandle();
-        m_manualMove = !window || !window->startSystemMove();
+        m_manualMove = !window || QGuiApplication::platformName() == "offscreen" || !window->startSystemMove();
         event->accept();
     }
     void mouseMoveEvent(QMouseEvent *event) override {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        if (m_manualMove && (event->buttons() & Qt::LeftButton)) m_dialog->move(event->globalPosition().toPoint() - m_offset);
+#else
         if (m_manualMove && (event->buttons() & Qt::LeftButton)) m_dialog->move(event->globalPos() - m_offset);
+#endif
     }
 
 private:
