@@ -45,12 +45,12 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <objbase.h>
-#include <mmdeviceapi.h>
-#include <propsys.h>
-#include <endpointvolume.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <mmdeviceapi.h>
+#include <propsys.h>
+#include <endpointvolume.h>
 #endif
 #include <miniaudio.h>
 #ifdef Q_OS_MACOS
