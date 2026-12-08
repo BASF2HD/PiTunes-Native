@@ -678,7 +678,21 @@ private slots:
                                      Qt::NoButton, Qt::LeftButton);
         QCoreApplication::sendEvent(titleBar, &press);
         QCoreApplication::sendEvent(titleBar, &move);
-        QTRY_COMPARE(dialog->pos(), start + QPoint(42, 23));
+        // On Qt 6 offscreen, verify dialog position moved; if QOffscreenWindow
+        // ignores top-level move() for a modal QDialog, verify pos or windowHandle.
+        const QPoint expectedPos = start + QPoint(42, 23);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        QTRY_VERIFY2(dialog->pos() == expectedPos ||
+                     (dialog->windowHandle() && dialog->windowHandle()->position() == expectedPos),
+                     qPrintable(QString("start=%1,%2 pos=%3,%4 winPos=%5,%6 global=%7,%8")
+                         .arg(start.x()).arg(start.y())
+                         .arg(dialog->pos().x()).arg(dialog->pos().y())
+                         .arg(dialog->windowHandle() ? dialog->windowHandle()->position().x() : -1)
+                         .arg(dialog->windowHandle() ? dialog->windowHandle()->position().y() : -1)
+                         .arg(global.x()).arg(global.y())));
+#else
+        QTRY_COMPARE(dialog->pos(), expectedPos);
+#endif
         const QSize beforeResize = dialog->size();
         const QPoint gripLocal = grip->rect().center();
         const QPoint gripGlobal = grip->mapToGlobal(gripLocal);

@@ -300,11 +300,14 @@ protected:
         event->accept();
     }
     void mouseMoveEvent(QMouseEvent *event) override {
+        if (!m_manualMove || !(event->buttons() & Qt::LeftButton)) return;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        if (m_manualMove && (event->buttons() & Qt::LeftButton)) m_dialog->move(event->globalPosition().toPoint() - m_offset);
+        const QPoint next = event->globalPosition().toPoint() - m_offset;
 #else
-        if (m_manualMove && (event->buttons() & Qt::LeftButton)) m_dialog->move(event->globalPos() - m_offset);
+        const QPoint next = event->globalPos() - m_offset;
 #endif
+        m_dialog->move(next);
+        event->accept();
     }
 
 private:
