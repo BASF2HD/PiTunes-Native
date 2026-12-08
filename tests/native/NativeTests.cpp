@@ -666,40 +666,47 @@ private slots:
         const QPoint start = dialog->pos();
         const QPoint local(45, 14);
         const QPoint global = titleBar->mapToGlobal(local);
-        const auto makeMouse = [](QEvent::Type type, QPoint l, QPoint g, Qt::MouseButton b, Qt::MouseButtons bs) {
+        const auto makeMouse = [](QWidget *target, QEvent::Type type, QPoint l, QPoint g,
+                                  Qt::MouseButton b, Qt::MouseButtons bs) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-            return QMouseEvent(type, l, l, g, b, bs, Qt::NoModifier);
+            const QPointF scene = target->mapTo(target->window(), l);
+            return QMouseEvent(type, l, scene, g, b, bs, Qt::NoModifier);
 #else
+            Q_UNUSED(target);
             return QMouseEvent(type, l, g, b, bs, Qt::NoModifier);
 #endif
         };
-        QMouseEvent press = makeMouse(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton);
-        QMouseEvent move = makeMouse(QEvent::MouseMove, local + QPoint(42, 23), global + QPoint(42, 23),
+        QMouseEvent press = makeMouse(titleBar, QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton);
+        QMouseEvent move = makeMouse(titleBar, QEvent::MouseMove, local + QPoint(42, 23), global + QPoint(42, 23),
                                      Qt::NoButton, Qt::LeftButton);
+        press.ignore();
+        move.ignore();
         QCoreApplication::sendEvent(titleBar, &press);
         QCoreApplication::sendEvent(titleBar, &move);
-        // On Qt 6 offscreen, verify dialog position moved; if QOffscreenWindow
-        // ignores top-level move() for a modal QDialog, verify pos or windowHandle.
         const QPoint expectedPos = start + QPoint(42, 23);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
         QTRY_VERIFY2(dialog->pos() == expectedPos ||
                      (dialog->windowHandle() && dialog->windowHandle()->position() == expectedPos),
-                     qPrintable(QString("start=%1,%2 pos=%3,%4 winPos=%5,%6 global=%7,%8")
+                     qPrintable(QString("start=%1,%2 pos=%3,%4 winPos=%5,%6 global=%7,%8 pressAcc=%9 moveAcc=%10 plat=%11 modal=%12 popup=%13")
                          .arg(start.x()).arg(start.y())
                          .arg(dialog->pos().x()).arg(dialog->pos().y())
                          .arg(dialog->windowHandle() ? dialog->windowHandle()->position().x() : -1)
                          .arg(dialog->windowHandle() ? dialog->windowHandle()->position().y() : -1)
-                         .arg(global.x()).arg(global.y())));
+                         .arg(global.x()).arg(global.y())
+                         .arg(press.isAccepted()).arg(move.isAccepted())
+                         .arg(QGuiApplication::platformName())
+                         .arg(QApplication::activeModalWidget() ? QApplication::activeModalWidget()->objectName() : "none")
+                         .arg(QApplication::activePopupWidget() ? QApplication::activePopupWidget()->objectName() : "none")));
 #else
         QTRY_COMPARE(dialog->pos(), expectedPos);
 #endif
         const QSize beforeResize = dialog->size();
         const QPoint gripLocal = grip->rect().center();
         const QPoint gripGlobal = grip->mapToGlobal(gripLocal);
-        QMouseEvent gripPress = makeMouse(QEvent::MouseButtonPress, gripLocal, gripGlobal, Qt::LeftButton, Qt::LeftButton);
-        QMouseEvent gripMove = makeMouse(QEvent::MouseMove, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
+        QMouseEvent gripPress = makeMouse(grip, QEvent::MouseButtonPress, gripLocal, gripGlobal, Qt::LeftButton, Qt::LeftButton);
+        QMouseEvent gripMove = makeMouse(grip, QEvent::MouseMove, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
                                          Qt::NoButton, Qt::LeftButton);
-        QMouseEvent gripRelease = makeMouse(QEvent::MouseButtonRelease, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
+        QMouseEvent gripRelease = makeMouse(grip, QEvent::MouseButtonRelease, gripLocal + QPoint(60, 45), gripGlobal + QPoint(60, 45),
                                             Qt::LeftButton, Qt::NoButton);
         QCoreApplication::sendEvent(grip, &gripPress);
         QCoreApplication::sendEvent(grip, &gripMove);
