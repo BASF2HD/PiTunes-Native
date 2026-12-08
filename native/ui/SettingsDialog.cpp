@@ -297,12 +297,9 @@ protected:
 #endif
         auto *window = m_dialog->windowHandle();
         m_manualMove = !window || QGuiApplication::platformName() == "offscreen" || !window->startSystemMove();
-        qWarning("SettingsTitleBar::press manual=%d offset=%d,%d dlgPos=%d,%d",
-                 int(m_manualMove), m_offset.x(), m_offset.y(), m_dialog->pos().x(), m_dialog->pos().y());
         event->accept();
     }
     void mouseMoveEvent(QMouseEvent *event) override {
-        qWarning("SettingsTitleBar::move manual=%d btns=%u", int(m_manualMove), unsigned(event->buttons()));
         if (!m_manualMove || !(event->buttons() & Qt::LeftButton)) return;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
         const QPoint next = event->globalPosition().toPoint() - m_offset;
@@ -310,8 +307,6 @@ protected:
         const QPoint next = event->globalPos() - m_offset;
 #endif
         m_dialog->move(next);
-        qWarning("SettingsTitleBar::moved next=%d,%d afterPos=%d,%d",
-                 next.x(), next.y(), m_dialog->pos().x(), m_dialog->pos().y());
         event->accept();
     }
 
