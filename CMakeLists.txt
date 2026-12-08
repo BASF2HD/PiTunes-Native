@@ -87,17 +87,6 @@ if(PITUNES_LOCAL_BACKEND)
   install(FILES "${miniaudio_SOURCE_DIR}/LICENSE" DESTINATION licenses/miniaudio)
 endif()
 if(WIN32)
-  option(PITUNES_D3D9_LAB "Build the separate Direct3D Cover Flow proof of concept" OFF)
-  if(PITUNES_D3D9_LAB)
-    add_executable(pitunes-coverflow-lab WIN32
-      tools/windows/coverflow-lab/main.cpp native/rendering/D3dShelf.cpp native/rendering/HardwareCapabilities.cpp
-      native/coverflow/CoverFlowGeometry.cpp)
-    set_target_properties(pitunes-coverflow-lab PROPERTIES OUTPUT_NAME "PiTunes-CoverFlow-Lab")
-    target_include_directories(pitunes-coverflow-lab PRIVATE native)
-    target_compile_definitions(pitunes-coverflow-lab PRIVATE
-      _WIN32_WINNT=0x0601 WINVER=0x0601 NOMINMAX WIN32_LEAN_AND_MEAN PSAPI_VERSION=1)
-    target_link_libraries(pitunes-coverflow-lab PRIVATE Qt5::Widgets psapi)
-  endif()
   set_target_properties(pitunes-native PROPERTIES WIN32_EXECUTABLE ON OUTPUT_NAME "PiTunes")
   target_compile_definitions(pitunes-native PRIVATE _WIN32_WINNT=0x0601 WINVER=0x0601)
   target_link_libraries(pitunes-native PRIVATE psapi)
