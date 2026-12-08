@@ -850,3 +850,29 @@ Implemented the Windows-only engineering improvements from
   Inno Setup installer + native D3D9 surface & interaction checks). Physical
   Windows 10/11 & Windows 7 visual sharpness verification remains pending on
   real hardware.
+
+## Radio UX, Cover Flow radio artwork, and Songs grouping (`e5783e1`)
+
+- **Internet radio dialog (`RadioDialog.cpp`):** Added station bitrate
+  (`kbps`) to each station's detail line, added per-row Play and Save Heart
+  action buttons with hover feedback (filled white heart when saved), and
+  forwarded full station metadata (`favicon`, `genre`, `country`, `codec`,
+  `bitrate`) on playback.
+- **Radio Cover Flow artwork & `More → Saved stations`:** Fixed
+  `radioArtworkPath()` to accept already-proxied `/api/library/radio/icon?`
+  paths, populated radio track metadata (`artist`, `album`/codec+bitrate,
+  `artUrl`) in standalone `Backend.cpp` and `CoverFlowWidget::setPlayback()`,
+  renamed `More → Radio` to `More → Saved stations`, and switched Cover Flow
+  to the radio shelf when playing from `RadioDialog` (prepending an unsaved
+  playing station so its logo always renders in Cover Flow).
+- **Independent `Songs → Group by album` toggle:** Changed `Group by album` in
+  the `Songs` menu from a mutually exclusive scope into a checkable second
+  selection that combines with both `All songs` and `Favourite` (grouping
+  favourite tracks by album in `LibraryModel` and persisting the toggle in
+  Windows session state).
+- **Verified CI (`e5783e1`):**
+  [Windows app run 48097651283](https://github.com/BASF2HD/PiTunes-Native/actions/runs/48097651283)
+  passed both `x64` (Qt 6.7.3) and `x86` (Qt 5.15.2) with 54/54 tests,
+  packaging, and installers; Linux `backend`, `amd64`, and `i386` passed in
+  [run 48097651420](https://github.com/BASF2HD/PiTunes-Native/actions/runs/48097651420)
+  (QEMU `armhf`/`arm64` completing).
