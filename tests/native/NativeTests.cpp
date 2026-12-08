@@ -671,7 +671,7 @@ private slots:
                          Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
         QCoreApplication::sendEvent(titleBar, &press);
         QCoreApplication::sendEvent(titleBar, &move);
-        QCOMPARE(dialog->pos(), start + QPoint(42, 23));
+        QTRY_COMPARE(dialog->pos(), start + QPoint(42, 23));
         const QSize beforeResize = dialog->size();
         const QPoint gripLocal = grip->rect().center();
         const QPoint gripGlobal = grip->mapToGlobal(gripLocal);
@@ -683,7 +683,7 @@ private slots:
         QCoreApplication::sendEvent(grip, &gripPress);
         QCoreApplication::sendEvent(grip, &gripMove);
         QCoreApplication::sendEvent(grip, &gripRelease);
-        QCOMPARE(dialog->size(), beforeResize + QSize(60, 45));
+        QTRY_COMPARE(dialog->size(), beforeResize + QSize(60, 45));
         QTest::mouseClick(close, Qt::LeftButton);
         QTRY_VERIFY(!window.findChild<SettingsDialog *>());
         QCOMPARE(server.requests.size(), 0);
