@@ -527,7 +527,7 @@ private slots:
         auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget());
         QVERIFY(popup);
         for (auto *action : popup->actions()) {
-            if (action->text() != "Radio") continue;
+            if (action->text() != "Saved stations") continue;
             popup->hide();
             action->trigger();
         }
@@ -605,6 +605,118 @@ private slots:
         QTRY_COMPARE(list->model()->rowCount(), 1);
         QTest::mouseClick(buttons.value("Play station"), Qt::LeftButton);
         QTRY_COMPARE(played["stationId"].toString(), QString("saved-id"));
+        auto *library = window.findChild<LibraryModel *>();
+        QVERIFY(library);
+        QTRY_VERIFY(library->isRadioShelf() && library->rowCount() == 1);
+        QVERIFY(library->entry(0)->face.artUrl.startsWith("/api/library/radio/icon?"));
+    }
+    void radioRowButtonsSaveAndPlayIntoCarousel() {
+        HttpFixture server;
+        const QJsonObject station{{"name", "Tamil FM"}, {"url", "https://radio.invalid/tamil"},
+                                  {"externalUuid", "tamil-1"}, {"favicon", "https://radio.invalid/tamil.png"},
+                                  {"genre", "Tamil"}, {"country", "IN"}, {"codec", "MP3"}, {"bitrate", 128}};
+        QJsonObject stored, played;
+        server.respond = [&](const QByteArray &request) {
+            QJsonObject response;
+            const auto body = QJsonDocument::fromJson(request.mid(request.indexOf("\r\n\r\n") + 4)).object();
+            if (request.startsWith("GET /api/library/radio/search?")) response["stations"] = QJsonArray{station};
+            if (request.startsWith("GET /api/library/radio ")) response["stations"] = stored.isEmpty() ? QJsonArray{} : QJsonArray{stored};
+            if (request.startsWith("POST /api/library/radio/stations ")) {
+                stored = body;
+                stored["id"] = "tamil-saved";
+                response["station"] = stored;
+            }
+            if (request.startsWith("POST /api/player/radio/play ")) played = body;
+            return HttpFixture::Response{QJsonDocument(response).toJson()};
+        };
+        MainWindow window(server.url());
+        window.show();
+        for (auto *button : window.findChildren<QToolButton *>("browseTab"))
+            if (button->accessibleName() == "More") QTest::mouseClick(button, Qt::LeftButton);
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        for (auto *action : menu->actions()) {
+            if (action->text() != "Find internet radio…") continue;
+            menu->hide();
+            action->trigger();
+        }
+        auto *dialog = window.findChild<RadioDialog *>();
+        QVERIFY(dialog);
+        auto *input = dialog->findChild<QLineEdit *>();
+        auto *list = dialog->findChild<QListView *>();
+        QVERIFY(input && list);
+        input->setText("Tamil");
+        QTest::keyClick(input, Qt::Key_Return);
+        QTRY_COMPARE(list->model()->rowCount(), 1);
+        const QRect rowRect = list->visualRect(list->model()->index(0, 0));
+        const QPoint heartCenter(rowRect.right() - 22, rowRect.center().y());
+        const QPoint playCenter(rowRect.right() - 56, rowRect.center().y());
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, heartCenter);
+        QTRY_COMPARE(stored["externalUuid"].toString(), QString("tamil-1"));
+        QVERIFY(played.isEmpty());
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, playCenter);
+        QTRY_COMPARE(played["url"].toString(), QString("https://radio.invalid/tamil"));
+        QCOMPARE(played["bitrate"].toInt(), 128);
+        auto *library = window.findChild<LibraryModel *>();
+        QVERIFY(library);
+        QTRY_VERIFY(library->isRadioShelf() && library->rowCount() == 1);
+        QVERIFY(library->entry(0)->face.artUrl.startsWith("/api/library/radio/icon?"));
+        QVERIFY(library->entry(0)->face.artist.contains("128 kbps"));
+    }
+    void songsGroupByAlbumCombinesWithAllAndFavourite() {
+        HttpFixture server;
+        server.respond = [](const QByteArray &request) {
+            if (request.startsWith("GET /api/library/starred/tracks")) {
+                return HttpFixture::Response{
+                    "{\"tracks\":["
+                    "{\"file\":\"a1.flac\",\"title\":\"Fav One\",\"artist\":\"Artist A\",\"album\":\"Album One\",\"albumArtist\":\"Artist A\",\"albumId\":10,\"year\":\"2022\",\"artUrl\":\"/api/art?id=10\"},"
+                    "{\"file\":\"a2.flac\",\"title\":\"Fav Two\",\"artist\":\"Artist A\",\"album\":\"Album One\",\"albumArtist\":\"Artist A\",\"albumId\":10,\"year\":\"2022\",\"artUrl\":\"/api/art?id=10\"},"
+                    "{\"file\":\"b1.flac\",\"title\":\"Fav Three\",\"artist\":\"Artist B\",\"album\":\"Album Two\",\"albumArtist\":\"Artist B\",\"albumId\":20,\"year\":\"2024\",\"artUrl\":\"/api/art?id=20\"}"
+                    "]}"};
+            }
+            if (request.startsWith("GET /api/library/albums")) {
+                return HttpFixture::Response{
+                    "{\"albums\":[{\"id\":1,\"title\":\"All Album\",\"artist\":\"Artist\",\"year\":\"2025\",\"artUrl\":\"/api/art?id=1\"}],\"total\":1}"};
+            }
+            return HttpFixture::Response{"{\"tracks\":[],\"albums\":[],\"total\":0}"};
+        };
+        MainWindow window(server.url());
+        window.show();
+        const auto openSongsMenu = [&]() -> QMenu * {
+            for (auto *button : window.findChildren<QToolButton *>("browseTab"))
+                if (button->accessibleName() == "Songs") QTest::mouseClick(button, Qt::LeftButton);
+            return qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        };
+        const auto triggerSongsAction = [&](const QString &label) {
+            auto *menu = openSongsMenu();
+            QVERIFY(menu);
+            for (auto *action : menu->actions()) {
+                if (action->text() != label) continue;
+                menu->hide();
+                action->trigger();
+                return;
+            }
+            QFAIL(qPrintable("Missing Songs action: " + label));
+        };
+        triggerSongsAction("Favourite");
+        auto *library = window.findChild<LibraryModel *>();
+        QVERIFY(library);
+        QTRY_VERIFY(library->rowCount() == 3 && library->entry(0)->kind == CoverEntry::TrackCover);
+        triggerSongsAction("Group by album");
+        QTRY_VERIFY(library->rowCount() == 2 && library->entry(0)->kind == CoverEntry::AlbumCover);
+        QCOMPARE(library->entry(0)->groupedTracks.size(), 2);
+        auto *menu = openSongsMenu();
+        QVERIFY(menu);
+        bool favChecked = false, groupChecked = false;
+        for (auto *action : menu->actions()) {
+            if (action->text() == "Favourite") favChecked = action->isChecked();
+            if (action->text() == "Group by album") groupChecked = action->isChecked();
+        }
+        menu->hide();
+        QVERIFY(favChecked);
+        QVERIFY(groupChecked);
+        triggerSongsAction("All songs");
+        QTRY_VERIFY(library->rowCount() == 1 && library->entry(0)->face.title == "All Album");
     }
     void fontTabResizesAndPersistsEachCaptionLine() {
         HttpFixture server;

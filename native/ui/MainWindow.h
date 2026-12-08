@@ -42,7 +42,7 @@ private:
     void selectBrowseTab(const QString &name);
     void browseArtistShelf();
     void browsePlaylistShelf();
-    void browseRadio();
+    void browseRadio(const QJsonObject &activeStation = {});
     void browseAlbums(const QString &filter, const QString &sort);
     void browseSongs();
     void showRadio();
@@ -99,6 +99,8 @@ private:
     QString m_artistFilter;
     QString m_albumScope, m_albumSort = "year-desc";
     QString m_songScope = "all", m_songSort, m_artistSort = "year-desc", m_playlistSort;
+    bool m_songGroupByAlbum = false;
+    QJsonObject m_activeRadioStation;
     QString m_currentPlaylistId;
     QSet<QString> m_albumFavourites, m_trackFavourites, m_pendingFavourites;
     int m_pendingAlbumRow = -1;

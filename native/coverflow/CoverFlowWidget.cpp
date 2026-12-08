@@ -652,9 +652,23 @@ void CoverFlowWidget::setPlayback(const PlayerState &state) {
     QStringList caption;
     if (active) {
         const auto &track = state.track;
-        caption << (track.title.isEmpty() ? QString("Unknown song") : track.title)
-                << (track.artist.isEmpty() ? QString("Unknown artist") : track.artist)
-                << (track.album.isEmpty() ? QString("Unknown album") : albumWithYear(track.album, track.year));
+        if (state.source == "radio") {
+            const QString title = track.title.isEmpty() ? QString("Internet radio") : track.title;
+            const QString artist = track.artist.isEmpty() ? QString("Internet radio") : track.artist;
+            QString detail = track.album;
+            if (detail.isEmpty() || detail == artist) {
+                QStringList parts;
+                if (!track.codec.isEmpty() && track.codec.compare("unknown", Qt::CaseInsensitive) != 0) parts << track.codec;
+                if (track.bitRate > 0) parts << QString("%1 kbps").arg(qRound(track.bitRate));
+                detail = parts.join(" · ");
+            }
+            caption << title << artist;
+            if (!detail.isEmpty() && detail != artist) caption << detail;
+        } else {
+            caption << (track.title.isEmpty() ? QString("Unknown song") : track.title)
+                    << (track.artist.isEmpty() ? QString("Unknown artist") : track.artist)
+                    << (track.album.isEmpty() ? QString("Unknown album") : albumWithYear(track.album, track.year));
+        }
     }
     if (caption == m_playingCaption && state.track.albumId == m_captionPlayback.track.albumId &&
         state.track.file == m_captionPlayback.track.file && state.source == m_captionPlayback.source) return;

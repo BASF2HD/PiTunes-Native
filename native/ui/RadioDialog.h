@@ -25,6 +25,8 @@ protected:
 
 private:
     void loadStations(const QString &query, int offset = 0);
+    void playRow(const QModelIndex &index);
+    void saveRow(const QModelIndex &index);
     void playSelected();
     void saveSelected();
     void syncActions();
@@ -42,6 +44,7 @@ private:
     QPointer<QNetworkReply> m_listReply;
     QSet<QString> m_savedUrls, m_savedUuids;
     QString m_search;
+    QPoint m_hoverPos{-1, -1};
     quint64 m_generation = 0;
     int m_nextOffset = 0;
     bool m_saving = false;

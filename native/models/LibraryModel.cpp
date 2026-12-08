@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QPointer>
+#include <QSet>
 #include <QUrlQuery>
 #include <algorithm>
 
@@ -39,22 +40,28 @@ void LibraryModel::reload(QString filter, QString sort, QString search) {
     m_filter = std::move(filter);
     m_sort = std::move(sort);
     m_search = std::move(search);
+    m_groupTracksByAlbum = false;
+    m_activeRadioStation = {};
     resetShelf();
 }
-void LibraryModel::reloadTracks(QString path, QString sort) {
+void LibraryModel::reloadTracks(QString path, QString sort, bool groupByAlbum) {
     m_kind = CoverEntry::TrackCover;
     m_path = std::move(path);
     m_sort = std::move(sort);
     m_filter.clear();
     m_search.clear();
+    m_groupTracksByAlbum = groupByAlbum;
+    m_activeRadioStation = {};
     resetShelf();
 }
-void LibraryModel::reloadRadio() {
+void LibraryModel::reloadRadio(QJsonObject activeStation) {
     m_kind = CoverEntry::StationCover;
     m_path = "/api/library/radio";
     m_sort.clear();
     m_filter.clear();
     m_search.clear();
+    m_groupTracksByAlbum = false;
+    m_activeRadioStation = std::move(activeStation);
     resetShelf();
 }
 void LibraryModel::search(QString query) {
@@ -121,28 +128,72 @@ void LibraryModel::loadNext() {
             } else {
                 for (const auto &track : tracks) append(track.toObject());
             }
+            if (!searching && m_groupTracksByAlbum) {
+                QVector<CoverEntry> grouped;
+                QHash<QString, int> groupIndex;
+                for (const auto &row : rows) {
+                    const QString key = !row.track.albumId.isEmpty()
+                        ? ("id:" + row.track.albumId)
+                        : ("name:" + row.track.album + "|" + row.track.albumArtist);
+                    auto it = groupIndex.find(key);
+                    if (it == groupIndex.end()) {
+                        Album face{
+                            row.track.albumId,
+                            row.track.album.isEmpty() ? row.track.title : row.track.album,
+                            !row.track.albumArtist.isEmpty() ? row.track.albumArtist : row.track.artist,
+                            row.track.year,
+                            row.face.artUrl,
+                            row.track.genre
+                        };
+                        groupIndex.insert(key, grouped.size());
+                        grouped.append({CoverEntry::AlbumCover, face, {}, {}, {row.track}});
+                    } else {
+                        grouped[it.value()].groupedTracks.append(row.track);
+                        if (grouped[it.value()].face.artUrl.isEmpty() && !row.face.artUrl.isEmpty())
+                            grouped[it.value()].face.artUrl = row.face.artUrl;
+                    }
+                }
+                rows = std::move(grouped);
+            }
             if (!searching && !paged && !m_sort.isEmpty()) {
                 QCollator collator;
                 collator.setCaseSensitivity(Qt::CaseInsensitive);
                 std::stable_sort(rows.begin(), rows.end(), [&](const CoverEntry &a, const CoverEntry &b) {
-                    if (m_sort != "title" && a.track.year.toInt() != b.track.year.toInt())
-                        return m_sort == "year-asc" ? a.track.year.toInt() < b.track.year.toInt()
-                                                   : a.track.year.toInt() > b.track.year.toInt();
+                    const int yearA = a.kind == CoverEntry::AlbumCover ? a.face.year.toInt() : a.track.year.toInt();
+                    const int yearB = b.kind == CoverEntry::AlbumCover ? b.face.year.toInt() : b.track.year.toInt();
+                    if (m_sort != "title" && yearA != yearB)
+                        return m_sort == "year-asc" ? yearA < yearB : yearA > yearB;
                     return collator.compare(a.face.title, b.face.title) < 0;
                 });
             }
         }
         if (searching || m_kind == CoverEntry::AlbumCover) {
             for (const auto &value : result["albums"].toArray())
-                rows.append({CoverEntry::AlbumCover, Album::fromJson(value.toObject()), {}, {}});
+                rows.append({CoverEntry::AlbumCover, Album::fromJson(value.toObject()), {}, {}, {}});
         }
         if (!searching && m_kind == CoverEntry::StationCover) {
+            const auto makeStationEntry = [](const QJsonObject &station) -> CoverEntry {
+                QStringList sub;
+                const auto genre = textValue(station["genre"]);
+                sub << (genre.isEmpty() ? QString("Internet radio") : genre);
+                const auto codec = textValue(station["codec"]);
+                if (!codec.isEmpty() && codec.compare("unknown", Qt::CaseInsensitive) != 0) sub << codec;
+                const int bitrate = int(numberValue(station["bitrate"]));
+                if (bitrate > 0) sub << QString("%1 kbps").arg(bitrate);
+                Album face{textValue(station["id"]), textValue(station["name"]), sub.join(" · "), {}, radioArtworkPath(station)};
+                return {CoverEntry::StationCover, face, {}, station, {}};
+            };
+            QSet<QString> seenUrls;
             for (const auto &value : result["stations"].toArray()) {
                 const auto station = value.toObject();
-                if (radioStreamUrl(station).isEmpty()) continue;
-                Album face{textValue(station["id"]), textValue(station["name"]), textValue(station["genre"]), {}, radioArtworkPath(station)};
-                if (face.artist.isEmpty()) face.artist = "Internet radio";
-                rows.append({CoverEntry::StationCover, face, {}, station});
+                const auto stream = radioStreamUrl(station);
+                if (stream.isEmpty()) continue;
+                seenUrls.insert(stream);
+                rows.append(makeStationEntry(station));
+            }
+            const auto activeUrl = radioStreamUrl(m_activeRadioStation);
+            if (!activeUrl.isEmpty() && !seenUrls.contains(activeUrl)) {
+                rows.prepend(makeStationEntry(m_activeRadioStation));
             }
         }
         m_total = paged ? int(numberValue(result["total"], m_rows.size() + rows.size())) : rows.size();

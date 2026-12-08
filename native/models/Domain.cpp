@@ -11,11 +11,16 @@ QString radioStreamUrl(const QJsonObject &station) {
 }
 
 QString radioArtworkPath(const QJsonObject &station) {
-    auto logo = textValue(station["artUrl"]);
-    if (logo.isEmpty()) logo = textValue(station["favicon"]);
-    const QUrl url(logo);
-    if ((url.scheme() != "https" && url.scheme() != "http") || url.host().isEmpty() || !url.userInfo().isEmpty()) return {};
-    return "/api/library/radio/icon?wait=1&url=" + QString::fromUtf8(QUrl::toPercentEncoding(logo));
+    for (const auto key : {"artUrl", "favicon"}) {
+        const auto logo = textValue(station[key]).trimmed();
+        if (logo.isEmpty()) continue;
+        if (logo.startsWith("/api/library/radio/icon?")) return logo;
+        const QUrl url(logo);
+        if ((url.scheme() == "https" || url.scheme() == "http") && !url.host().isEmpty() && url.userInfo().isEmpty()) {
+            return "/api/library/radio/icon?wait=1&url=" + QString::fromUtf8(QUrl::toPercentEncoding(logo));
+        }
+    }
+    return {};
 }
 QString textValue(const QJsonValue &v) {
     if (v.isString()) return v.toString();

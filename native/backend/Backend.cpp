@@ -1792,7 +1792,22 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         stop();
         m_data->queue.clear();
         m_data->position = -1;
-        m_data->track = {{"file", stream.toString()}, {"title", station["name"].toString()}};
+        const auto genre = textValue(station["genre"]);
+        const auto codec = textValue(station["codec"]);
+        const int bitrate = int(numberValue(station["bitrate"]));
+        QStringList streamInfo;
+        if (!codec.isEmpty() && codec.compare("unknown", Qt::CaseInsensitive) != 0) streamInfo << codec;
+        if (bitrate > 0) streamInfo << QString("%1 kbps").arg(bitrate);
+        m_data->track = {
+            {"file", stream.toString()},
+            {"title", textValue(station["name"])},
+            {"artist", genre.isEmpty() ? QString("Internet radio") : genre},
+            {"album", streamInfo.isEmpty() ? QString("Internet radio") : streamInfo.join(" · ")},
+            {"genre", genre},
+            {"codec", codec},
+            {"bitRate", bitrate},
+            {"artUrl", radioArtworkPath(station)}
+        };
         m_data->radio = std::make_shared<RadioStream>();
         m_data->radio->url = stream.toString();
         m_radioConnectTime.start();

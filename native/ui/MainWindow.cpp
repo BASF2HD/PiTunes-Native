@@ -555,6 +555,17 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
             m_restoreTrackElapsed = 0.;
             command("/api/player/restore", {{"file", file}, {"seconds", elapsed}});
         }
+        if (m_library->isRadioShelf() && !radioStreamUrl(m_activeRadioStation).isEmpty()) {
+            const QString targetUrl = radioStreamUrl(m_activeRadioStation);
+            for (int i = 0; i < m_library->rowCount(); ++i) {
+                const auto *e = m_library->entry(i);
+                if (e && e->kind == CoverEntry::StationCover && radioStreamUrl(e->station) == targetUrl) {
+                    m_initialAlbumFocused = true;
+                    m_flow->select(i, false);
+                    break;
+                }
+            }
+        }
         if (m_pendingAlbumRow >= 0) selectAlbumOnStrip(qMin(m_pendingAlbumRow, qMax(0, m_library->total() - 1)));
         else focusInitialPlaybackAlbum();
         syncAlbumStrip();
@@ -603,6 +614,7 @@ void MainWindow::saveWindowsSession() const {
     preferences.setValue("windows/session/artistFilter", m_artistFilter);
     preferences.setValue("windows/session/artistSort", m_artistSort);
     preferences.setValue("windows/session/songScope", m_songScope);
+    preferences.setValue("windows/session/songGroupByAlbum", m_songGroupByAlbum);
     preferences.setValue("windows/session/songSort", m_songSort);
     preferences.setValue("windows/session/playlistId", m_currentPlaylistId);
     preferences.setValue("windows/session/playlistSort", m_playlistSort);
@@ -620,6 +632,11 @@ void MainWindow::restoreWindowsSession() {
     m_artistFilter = preferences.value("windows/session/artistFilter").toString();
     m_artistSort = preferences.value("windows/session/artistSort", "year-desc").toString();
     m_songScope = preferences.value("windows/session/songScope", "all").toString();
+    m_songGroupByAlbum = preferences.value("windows/session/songGroupByAlbum", false).toBool();
+    if (m_songScope == "album") {
+        m_songScope = "all";
+        m_songGroupByAlbum = true;
+    }
     m_songSort = preferences.value("windows/session/songSort").toString();
     m_currentPlaylistId = preferences.value("windows/session/playlistId").toString();
     m_playlistSort = preferences.value("windows/session/playlistSort").toString();
@@ -736,9 +753,20 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
     });
 
     auto *songs = tab(PlayerIcon::Songs, "Songs");
-    options(songs, {{"All songs", "all"}, {"Group by album", "album"}, {"Favourite", "favourite"}},
+    options(songs, {{"All songs", "all"}, {"Favourite", "favourite"}},
             m_songScope, [this](const QString &scope) {
         m_songScope = scope;
+        browseSongs();
+    });
+    songs->addSeparator();
+    auto *groupByAlbum = songs->addAction("Group by album");
+    groupByAlbum->setCheckable(true);
+    groupByAlbum->setChecked(m_songGroupByAlbum);
+    connect(songs, &QMenu::aboutToShow, this, [this, groupByAlbum] {
+        groupByAlbum->setChecked(m_songGroupByAlbum);
+    });
+    connect(groupByAlbum, &QAction::triggered, this, [this](bool checked) {
+        m_songGroupByAlbum = checked;
         browseSongs();
     });
     heading(songs, "Sort by");
@@ -775,7 +803,7 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
     });
 
     auto *more = tab(PlayerIcon::More, "More");
-    action(more, PlayerIcon::Volume, "Radio", [this] { browseRadio(); });
+    action(more, PlayerIcon::Volume, "Saved stations", [this] { browseRadio(m_activeRadioStation); });
     action(more, PlayerIcon::Search, "Find internet radio…", [this] { showRadio(); });
     action(more, PlayerIcon::Albums, "Years", [this] { showCollection("Years", "/api/library/years", "years", "year:", m_albumSort); });
     action(more, PlayerIcon::Songs, "Genres", [this] { showCollection("Genres", "/api/library/genres", "genres", "genre:", m_albumSort); });
@@ -848,10 +876,14 @@ void MainWindow::browseAlbums(const QString &filter, const QString &sort) {
 void MainWindow::browseSongs() {
     closeTrackDrawer();
     if (m_demo) return;
-    if (m_songScope == "album") {
-        browseAlbums({}, m_songSort.isEmpty() ? m_albumSort : m_songSort);
+    if (m_songGroupByAlbum) {
+        if (m_songScope == "favourite") {
+            m_library->reloadTracks("/api/library/starred/tracks", m_songSort, true);
+        } else {
+            browseAlbums({}, m_songSort.isEmpty() ? m_albumSort : m_songSort);
+        }
     } else {
-        m_library->reloadTracks(m_songScope == "favourite" ? "/api/library/starred/tracks" : "/api/library/tracks", m_songSort);
+        m_library->reloadTracks(m_songScope == "favourite" ? "/api/library/starred/tracks" : "/api/library/tracks", m_songSort, false);
     }
 }
 void MainWindow::browseArtistShelf() {
@@ -893,11 +925,11 @@ void MainWindow::browsePlaylistShelf() {
         if (!m_currentPlaylistId.isEmpty()) browsePlaylistShelf();
     });
 }
-void MainWindow::browseRadio() {
+void MainWindow::browseRadio(const QJsonObject &activeStation) {
     if (m_demo) return;
     selectBrowseTab("More");
     closeTrackDrawer();
-    m_library->reloadRadio();
+    m_library->reloadRadio(activeStation);
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
@@ -1101,8 +1133,24 @@ void MainWindow::showAlbum(int row, bool play) {
     if (!selected) return;
     m_snapBack.stop();
     if (selected->kind == CoverEntry::StationCover) {
-        command("/api/player/radio/play", {{"stationId", selected->face.id},
-                                            {"url", radioStreamUrl(selected->station)}, {"name", selected->face.title}});
+        m_activeRadioStation = selected->station;
+        QJsonObject body = selected->station;
+        if (!selected->face.id.isEmpty()) body["stationId"] = selected->face.id;
+        body["url"] = radioStreamUrl(selected->station);
+        body["name"] = selected->face.title;
+        command("/api/player/radio/play", body);
+        return;
+    }
+    if (selected->kind == CoverEntry::AlbumCover && !selected->groupedTracks.isEmpty()) {
+        if (play) {
+            QJsonArray queue;
+            for (const auto &t : selected->groupedTracks) queue.append(t.file);
+            const auto &first = selected->groupedTracks.first();
+            command("/api/player/play", {{"file", first.file}, {"albumId", first.albumId},
+                                         {"queue", queue}, {"continuous", false}});
+        } else {
+            showTracks(selected->face.title, selected->groupedTracks, selected->face.id, selected->face.year);
+        }
         return;
     }
     if (selected->kind == CoverEntry::TrackCover) {
@@ -1467,10 +1515,12 @@ void MainWindow::showRadio() {
     auto *dialog = new RadioDialog(m_api, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &RadioDialog::playRequested, this, [this](const QJsonObject &station) {
+        m_activeRadioStation = station;
         command("/api/player/radio/play", station);
+        browseRadio(station);
     });
-    connect(dialog, &QDialog::finished, this, [this] {
-        if (m_library->isRadioShelf()) browseRadio();
+    connect(dialog, &QDialog::finished, this, [this](int result) {
+        if (result != QDialog::Accepted && m_library->isRadioShelf()) browseRadio(m_activeRadioStation);
         QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback);
     });
     dialog->open();

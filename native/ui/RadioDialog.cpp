@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
@@ -17,6 +18,7 @@
 #include <QStyledItemDelegate>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <functional>
 
 namespace PiTunes {
 namespace {
@@ -26,9 +28,19 @@ constexpr int stationHeight = 56;
 constexpr int pageSize = 24;
 constexpr int maxSearchRows = 240;
 
+QRect rowHeartRect(const QRect &row) {
+    return QRect(row.right() - 36, row.top() + (row.height() - 28) / 2, 28, 28);
+}
+
+QRect rowPlayRect(const QRect &row) {
+    return QRect(row.right() - 70, row.top() + (row.height() - 28) / 2, 28, 28);
+}
+
 class StationDelegate : public QStyledItemDelegate {
 public:
-    StationDelegate(ArtworkCache &artwork, QListView *parent) : QStyledItemDelegate(parent), m_artwork(artwork) {}
+    StationDelegate(ArtworkCache &artwork, std::function<bool(const QJsonObject &)> isSaved,
+                    const QPoint &hoverPos, QListView *parent)
+        : QStyledItemDelegate(parent), m_artwork(artwork), m_isSaved(std::move(isSaved)), m_hoverPos(hoverPos) {}
 
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return {0, stationHeight}; }
 
@@ -42,8 +54,15 @@ public:
             const auto value = textValue(station[key]);
             if (!value.isEmpty() && value.compare("unknown", Qt::CaseInsensitive) != 0) details << value;
         }
+        const int bitrate = int(numberValue(station["bitrate"]));
+        if (bitrate > 0) details << QString("%1 kbps").arg(bitrate);
         const QRect row = option.rect;
         const QRect logo(row.left() + 9, row.top() + 8, 40, 40);
+        const QRect playBtn = rowPlayRect(row);
+        const QRect heartBtn = rowHeartRect(row);
+        const bool saved = m_isSaved ? m_isSaved(station) : false;
+        const bool playHover = m_hoverPos.x() >= 0 && playBtn.contains(m_hoverPos);
+        const bool heartHover = m_hoverPos.x() >= 0 && heartBtn.contains(m_hoverPos);
         painter->save();
         painter->setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
         if (option.state & QStyle::State_Selected) painter->fillRect(row, QColor("#30394a"));
@@ -65,7 +84,7 @@ public:
             const auto initials = words.size() > 1 ? words[0].left(1) + words[1].left(1) : name.left(2);
             painter->drawText(logo, Qt::AlignCenter, initials.toUpper());
         }
-        const auto text = row.adjusted(59, 7, -9, -7);
+        const auto text = row.adjusted(59, 7, -80, -7);
         auto font = option.font;
         font.setBold(true);
         painter->setFont(font);
@@ -75,10 +94,25 @@ public:
         painter->setFont(font);
         painter->setPen(QColor("#b5bfd2"));
         painter->drawText(text, Qt::AlignBottom, painter->fontMetrics().elidedText(details.join(" · "), Qt::ElideRight, text.width()));
+
+        // Per-row Play button
+        painter->setPen(QPen(playHover ? QColor("#8393b0") : QColor("#404a5c"), 1.0));
+        painter->setBrush(playHover ? QColor("#3d495f") : QColor("#242b38"));
+        painter->drawEllipse(playBtn);
+        playerIcon(PlayerIcon::Play).paint(painter, playBtn.adjusted(8, 7, -6, -7), Qt::AlignCenter);
+
+        // Per-row Save Heart button
+        painter->setPen(QPen(heartHover ? QColor("#8393b0") : QColor("#404a5c"), 1.0));
+        painter->setBrush(heartHover ? QColor("#3d495f") : QColor("#242b38"));
+        painter->drawEllipse(heartBtn);
+        playerIcon(PlayerIcon::Heart, saved).paint(painter, heartBtn.adjusted(6, 6, -6, -6), Qt::AlignCenter);
+
         painter->restore();
     }
 private:
     ArtworkCache &m_artwork;
+    std::function<bool(const QJsonObject &)> m_isSaved;
+    const QPoint &m_hoverPos;
 };
 }
 
@@ -122,7 +156,7 @@ RadioDialog::RadioDialog(ApiClient *api, QWidget *parent)
     QScroller::grabGesture(m_list->viewport(), QScroller::TouchGesture);
     m_model = new QStandardItemModel(m_list);
     m_list->setModel(m_model);
-    m_list->setItemDelegate(new StationDelegate(m_artwork, m_list));
+    m_list->setItemDelegate(new StationDelegate(m_artwork, [this](const QJsonObject &s) { return isSaved(s); }, m_hoverPos, m_list));
     layout->addWidget(m_list, 1);
 
     auto *actions = new QHBoxLayout;
@@ -229,18 +263,24 @@ void RadioDialog::syncActions() {
     m_save->setEnabled(index.isValid() && !saved && !m_saving);
 }
 
-void RadioDialog::playSelected() {
-    const auto station = m_list->currentIndex().data(stationRole).toJsonObject();
+void RadioDialog::playRow(const QModelIndex &index) {
+    const auto station = index.data(stationRole).toJsonObject();
     if (station.isEmpty()) return;
-    QJsonObject body{{"url", radioStreamUrl(station)}, {"name", station["name"]}};
+    QJsonObject body = station;
+    body["url"] = radioStreamUrl(station);
+    body["name"] = station["name"];
     const auto id = textValue(station["id"]);
     if (m_search.isEmpty() && !id.isEmpty()) body["stationId"] = id;
     emit playRequested(body);
     accept();
 }
 
-void RadioDialog::saveSelected() {
-    const auto station = m_list->currentIndex().data(stationRole).toJsonObject();
+void RadioDialog::playSelected() {
+    playRow(m_list->currentIndex());
+}
+
+void RadioDialog::saveRow(const QModelIndex &index) {
+    const auto station = index.data(stationRole).toJsonObject();
     if (station.isEmpty() || isSaved(station) || m_saving) return;
     auto payload = station;
     payload.remove("id");
@@ -257,11 +297,16 @@ void RadioDialog::saveSelected() {
             guard->rememberSaved(station);
             if (guard->m_generation == generation) guard->m_status->setText(textValue(station["name"]) + " saved");
             else if (guard->m_search.isEmpty()) guard->loadStations({});
+            guard->m_list->viewport()->update();
         } else if (guard->m_generation == generation) {
             guard->m_status->setText(error.isEmpty() ? "The station could not be saved." : error);
         }
         guard->syncActions();
     }, 45000);
+}
+
+void RadioDialog::saveSelected() {
+    saveRow(m_list->currentIndex());
 }
 
 void RadioDialog::prefetchVisible() {
@@ -274,8 +319,52 @@ void RadioDialog::prefetchVisible() {
 }
 
 bool RadioDialog::eventFilter(QObject *watched, QEvent *event) {
-    if (event->type() == QEvent::Resize && watched == m_list->viewport())
-        QTimer::singleShot(0, this, &RadioDialog::prefetchVisible);
+    if (watched == m_list->viewport()) {
+        if (event->type() == QEvent::Resize) {
+            QTimer::singleShot(0, this, &RadioDialog::prefetchVisible);
+        } else if (event->type() == QEvent::MouseMove) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            const QPoint pos = mouse->position().toPoint();
+#else
+            const QPoint pos = mouse->pos();
+#endif
+            m_hoverPos = pos;
+            const auto index = m_list->indexAt(pos);
+            const bool onButton = index.isValid() &&
+                (rowPlayRect(m_list->visualRect(index)).contains(pos) ||
+                 rowHeartRect(m_list->visualRect(index)).contains(pos));
+            m_list->viewport()->setCursor(onButton ? Qt::PointingHandCursor : Qt::ArrowCursor);
+            m_list->viewport()->update();
+        } else if (event->type() == QEvent::Leave) {
+            m_hoverPos = {-1, -1};
+            m_list->viewport()->unsetCursor();
+            m_list->viewport()->update();
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+                const QPoint pos = mouse->position().toPoint();
+#else
+                const QPoint pos = mouse->pos();
+#endif
+                const auto index = m_list->indexAt(pos);
+                if (index.isValid()) {
+                    const QRect rect = m_list->visualRect(index);
+                    if (rowPlayRect(rect).contains(pos)) {
+                        m_list->setCurrentIndex(index);
+                        playRow(index);
+                        return true;
+                    }
+                    if (rowHeartRect(rect).contains(pos)) {
+                        m_list->setCurrentIndex(index);
+                        saveRow(index);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
     return QDialog::eventFilter(watched, event);
 }
 } // namespace PiTunes

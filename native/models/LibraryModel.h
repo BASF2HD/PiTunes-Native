@@ -11,6 +11,7 @@ struct CoverEntry {
     Album face;
     Track track;
     QJsonObject station;
+    QVector<Track> groupedTracks;
     bool matchesPlayback(const PlayerState &player) const;
 };
 
@@ -23,8 +24,8 @@ public:
     const Album *album(int row) const;
     const CoverEntry *entry(int row) const;
     void reload(QString filter = {}, QString sort = "year-desc", QString search = {});
-    void reloadTracks(QString path = "/api/library/tracks", QString sort = {});
-    void reloadRadio();
+    void reloadTracks(QString path = "/api/library/tracks", QString sort = {}, bool groupByAlbum = false);
+    void reloadRadio(QJsonObject activeStation = {});
     void search(QString query);
     void loadNext();
     int total() const { return m_total; }
@@ -44,6 +45,8 @@ private:
     CoverEntry::Kind m_kind = CoverEntry::AlbumCover;
     QString m_path = "/api/library/albums";
     QString m_filter, m_sort, m_search;
+    QJsonObject m_activeRadioStation;
+    bool m_groupTracksByAlbum = false;
     quint64 m_generation = 0;
     int m_total = 0;
     bool m_loading = false;
