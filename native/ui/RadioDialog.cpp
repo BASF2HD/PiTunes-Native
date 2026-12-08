@@ -105,7 +105,8 @@ public:
         painter->setPen(QPen(heartHover ? QColor("#8393b0") : QColor("#404a5c"), 1.0));
         painter->setBrush(heartHover ? QColor("#3d495f") : QColor("#242b38"));
         painter->drawEllipse(heartBtn);
-        playerIcon(PlayerIcon::Heart, saved).paint(painter, heartBtn.adjusted(6, 6, -6, -6), Qt::AlignCenter);
+        playerIcon(saved ? PlayerIcon::FavouriteFilled : PlayerIcon::Favourite, true)
+            .paint(painter, heartBtn.adjusted(6, 6, -6, -6), Qt::AlignCenter);
 
         painter->restore();
     }
