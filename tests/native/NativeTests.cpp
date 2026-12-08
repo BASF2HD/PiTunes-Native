@@ -1244,7 +1244,7 @@ private slots:
             Track t;
             t.file = QString("album/t%1.flac").arg(i);
             t.title = QString("Song %1").arg(i + 1);
-            t.trackNumber = i + 1;
+            t.trackNumber = QString::number(i + 1);
             t.duration = 180;
             manyTracks.append(t);
         }
