@@ -24,7 +24,7 @@
 namespace PiTunes {
 namespace {
 enum TrackRole { SubtitleRole = Qt::UserRole + 1, NumberRole, DurationRole, FileRole, FavouriteRole };
-constexpr int rowHeight = 45;
+constexpr int rowHeight = 38;
 constexpr int numberWidth = 34;
 constexpr int durationWidth = 46;
 constexpr int favouriteWidth = 28;
@@ -60,14 +60,14 @@ protected:
              (event->pos() - m_pressPoint).manhattanLength() >= QApplication::startDragDistance())) {
             const auto row = visualRect(m_pressIndex);
             const int right = durationLeft(row);
-            const int bottom = m_pressIndex.data(SubtitleRole).toString().isEmpty() ? row.bottom() : row.top() + 24;
+            const int bottom = m_pressIndex.data(SubtitleRole).toString().isEmpty() ? row.bottom() : row.top() + 20;
             const QRect title(QPoint(row.x() + numberWidth, row.top()), QPoint(right - 1, bottom));
             if (title.contains(m_pressPoint)) {
                 if (!m_titleSelection) {
                     m_titleSelection = new QLineEdit(viewport());
                     m_titleSelection->setReadOnly(true);
                     m_titleSelection->setAccessibleName("Song title");
-                    m_titleSelection->setStyleSheet("background: #202631; border: 0; padding: 0; color: white; font-size: 14px;");
+                    m_titleSelection->setStyleSheet("background: #202631; border: 0; padding: 0; color: white; font-size: 12px;");
                     connect(verticalScrollBar(), &QScrollBar::valueChanged, m_titleSelection, &QLineEdit::hide);
                 }
                 if (!m_titleSelection->isVisible()) {
@@ -178,7 +178,10 @@ public:
         painter->drawLine(row.bottomLeft(), row.bottomRight());
 
         QFont font = option.font;
-        font.setPixelSize(13);
+#ifdef Q_OS_WIN
+        font.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+#endif
+        font.setPixelSize(11);
         painter->setFont(font);
         painter->setPen(current ? QColor("#b8c5ff") : QColor("#a7abba"));
         const QRect marker(row.left(), row.top(), numberWidth, row.height());
@@ -199,14 +202,14 @@ public:
         QRect text(row.left() + numberWidth, row.top(), width, row.height());
         const auto subtitle = index.data(SubtitleRole).toString();
         if (!subtitle.isEmpty()) {
-            font.setPixelSize(12);
+            font.setPixelSize(10);
             painter->setFont(font);
             painter->setPen(QColor("#a7abba"));
-            painter->drawText(text.adjusted(0, 23, 0, -4), Qt::AlignLeft | Qt::AlignVCenter,
+            painter->drawText(text.adjusted(0, 19, 0, -3), Qt::AlignLeft | Qt::AlignVCenter,
                               painter->fontMetrics().elidedText(subtitle, Qt::ElideRight, width));
-            text.adjust(0, 3, 0, -21);
+            text.adjust(0, 2, 0, -17);
         }
-        font.setPixelSize(14);
+        font.setPixelSize(12);
         font.setWeight(QFont::DemiBold);
         painter->setFont(font);
         painter->setPen(QColor("#f4f5fa"));
@@ -256,12 +259,12 @@ TrackDrawer::TrackDrawer(CoverFlowWidget *stage, const QString &title, const QSt
     setAccessibleName(m_heading);
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_StyledBackground);
-    setFont(QFontDatabase::systemFont(QFontDatabase::GeneralFont));
+    setFont(QApplication::font());
     setStyleSheet(
         "QFrame#trackDrawer { background: transparent; border: 0; }"
-        "QLabel { background: transparent; border: 0; color: #aab0c2; font-size: 12px; }"
-        "QLabel#drawerTitle { color: #f4f5fa; font-size: 14px; font-weight: 600; }"
-        "QLabel#drawerCount { color: #9ea6ba; font-size: 11px; font-weight: 600; }"
+        "QLabel { background: transparent; border: 0; color: #aab0c2; font-size: 11px; }"
+        "QLabel#drawerTitle { color: #f4f5fa; font-size: 12px; font-weight: 600; }"
+        "QLabel#drawerCount { color: #9ea6ba; font-size: 10px; font-weight: 600; }"
         "QPushButton { background: #222430; border: 1px solid #353748; border-radius: 12px; padding: 0; }"
         "QPushButton:hover, QPushButton:focus { background: #34384d; border-color: #828aa7; }"
         "QListView { background: transparent; border: 0; outline: 0; }");
@@ -300,11 +303,11 @@ TrackDrawer::TrackDrawer(CoverFlowWidget *stage, const QString &title, const QSt
     auto column = [this](const QString &text) {
         auto *label = plainLabel(text, this);
         QFont font = label->font();
-        font.setPixelSize(11);
+        font.setPixelSize(10);
         font.setWeight(QFont::DemiBold);
-        font.setLetterSpacing(QFont::AbsoluteSpacing, 1.2);
+        font.setLetterSpacing(QFont::AbsoluteSpacing, 1.0);
         label->setFont(font);
-        label->setStyleSheet("font-size: 11px;");
+        label->setStyleSheet("font-size: 10px;");
         return label;
     };
     auto *number = column("#");

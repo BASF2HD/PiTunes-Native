@@ -779,6 +779,9 @@ void CoverFlowWidget::paintCaption(QPainter &painter) {
     painter.setClipRect(textArea);
     const int textWidth = textArea.width();
     QFont font = painter.font();
+#ifdef Q_OS_WIN
+    font.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+#endif
     int lineTop = textArea.y();
     for (int i = 0; i < caption.size(); ++i) {
         font.setPixelSize(m_captionPixels[i]);
@@ -918,6 +921,9 @@ void CoverFlowWidget::paintDirect3d() {
         gpu.controls.fill(Qt::transparent);
         gpu.capturing = true;
         QPainter controls(&gpu.controls);
+        controls.setRenderHint(QPainter::Antialiasing, true);
+        controls.setRenderHint(QPainter::TextAntialiasing, true);
+        controls.setRenderHint(QPainter::SmoothPixmapTransform, true);
         const auto widgets = findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
         for (auto *widget : widgets) {
             if (widget == m_d3dViewport || !widget->isVisible()) continue;
@@ -941,10 +947,9 @@ void CoverFlowWidget::paintDirect3d() {
         const auto powerOfTwo = [](int value) { int n = 1; while (n < value) n *= 2; return n; };
         QHash<qint64, qint64> needed;
         QHash<qint64, int> uses;
-        const bool featherBorder = gpu.renderer.capabilities.value("msaaSamples").toInt() == 0;
         for (const auto &card : cards) {
             const auto &source = images.at(card.art);
-            const int pad = (!card.overlay && featherBorder) ? 2 : 0;
+            const int pad = card.overlay ? 0 : 2;
             const qint64 w = powerOfTwo(source.width() + pad);
             const qint64 h = powerOfTwo(source.height() + pad);
             needed.insert(source.cacheKey(), card.overlay ? (w * h * 4) : (w * h * 16 / 3));

@@ -39,9 +39,9 @@ MediaInfoPanel::MediaInfoPanel(CoverFlowWidget *stage, const QString &eyebrow, c
     setStyleSheet(
         "QFrame#mediaInfo, QWidget#mediaInfoRows, QScrollArea#mediaInfoScroll { background: transparent; border: 0; }"
         "QLabel { background: transparent; }"
-        "QLabel#detailKey { color: #b6c2e3; font-size: 11px; font-weight: 600; }"
-        "QLabel#detailTitle { color: #f5f6fc; font-size: 16px; font-weight: 600; }"
-        "QLabel#detailValue { color: #f0f3fc; font-size: 13px; }"
+        "QLabel#detailKey { color: #b6c2e3; font-size: 10px; font-weight: 600; }"
+        "QLabel#detailTitle { color: #f5f6fc; font-size: 13px; font-weight: 600; }"
+        "QLabel#detailValue { color: #f0f3fc; font-size: 11px; }"
         "QToolButton#closeMediaInfo { background: rgba(10,12,20,94);"
         "border: 1px solid rgba(225,232,245,58); border-radius: 15px; }"
         "QToolButton#closeMediaInfo:hover, QToolButton#closeMediaInfo:focus { background: rgba(225,232,245,49); }");

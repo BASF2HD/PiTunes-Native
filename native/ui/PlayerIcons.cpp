@@ -1,16 +1,21 @@
 #include "PlayerIcons.h"
+#include <QGuiApplication>
 #include <QHash>
+#include <QIconEngine>
 #include <QPainter>
 #include <QPainterPath>
 
 namespace PiTunes {
 namespace {
-QPixmap renderIcon(PlayerIcon icon, const QColor &color) {
-    QPixmap pixmap(48, 48);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.scale(2., 2.);
+void drawIconVector(QPainter &painter, PlayerIcon icon, const QColor &color, const QRectF &target) {
+    if (target.width() <= 0. || target.height() <= 0.) return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const qreal side = qMin(target.width(), target.height());
+    painter.translate(target.x() + (target.width() - side) * 0.5,
+                      target.y() + (target.height() - side) * 0.5);
+    painter.scale(side / 24.0, side / 24.0);
     const QPen line(color, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     const auto stroke = [&](std::initializer_list<QPointF> points) {
         painter.setPen(line);
@@ -144,20 +149,42 @@ QPixmap renderIcon(PlayerIcon icon, const QColor &color) {
         break;
     case PlayerIcon::Stop: painter.fillRect(QRectF(6, 6, 12, 12), color); break;
     }
-    painter.end();
-    pixmap.setDevicePixelRatio(2.);
-    return pixmap;
+    painter.restore();
 }
+
+class PlayerIconEngine final : public QIconEngine {
+public:
+    PlayerIconEngine(PlayerIcon icon, bool active) : m_icon(icon), m_active(active) {}
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State) override {
+        drawIconVector(*painter, m_icon, colorFor(mode), QRectF(rect));
+    }
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override {
+        const qreal dpr = qApp ? qApp->devicePixelRatio() : 1.0;
+        const QSize physical(qMax(1, qRound(size.width() * dpr)), qMax(1, qRound(size.height() * dpr)));
+        QPixmap pm(physical);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter painter(&pm);
+        paint(&painter, QRect(QPoint(0, 0), size), mode, state);
+        return pm;
+    }
+    QIconEngine *clone() const override { return new PlayerIconEngine(m_icon, m_active); }
+private:
+    QColor colorFor(QIcon::Mode mode) const {
+        if (mode == QIcon::Disabled) return QColor("#565962");
+        if (!m_active) return QColor("#999daa");
+        return m_icon == PlayerIcon::FavouriteFilled ? QColor(Qt::white) : QColor("#f2f4fb");
+    }
+    PlayerIcon m_icon;
+    bool m_active;
+};
 }
 
 QIcon playerIcon(PlayerIcon icon, bool active) {
     static QHash<int, QIcon> icons;
     const int key = 2 * int(icon) + (active ? 1 : 0);
     if (const auto found = icons.constFind(key); found != icons.cend()) return *found;
-    QIcon result;
-    const QColor color = icon == PlayerIcon::FavouriteFilled ? QColor(Qt::white) : QColor("#f2f4fb");
-    result.addPixmap(renderIcon(icon, active ? color : QColor("#999daa")));
-    result.addPixmap(renderIcon(icon, QColor("#565962")), QIcon::Disabled);
+    QIcon result(new PlayerIconEngine(icon, active));
     icons.insert(key, result);
     return result;
 }

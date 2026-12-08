@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QFileInfo>
+#include <QFont>
 #include <QSettings>
 #include <QTimer>
 #include <QScreen>
@@ -55,11 +56,19 @@ int main(int argc, char **argv) {
     if (!api.isValid() || !QStringList({"http", "https"}).contains(api.scheme()) || api.host().isEmpty() || !api.userInfo().isEmpty())
         parser.showHelp(2);
     app.setStyle("Fusion");
+#ifdef Q_OS_WIN
+    QFont uiFont("Segoe UI");
+    uiFont.setPixelSize(12);
+    // Windows GDI ClearType drops to 1-bit aliased glyphs on transparent ARGB32
+    // overlay captures; grayscale antialiasing stays crisp on every surface.
+    uiFont.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    app.setFont(uiFont);
+#endif
 
-    app.setStyleSheet("QWidget{background:#000;color:#ddd;font-size:14px;}"
-        "QPushButton{border:1px solid #444;border-radius:5px;padding:6px 10px;}"
+    app.setStyleSheet("QWidget{background:#000;color:#ddd;font-size:12px;}"
+        "QPushButton{border:1px solid #444;border-radius:5px;padding:5px 9px;}"
         "QPushButton:hover,QPushButton:focus{border-color:#ddd;}QPushButton:checked{color:white;border-color:white;}"
-        "QPushButton:disabled{color:#666;}QLineEdit,QComboBox{background:#18181b;border:1px solid #555;padding:7px;}"
+        "QPushButton:disabled{color:#666;}QLineEdit,QComboBox{background:#18181b;border:1px solid #555;padding:5px;}"
         "QCheckBox{spacing:8px;color:#f2f4fb;background:transparent;}"
         "QCheckBox::indicator{width:16px;height:16px;border:1.5px solid #9aa6bf;border-radius:3px;background:#1c2230;}"
         "QCheckBox::indicator:hover{border-color:#ffffff;}"

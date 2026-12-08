@@ -31,13 +31,13 @@ struct Vertex { float x, y, z, rhw; DWORD color; float u, v; };
 // edge is proportional to 1/w. D3D uses that ratio to interpolate UVs across
 // the face without a seam between triangles.
 void band(Vertex *out, const QPolygonF &quad, float top, float bottom,
-          int topLight, int bottomLight, bool reflected,
+          int topLight, int bottomLight, int topAlpha, int bottomAlpha, bool reflected,
           float originU, float originV, float scaleU, float scaleV,
           float leftZ, float rightZ, bool snapPixels) {
     const double left = quad[3].y() - quad[0].y();
     const double right = quad[2].y() - quad[1].y();
     const double normal = (left + right) * .5;
-    const auto vertex = [&](int edge, float t, int light) {
+    const auto vertex = [&](int edge, float t, int light, int alpha) {
         const int end = edge ? 2 : 3;
         const QPointF p = quad[edge] + (quad[end] - quad[edge]) * t;
         const float px = snapPixels ? float(std::round(p.x()) - .5) : float(p.x() - .5);
@@ -46,14 +46,14 @@ void band(Vertex *out, const QPolygonF &quad, float top, float bottom,
         const float v = originV + (reflected ? 1.f - .5f * t : t) * scaleV;
         return Vertex{px, py, edge ? rightZ : leftZ,
                       float((edge ? right : left) / normal),
-                      D3DCOLOR_XRGB(light, light, light), u, v};
+                      D3DCOLOR_ARGB(alpha, light, light, light), u, v};
     };
-    out[0] = vertex(0, top, topLight);
-    out[1] = vertex(1, top, topLight);
-    out[2] = vertex(0, bottom, bottomLight);
+    out[0] = vertex(0, top, topLight, topAlpha);
+    out[1] = vertex(1, top, topLight, topAlpha);
+    out[2] = vertex(0, bottom, bottomLight, bottomAlpha);
     out[3] = out[2];
     out[4] = out[1];
-    out[5] = vertex(1, bottom, bottomLight);
+    out[5] = vertex(1, bottom, bottomLight, bottomAlpha);
 }
 } // namespace
 
@@ -61,6 +61,7 @@ struct D3dShelf::Data {
     HMODULE dll = nullptr;
     Com<IDirect3DDevice9> device;
     IDirect3DDevice9Ex *ex = nullptr; // same owned reference as device
+    D3DFORMAT backBufferFormat = D3DFMT_UNKNOWN;
     D3DFORMAT depthFormat = D3DFMT_UNKNOWN;
     D3DMULTISAMPLE_TYPE msaa = D3DMULTISAMPLE_NONE;
     DWORD msaaQuality = 0;
@@ -108,7 +109,7 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
         p.SwapEffect = D3DSWAPEFFECT_DISCARD;
         p.BackBufferWidth = UINT(pixels.width());
         p.BackBufferHeight = UINT(pixels.height());
-        p.BackBufferFormat = D3DFMT_UNKNOWN;
+        p.BackBufferFormat = state->msaa != D3DMULTISAMPLE_NONE ? state->backBufferFormat : D3DFMT_UNKNOWN;
         p.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
         p.MultiSampleType = state->msaa;
         p.MultiSampleQuality = state->msaaQuality;
@@ -149,6 +150,7 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
         D3DDISPLAYMODE mode{};
         const D3DFORMAT adapterFmt = SUCCEEDED(api->GetAdapterDisplayMode(index, &mode))
             ? mode.Format : D3DFMT_X8R8G8B8;
+        state->backBufferFormat = adapterFmt;
         state->depthFormat = D3DFMT_UNKNOWN;
         for (const D3DFORMAT candidate : {D3DFMT_D24S8, D3DFMT_D16}) {
             if (SUCCEEDED(api->CheckDeviceFormat(index, D3DDEVTYPE_HAL, adapterFmt,
@@ -240,8 +242,9 @@ bool D3dShelf::open(quintptr window, QSize pixels, bool allowEx) {
     device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
     device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
     device->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
-    device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
     device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    device->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
     device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
     device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
     device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
@@ -280,7 +283,10 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
         auto found = d->textures.find(key);
         if (found != d->textures.end()) { found->second.touched = d->frame; continue; }
         const auto powerOfTwo = [](int value) { int n = 1; while (n < value) n *= 2; return n; };
-        const bool featherBorder = !card.overlay && d->msaa == D3DMULTISAMPLE_NONE;
+        // Always include a 1-px transparent feather border around cover art so
+        // slanted top/bottom/side borders are smoothly anti-aliased on every GPU
+        // and driver, even if hardware MSAA is unavailable or overridden.
+        const bool featherBorder = !card.overlay;
         const int pad = featherBorder ? 1 : 0;
         const int width = powerOfTwo(source.width() + pad * 2);
         const int height = powerOfTwo(source.height() + pad * 2);
@@ -363,7 +369,8 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
             target.originU = 0.5f / width;
             target.originV = 0.5f / height;
             target.scaleU = float(image.width() + 1) / width;
-            target.scaleV = float(image.height() + 1) / height;
+            // Keep bottom seam flush with artwork so reflection joins seamlessly.
+            target.scaleV = float(image.height() + 0.5f) / height;
         } else {
             target.originU = 0.f;
             target.originV = 0.f;
@@ -389,14 +396,15 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
                 break;
             }
         }
-        device->SetRenderState(D3DRS_ALPHABLENDENABLE, !reflected);
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+        device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+        device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
         for (const auto &card : cards) {
             if (reflected && card.reflection.isEmpty()) continue;
             const bool useZ = !card.overlay && hasDepth;
             device->SetRenderState(D3DRS_ZENABLE, useZ ? D3DZB_TRUE : D3DZB_FALSE);
             device->SetRenderState(D3DRS_ZWRITEENABLE, useZ ? TRUE : FALSE);
             if (useZ) device->SetRenderState(D3DRS_ZFUNC, card.depthTest ? D3DCMP_LESS : D3DCMP_ALWAYS);
-            device->SetRenderState(D3DRS_SRCBLEND, card.overlay ? D3DBLEND_ONE : D3DBLEND_SRCALPHA);
             if (card.overlay) {
                 device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
                 device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
@@ -415,10 +423,13 @@ bool D3dShelf::draw(const QVector<Card> &cards, const QVector<QImage> &art, Coun
             const float rz = std::clamp(card.rightZ, 0.f, 1.f);
             Vertex vertices[18];
             if (reflected) {
-                band(vertices, card.reflection, 0.f, .40f, lit(102), lit(82), true, texture.originU, texture.originV, texture.scaleU, texture.scaleV, lz, rz, false);
-                band(vertices + 6, card.reflection, .40f, .66f, lit(82), lit(62), true, texture.originU, texture.originV, texture.scaleU, texture.scaleV, lz, rz, false);
-                band(vertices + 12, card.reflection, .66f, 1.f, lit(62), 0, true, texture.originU, texture.originV, texture.scaleU, texture.scaleV, lz, rz, false);
-            } else band(vertices, card.face, 0.f, 1.f, lit(255), lit(255), false, texture.originU, texture.originV, texture.scaleU, texture.scaleV, lz, rz, card.overlay);
+                // Opaque alpha (255) in the interior ensures nearer reflections
+                // fully occlude farther ones while the 1-px transparent border
+                // feathers cleanly without a dark halo.
+                band(vertices, card.reflection, 0.f, .40f, lit(102), lit(82), 255, 255, true, texture.originU, texture.originV, texture.scaleU, texture.scaleV, lz, rz, false);
+                band(vertices + 6, card.reflection, .40f, .66f, lit(82), lit(62), 255, 255, true, texture.originU, texture.originV, texture.scaleU, texture.scaleV, lz, rz, false);
+                band(vertices + 12, card.reflection, .66f, 1.f, lit(62), 0, 255, 255, true, texture.originU, texture.originV, texture.scaleU, texture.scaleV, lz, rz, false);
+            } else band(vertices, card.face, 0.f, 1.f, lit(255), lit(255), lit(255), lit(255), false, texture.originU, texture.originV, texture.scaleU, texture.scaleV, lz, rz, card.overlay);
             if (!check(device->SetTexture(0, d->textures.at(art.at(card.art).cacheKey()).object.ptr)) ||
                 !check(device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, reflected ? 6 : 2, vertices, sizeof(Vertex)))) {
                 ok = false;

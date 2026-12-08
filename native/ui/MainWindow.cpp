@@ -187,7 +187,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         "QToolButton#mainPlay { border: 1px solid #686b78; border-radius: 17px;"
           "background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #373942,stop:1 #20222a); }"
         "QToolButton#mainPlay:hover, QToolButton#mainPlay:focus { border-color: #b5bac8; background: #343846; }"
-        "QToolButton#browseTab { border-radius: 0; border: 1px solid transparent; font-size: 10px; font-weight: 400; }"
+        "QToolButton#browseTab { border-radius: 0; border: 1px solid transparent; font-size: 9px; font-weight: 400; }"
         "QToolButton#browseTab:hover, QToolButton#browseTab:focus { background: transparent; border-color: transparent; }");
     const auto iconButton = [root](PlayerIcon icon, const QString &label, int side = 32) {
         auto *button = new QToolButton(root);
@@ -222,7 +222,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     });
     m_time = new QLabel("0:00 / --:--", root);
     m_time->setMinimumWidth(72);
-    m_time->setStyleSheet("font-size: 12px;");
+    m_time->setStyleSheet("font-size: 11px;");
     m_time->setAccessibleName("Playback time");
     leftHeader->addWidget(m_time);
     auto *seek = new PositionSlider(root);
@@ -643,8 +643,8 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         auto *label = new QLabel(title, menu);
         label->setTextFormat(Qt::PlainText);
         label->setStyleSheet(main
-            ? "background: transparent; color: #f2f4fb; font-size: 14px; font-weight: 600; padding: 7px 13px;"
-            : "background: transparent; color: #a5adbf; font-size: 11px; font-weight: 600; padding: 5px 13px 2px;");
+            ? "background: transparent; color: #f2f4fb; font-size: 12px; font-weight: 600; padding: 5px 11px;"
+            : "background: transparent; color: #a5adbf; font-size: 10px; font-weight: 600; padding: 4px 11px 2px;");
         header->setDefaultWidget(label);
         menu->addAction(header);
     };
