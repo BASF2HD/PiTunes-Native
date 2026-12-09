@@ -397,3 +397,49 @@ def remove_radio_station(station_id: str) -> bool:
         return len(store.get("radioStations") or []) < before
 
     return bool(_with_store(mutate))
+
+
+def sync_navidrome_userdata(
+    fav_albums: set[str],
+    fav_tracks: set[str],
+    nav_album_ids: set[str],
+    playlists: list[dict[str, Any]],
+    radio_stations: list[dict[str, Any]],
+) -> None:
+    """Replace only Navidrome-sourced favourites/playlists/stations while preserving all local userdata."""
+
+    def mutate(store):
+        existing_tracks = [
+            str(v) for v in (store.get("favouriteTracks") or []) if not str(v).startswith("navidrome:")
+        ]
+        for tid in sorted(fav_tracks):
+            if tid not in existing_tracks:
+                existing_tracks.append(tid)
+        store["favouriteTracks"] = existing_tracks
+
+        existing_albums = [
+            str(v) for v in (store.get("favouriteAlbums") or []) if str(v) not in nav_album_ids
+        ]
+        for aid in sorted(fav_albums):
+            if aid not in existing_albums:
+                existing_albums.append(aid)
+        store["favouriteAlbums"] = existing_albums
+
+        local_playlists = [
+            p for p in (store.get("playlists") or []) if not str(p.get("id") or "").startswith("navidrome:")
+        ]
+        store["playlists"] = local_playlists + list(playlists)
+
+        local_stations = [
+            s for s in (store.get("radioStations") or []) if not str(s.get("id") or "").startswith("navidrome:")
+        ]
+        existing_urls = {str(s.get("url") or "").strip().lower() for s in local_stations}
+        merged_stations = list(local_stations)
+        for item in radio_stations:
+            normalized = _normalize_station(item, source="navidrome")
+            if normalized and normalized["url"].strip().lower() not in existing_urls:
+                merged_stations.append(normalized)
+                existing_urls.add(normalized["url"].strip().lower())
+        store["radioStations"] = merged_stations
+
+    _with_store(mutate)

@@ -96,7 +96,8 @@ bool schema(QSqlDatabase &db) {
         q.exec("CREATE TABLE IF NOT EXISTS playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL)") &&
         q.exec("CREATE TABLE IF NOT EXISTS playlist_items (playlist TEXT, file TEXT, PRIMARY KEY(playlist,file))") &&
         q.exec("CREATE TABLE IF NOT EXISTS radio_stations (id TEXT PRIMARY KEY, url TEXT UNIQUE, info BLOB NOT NULL)") &&
-        q.exec("CREATE TABLE IF NOT EXISTS navidrome_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+        q.exec("CREATE TABLE IF NOT EXISTS navidrome_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)") &&
+        q.exec("CREATE TABLE IF NOT EXISTS navidrome_album_map (db_album_id INTEGER, nav_album_id TEXT, PRIMARY KEY(db_album_id, nav_album_id))");
 }
 
 QString tagValue(const TagLib::String &str) {
@@ -710,6 +711,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
         QString title;
         QString artist;
         QSet<QString> artists;
+        QStringList navAlbumIds;
         int year = 0;
         QString coverId;
         QVector<QJsonObject> songs;
@@ -749,6 +751,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
             g.title = title;
             g.artist = artist;
             g.artists.insert(artist.toLower());
+            g.navAlbumIds.append(navAlbumId);
             g.year = year;
             g.coverId = coverId;
             for (const auto &sv : songs) g.songs.append(sv.toObject());
@@ -757,6 +760,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
         } else {
             auto &g = groups[it.value()];
             g.artists.insert(artist.toLower());
+            if (!g.navAlbumIds.contains(navAlbumId)) g.navAlbumIds.append(navAlbumId);
             if (g.artists.size() > 1) g.artist = "Various Artists";
             if (g.coverId.isEmpty() && !coverId.isEmpty()) g.coverId = coverId;
             for (const auto &sv : songs) g.songs.append(sv.toObject());
@@ -768,13 +772,19 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
 
     QSet<QString> seenFolders;
     QSet<QString> seenFiles;
-    QSqlQuery upsertAlbum(db.connection), findAlbum(db.connection), upsertTrack(db.connection);
+    QHash<QString, int> navAlbumToDbId;
+    QSqlQuery upsertAlbum(db.connection), findAlbum(db.connection), upsertTrack(db.connection), mapAlbum(db.connection);
     upsertAlbum.prepare("INSERT INTO albums(folder,title,artist,year,art) VALUES(?,?,?,?,?) "
                         "ON CONFLICT(folder) DO UPDATE SET title=excluded.title,artist=excluded.artist,year=excluded.year,art=excluded.art");
     findAlbum.prepare("SELECT id FROM albums WHERE folder=?");
     upsertTrack.prepare("INSERT INTO tracks(file,album_id,title,artist,track,seconds,codec) VALUES(?,?,?,?,?,?,?) "
                         "ON CONFLICT(file) DO UPDATE SET album_id=excluded.album_id,title=excluded.title,"
                         "artist=excluded.artist,track=excluded.track,seconds=excluded.seconds,codec=excluded.codec");
+    mapAlbum.prepare("INSERT OR IGNORE INTO navidrome_album_map(db_album_id, nav_album_id) VALUES(?,?)");
+    {
+        QSqlQuery clearMap(db.connection);
+        clearMap.exec("DELETE FROM navidrome_album_map");
+    }
 
     for (const auto &g : groups) {
         if (cancel && cancel->load(std::memory_order_acquire)) return {};
@@ -791,6 +801,12 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
         if (!findAlbum.exec() || !findAlbum.next()) { db.connection.rollback(); continue; }
         const int dbAlbumId = findAlbum.value(0).toInt();
         findAlbum.finish();
+        for (const auto &nid : g.navAlbumIds) {
+            navAlbumToDbId.insert(nid, dbAlbumId);
+            mapAlbum.bindValue(0, dbAlbumId);
+            mapAlbum.bindValue(1, nid);
+            mapAlbum.exec();
+        }
 
         int idx = 0;
         for (const auto &songObj : g.songs) {
@@ -840,6 +856,148 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
             }
         }
         db.connection.commit();
+    }
+
+    // 1. Sync starred albums & songs from Navidrome (rest/getStarred2)
+    if (!cancel || !cancel->load(std::memory_order_acquire)) {
+        QString starErr;
+        const auto starSub = subsonicJson(baseUrl, user, pass, "getStarred2", {}, starErr);
+        if (starErr.isEmpty() && db.connection.transaction()) {
+            const auto starred = starSub.value("starred2").toObject();
+            QSet<QString> remoteFavAlbums, remoteFavTracks;
+            const auto collectArray = [](const QJsonValue &v) {
+                QJsonArray out;
+                if (v.isArray()) out = v.toArray();
+                else if (v.isObject()) out.append(v.toObject());
+                return out;
+            };
+            for (const auto &av : collectArray(starred.value("album"))) {
+                const auto nid = textValue(av.toObject()["id"]);
+                const int dbId = navAlbumToDbId.value(nid, 0);
+                if (dbId > 0) remoteFavAlbums.insert(QString::number(dbId));
+            }
+            for (const auto &sv : collectArray(starred.value("song"))) {
+                const auto sid = textValue(sv.toObject()["id"]);
+                if (!sid.isEmpty()) remoteFavTracks.insert("navidrome:" + sid);
+            }
+            QSqlQuery delFav(db.connection), insFav(db.connection);
+            delFav.exec("DELETE FROM favourites WHERE kind='track' AND id LIKE 'navidrome:%'");
+            delFav.exec("DELETE FROM favourites WHERE kind='album' AND id IN (SELECT CAST(id AS TEXT) FROM albums WHERE folder LIKE 'navidrome:%')");
+            insFav.prepare("INSERT OR IGNORE INTO favourites(kind, id) VALUES(?, ?)");
+            for (const auto &aid : remoteFavAlbums) {
+                insFav.bindValue(0, "album"); insFav.bindValue(1, aid); insFav.exec();
+            }
+            for (const auto &tid : remoteFavTracks) {
+                insFav.bindValue(0, "track"); insFav.bindValue(1, tid); insFav.exec();
+            }
+            db.connection.commit();
+        }
+    }
+
+    // 2. Sync playlists from Navidrome (rest/getPlaylists + rest/getPlaylist)
+    if (!cancel || !cancel->load(std::memory_order_acquire)) {
+        QString plErr;
+        const auto plSub = subsonicJson(baseUrl, user, pass, "getPlaylists", {}, plErr);
+        if (plErr.isEmpty()) {
+            const auto plVal = plSub.value("playlists").toObject().value("playlist");
+            QJsonArray playlists;
+            if (plVal.isArray()) playlists = plVal.toArray();
+            else if (plVal.isObject()) playlists.append(plVal.toObject());
+            QSet<QString> seenPlaylists;
+            for (const auto &pv : playlists) {
+                if (cancel && cancel->load(std::memory_order_acquire)) break;
+                const auto pObj = pv.toObject();
+                const auto pid = textValue(pObj["id"]);
+                const auto pname = textValue(pObj["name"]);
+                if (pid.isEmpty() || pname.isEmpty()) continue;
+                const QString localPlId = "navidrome:" + pid;
+                seenPlaylists.insert(localPlId);
+                QString detailErr;
+                const auto detailSub = subsonicJson(baseUrl, user, pass, "getPlaylist", {{"id", pid}}, detailErr);
+                if (!detailErr.isEmpty()) continue;
+                const auto entryVal = detailSub.value("playlist").toObject().value("entry");
+                QJsonArray entries;
+                if (entryVal.isArray()) entries = entryVal.toArray();
+                else if (entryVal.isObject()) entries.append(entryVal.toObject());
+                if (db.connection.transaction()) {
+                    QSqlQuery q(db.connection);
+                    q.prepare("INSERT OR REPLACE INTO playlists(id, name) VALUES(?, ?)");
+                    q.bindValue(0, localPlId); q.bindValue(1, pname); q.exec();
+                    q.prepare("DELETE FROM playlist_items WHERE playlist=?");
+                    q.bindValue(0, localPlId); q.exec();
+                    q.prepare("INSERT OR IGNORE INTO playlist_items(playlist, file) VALUES(?, ?)");
+                    for (const auto &ev : entries) {
+                        const auto sid = textValue(ev.toObject()["id"]);
+                        if (sid.isEmpty()) continue;
+                        q.bindValue(0, localPlId); q.bindValue(1, "navidrome:" + sid); q.exec();
+                    }
+                    db.connection.commit();
+                }
+            }
+            if (db.connection.transaction()) {
+                QSqlQuery existing(db.connection), delPl(db.connection), delItems(db.connection);
+                delPl.prepare("DELETE FROM playlists WHERE id=?");
+                delItems.prepare("DELETE FROM playlist_items WHERE playlist=?");
+                if (existing.exec("SELECT id FROM playlists WHERE id LIKE 'navidrome:%'")) {
+                    while (existing.next()) {
+                        const auto lid = existing.value(0).toString();
+                        if (!seenPlaylists.contains(lid)) {
+                            delItems.bindValue(0, lid); delItems.exec();
+                            delPl.bindValue(0, lid); delPl.exec();
+                        }
+                    }
+                }
+                db.connection.commit();
+            }
+        }
+    }
+
+    // 3. Sync saved internet radio stations from Navidrome (rest/getInternetRadioStations)
+    if (!cancel || !cancel->load(std::memory_order_acquire)) {
+        QString rErr;
+        const auto rSub = subsonicJson(baseUrl, user, pass, "getInternetRadioStations", {}, rErr);
+        if (rErr.isEmpty()) {
+            const auto rVal = rSub.value("internetRadioStations").toObject().value("internetRadioStation");
+            QJsonArray stations;
+            if (rVal.isArray()) stations = rVal.toArray();
+            else if (rVal.isObject()) stations.append(rVal.toObject());
+            QSet<QString> seenStations;
+            if (db.connection.transaction()) {
+                QSqlQuery upsert(db.connection);
+                upsert.prepare("INSERT OR REPLACE INTO radio_stations(id, url, info) VALUES(?, ?, ?)");
+                for (const auto &sv : stations) {
+                    const auto sObj = sv.toObject();
+                    const auto sid = textValue(sObj["id"]);
+                    const auto sname = textValue(sObj["name"]);
+                    const QUrl surl(textValue(sObj["streamUrl"]));
+                    if (sid.isEmpty() || sname.isEmpty() ||
+                        (surl.scheme() != "http" && surl.scheme() != "https") || surl.host().isEmpty()) continue;
+                    const QString localId = "navidrome:" + sid;
+                    seenStations.insert(localId);
+                    QJsonObject info{
+                        {"id", localId},
+                        {"name", sname},
+                        {"url", surl.toString()},
+                        {"streamUrl", surl.toString()},
+                        {"homepage", textValue(sObj["homePageUrl"])},
+                        {"source", "navidrome"}
+                    };
+                    upsert.bindValue(0, localId);
+                    upsert.bindValue(1, surl.toString());
+                    upsert.bindValue(2, QJsonDocument(info).toJson(QJsonDocument::Compact));
+                    upsert.exec();
+                }
+                QSqlQuery existing(db.connection), delSt(db.connection);
+                delSt.prepare("DELETE FROM radio_stations WHERE id=?");
+                if (existing.exec("SELECT id FROM radio_stations WHERE id LIKE 'navidrome:%'")) {
+                    while (existing.next()) {
+                        const auto lid = existing.value(0).toString();
+                        if (!seenStations.contains(lid)) { delSt.bindValue(0, lid); delSt.exec(); }
+                    }
+                }
+                db.connection.commit();
+            }
+        }
     }
     return {};
 }
@@ -2157,6 +2315,12 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             Database db(m_index);
             if (db.connection.isOpen()) {
                 QSqlQuery q(db.connection);
+                q.exec("DELETE FROM favourites WHERE kind='track' AND id LIKE 'navidrome:%'");
+                q.exec("DELETE FROM favourites WHERE kind='album' AND id IN (SELECT CAST(id AS TEXT) FROM albums WHERE folder LIKE 'navidrome:%')");
+                q.exec("DELETE FROM playlist_items WHERE playlist LIKE 'navidrome:%'");
+                q.exec("DELETE FROM playlists WHERE id LIKE 'navidrome:%'");
+                q.exec("DELETE FROM radio_stations WHERE id LIKE 'navidrome:%'");
+                q.exec("DELETE FROM navidrome_album_map");
                 q.exec("DELETE FROM tracks WHERE file LIKE 'navidrome:%'");
                 q.exec("DELETE FROM albums WHERE folder LIKE 'navidrome:%'");
             }
@@ -2208,7 +2372,35 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
                             "DELETE FROM favourites WHERE kind=? AND id=?");
         q.addBindValue(album.isEmpty() ? "track" : "album");
         q.addBindValue(album.isEmpty() ? track : album);
-        return q.exec() ? QJsonObject{{"ok", true}, {"starred", starred}} : error("Could not save the favourite.");
+        if (!q.exec()) return error("Could not save the favourite.");
+        if (!m_navUrl.isEmpty() && !m_navUser.isEmpty() && !m_navPass.isEmpty()) {
+            const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
+            const QString endpoint = starred ? "star" : "unstar";
+            if (album.isEmpty() && track.startsWith("navidrome:")) {
+                const QString songId = track.mid(10);
+                QtConcurrent::run([navUrl, navUser, navPass, endpoint, songId] {
+                    QString err;
+                    subsonicJson(navUrl, navUser, navPass, endpoint, {{"id", songId}}, err);
+                });
+            } else if (!album.isEmpty()) {
+                QStringList navAlbumIds;
+                QSqlQuery mq(db.connection);
+                mq.prepare("SELECT nav_album_id FROM navidrome_album_map WHERE db_album_id=?");
+                mq.addBindValue(album.toInt());
+                if (mq.exec()) {
+                    while (mq.next()) navAlbumIds.append(mq.value(0).toString());
+                }
+                if (!navAlbumIds.isEmpty()) {
+                    QtConcurrent::run([navUrl, navUser, navPass, endpoint, navAlbumIds] {
+                        for (const auto &nid : navAlbumIds) {
+                            QString err;
+                            subsonicJson(navUrl, navUser, navPass, endpoint, {{"albumId", nid}}, err);
+                        }
+                    });
+                }
+            }
+        }
+        return {{"ok", true}, {"starred", starred}};
     }
     if (path == "/api/library/playlists" || path == "/api/library/playlists/tracks") {
         const bool create = path == "/api/library/playlists";
@@ -2233,6 +2425,18 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             if (!q.exec()) return error("Could not add a song to the playlist.");
         }
         if (!db.connection.commit()) return error("Could not save the playlist.");
+        if (!create && id.startsWith("navidrome:") && !m_navUrl.isEmpty() && !m_navUser.isEmpty() && !m_navPass.isEmpty()) {
+            const auto trackId = body["trackId"].toString();
+            if (trackId.startsWith("navidrome:")) {
+                const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
+                const auto navPlId = id.mid(10), navSongId = trackId.mid(10);
+                QtConcurrent::run([navUrl, navUser, navPass, navPlId, navSongId] {
+                    QString err;
+                    subsonicJson(navUrl, navUser, navPass, "updatePlaylist",
+                                 {{"playlistId", navPlId}, {"songIdToAdd", navSongId}}, err);
+                });
+            }
+        }
         return {{"ok", true}, {"playlist", QJsonObject{{"id", id}, {"name", playlistName}}}};
     }
     if (path == "/api/library/radio/stations") {
@@ -2254,7 +2458,18 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         q.addBindValue(station["id"].toString());
         q.addBindValue(url.toString());
         q.addBindValue(QJsonDocument(station).toJson(QJsonDocument::Compact));
-        return q.exec() ? QJsonObject{{"ok", true}, {"station", station}} : error("Could not save the station.");
+        if (!q.exec()) return error("Could not save the station.");
+        if (!m_navUrl.isEmpty() && !m_navUser.isEmpty() && !m_navPass.isEmpty()) {
+            const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
+            const auto streamStr = url.toString();
+            const auto homeStr = textValue(station["homepage"]);
+            QtConcurrent::run([navUrl, navUser, navPass, streamStr, name, homeStr] {
+                QString err;
+                subsonicJson(navUrl, navUser, navPass, "createInternetRadioStation",
+                             {{"streamUrl", streamStr}, {"name", name}, {"homepageUrl", homeStr}}, err);
+            });
+        }
+        return {{"ok", true}, {"station", station}};
     }
     if (path == "/api/audio/output") {
         if (m_data->playing || m_data->paused) return error("Stop playback before switching output.");

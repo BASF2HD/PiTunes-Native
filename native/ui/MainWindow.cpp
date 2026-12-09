@@ -700,6 +700,7 @@ void MainWindow::restoreWindowsSession() {
 }
 void MainWindow::reloadCurrentShelf() {
     if (m_demo) return;
+    refreshFavourites();
     if (m_activeBrowse == "Artists") browseArtistShelf();
     else if (m_activeBrowse == "Songs") browseSongs();
     else if (m_activeBrowse == "Playlists") browsePlaylistShelf();

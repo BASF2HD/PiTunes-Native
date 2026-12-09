@@ -594,6 +594,12 @@ def post_radio_station(body):
         station = lib_userdata.add_radio_station(body)
     except ValueError as exc:
         raise ApiError(400, str(exc)) from exc
+    if lib_navidrome:
+        lib_navidrome.push_radio_station(
+            str(station.get("name") or ""),
+            str(station.get("url") or station.get("streamUrl") or ""),
+            str(station.get("homepage") or ""),
+        )
     return {"ok": True, "station": station}
 
 
@@ -682,9 +688,13 @@ def post_favourites(body):
         starred = bool(starred)
     if track_id:
         lib_userdata.set_favourite_track(track_id, starred)
+        if lib_navidrome:
+            lib_navidrome.push_favourite(track_id=track_id, starred=starred)
         return {"ok": True, "starred": starred, "trackId": track_id}
     if album_id:
         lib_userdata.set_favourite_album(str(album_id), starred)
+        if lib_navidrome:
+            lib_navidrome.push_favourite(album_id=str(album_id), starred=starred)
         return {"ok": True, "starred": starred, "albumId": str(album_id)}
     raise ApiError(400, "trackId or albumId required")
 
@@ -711,6 +721,8 @@ def post_playlist_add_track(body):
     playlist = lib_userdata.add_track_to_playlist(playlist_id, track_id)
     if not playlist:
         raise ApiError(404, "Playlist not found")
+    if lib_navidrome:
+        lib_navidrome.push_playlist_track(playlist_id, track_id)
     return {"ok": True, "playlist": playlist}
 
 

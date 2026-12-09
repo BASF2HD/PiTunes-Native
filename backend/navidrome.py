@@ -12,9 +12,11 @@ from urllib.request import Request, urlopen
 
 try:
     from .library.db import get_connection, init_db
+    from .library import userdata as lib_userdata
     from .shared import CONFIG_DIR
 except ImportError:
     from library.db import get_connection, init_db
+    from library import userdata as lib_userdata
     from shared import CONFIG_DIR
 
 SUBSONIC_API_VERSION = "1.16.1"
@@ -40,6 +42,7 @@ _runtime_state: dict[str, Any] = {
     "serverVersion": "",
 }
 _sync_generation = 0
+_db_album_to_nav_ids: dict[str, list[str]] = {}
 
 
 def config_path() -> Path:
@@ -332,6 +335,7 @@ def _sync_worker(generation: int) -> None:
                         "title": title,
                         "artist": artist_name,
                         "artists": {artist_name.casefold()},
+                        "nav_album_ids": [nav_album_id],
                         "year": year,
                         "genre": genre,
                         "cover_art": cover_art,
@@ -341,6 +345,8 @@ def _sync_worker(generation: int) -> None:
                 else:
                     entry = grouped[remote_key]
                     entry["artists"].add(artist_name.casefold())
+                    if nav_album_id not in entry["nav_album_ids"]:
+                        entry["nav_album_ids"].append(nav_album_id)
                     if len(entry["artists"]) > 1:
                         entry["artist"] = "Various Artists"
                     if not entry["genre"] and genre:
@@ -348,6 +354,9 @@ def _sync_worker(generation: int) -> None:
                     if not entry["cover_art"] and cover_art:
                         entry["cover_art"] = cover_art
                     entry["songs"].extend(songs)
+
+            nav_album_to_db_id: dict[str, str] = {}
+            new_db_to_nav_ids: dict[str, list[str]] = {}
 
             for remote_key in group_order:
                 if generation != _sync_generation:
@@ -397,6 +406,10 @@ def _sync_worker(generation: int) -> None:
                         (title, artist_id, artist_id, year, genre, len(songs), total_duration, art_path, now, now, remote_key),
                     )
                     db_album_id = int(cur.lastrowid)
+
+                for nid in entry["nav_album_ids"]:
+                    nav_album_to_db_id[nid] = str(db_album_id)
+                new_db_to_nav_ids[str(db_album_id)] = list(entry["nav_album_ids"])
 
                 for idx, song in enumerate(songs, start=1):
                     nav_song_id = str(song.get("id") or "").strip()
@@ -474,6 +487,98 @@ def _sync_worker(generation: int) -> None:
             conn.commit()
 
             with _state_lock:
+                _db_album_to_nav_ids.clear()
+                _db_album_to_nav_ids.update(new_db_to_nav_ids)
+
+            # Sync favourites (getStarred2), playlists (getPlaylists/getPlaylist), and radio (getInternetRadioStations)
+            fav_albums: set[str] = set()
+            fav_tracks: set[str] = set()
+            nav_playlists: list[dict[str, Any]] = []
+            nav_stations: list[dict[str, Any]] = []
+            try:
+                star_sub = subsonic_request(cfg["url"], cfg["username"], cfg["password"], "getStarred2", timeout=15)
+                starred = star_sub.get("starred2") or {}
+                s_albums = starred.get("album") or []
+                if isinstance(s_albums, dict):
+                    s_albums = [s_albums]
+                for item in s_albums:
+                    nid = str(item.get("id") or "").strip()
+                    if nid and nid in nav_album_to_db_id:
+                        fav_albums.add(nav_album_to_db_id[nid])
+                s_songs = starred.get("song") or []
+                if isinstance(s_songs, dict):
+                    s_songs = [s_songs]
+                for item in s_songs:
+                    sid = str(item.get("id") or "").strip()
+                    if sid:
+                        fav_tracks.add(f"navidrome:{sid}")
+            except Exception:
+                pass
+
+            try:
+                pl_sub = subsonic_request(cfg["url"], cfg["username"], cfg["password"], "getPlaylists", timeout=15)
+                pls = (pl_sub.get("playlists") or {}).get("playlist") or []
+                if isinstance(pls, dict):
+                    pls = [pls]
+                for pl in pls:
+                    if generation != _sync_generation:
+                        return
+                    pid = str(pl.get("id") or "").strip()
+                    pname = str(pl.get("name") or "").strip()
+                    if not pid or not pname:
+                        continue
+                    try:
+                        detail = subsonic_request(
+                            cfg["url"], cfg["username"], cfg["password"], "getPlaylist", {"id": pid}, timeout=15
+                        )
+                    except Exception:
+                        continue
+                    entries = (detail.get("playlist") or {}).get("entry") or []
+                    if isinstance(entries, dict):
+                        entries = [entries]
+                    track_ids = [f"navidrome:{str(e.get('id') or '').strip()}" for e in entries if str(e.get("id") or "").strip()]
+                    nav_playlists.append({
+                        "id": f"navidrome:{pid}",
+                        "name": pname,
+                        "trackIds": track_ids,
+                        "source": "navidrome",
+                    })
+            except Exception:
+                pass
+
+            try:
+                r_sub = subsonic_request(cfg["url"], cfg["username"], cfg["password"], "getInternetRadioStations", timeout=15)
+                stations = (r_sub.get("internetRadioStations") or {}).get("internetRadioStation") or []
+                if isinstance(stations, dict):
+                    stations = [stations]
+                for st in stations:
+                    sid = str(st.get("id") or "").strip()
+                    sname = str(st.get("name") or "").strip()
+                    surl = str(st.get("streamUrl") or "").strip()
+                    if not sid or not sname or not surl.startswith(("http://", "https://")):
+                        continue
+                    nav_stations.append({
+                        "id": f"navidrome:{sid}",
+                        "name": sname,
+                        "url": surl,
+                        "homepage": str(st.get("homePageUrl") or "").strip(),
+                        "source": "navidrome",
+                    })
+            except Exception:
+                pass
+
+            try:
+                lib_userdata.sync_navidrome_userdata(
+                    fav_albums=fav_albums,
+                    fav_tracks=fav_tracks,
+                    nav_album_ids=set(new_db_to_nav_ids.keys()),
+                    playlists=nav_playlists,
+                    radio_stations=nav_stations,
+                )
+            except Exception:
+                pass
+
+            with _state_lock:
                 _runtime_state["connected"] = True
                 _runtime_state["syncing"] = False
                 _runtime_state["lastSync"] = now
@@ -546,6 +651,7 @@ def disconnect_server() -> dict[str, Any]:
     with _sync_lock:
         init_db()
         conn = get_connection()
+        nav_ids = {str(r["id"]) for r in conn.execute("SELECT id FROM albums WHERE source = 'navidrome'").fetchall()}
         conn.execute("DELETE FROM tracks WHERE source = 'navidrome'")
         conn.execute("DELETE FROM albums WHERE source = 'navidrome'")
         conn.execute(
@@ -558,6 +664,12 @@ def disconnect_server() -> dict[str, Any]:
             (str(now), now),
         )
         conn.commit()
+        with _state_lock:
+            _db_album_to_nav_ids.clear()
+        try:
+            lib_userdata.sync_navidrome_userdata(set(), set(), nav_ids, [], [])
+        except Exception:
+            pass
 
     status = get_status()
     status["message"] = "Disconnected from Navidrome."
@@ -593,3 +705,54 @@ def get_status() -> dict[str, Any]:
         "serverVersion": state.get("serverVersion", ""),
         "error": state.get("error", ""),
     }
+
+
+def _run_bg(fn) -> None:
+    threading.Thread(target=fn, daemon=True, name="pitunes-navidrome-push").start()
+
+
+def push_favourite(album_id: str = "", track_id: str = "", starred: bool = True) -> None:
+    cfg = load_config()
+    if not cfg["url"] or not cfg["username"] or not cfg["password"]:
+        return
+    endpoint = "star" if starred else "unstar"
+    if track_id and str(track_id).startswith("navidrome:"):
+        song_id = str(track_id)[len("navidrome:"):].strip()
+        if song_id:
+            _run_bg(lambda: _safe_push(cfg, endpoint, {"id": song_id}))
+    elif album_id:
+        with _state_lock:
+            nav_ids = list(_db_album_to_nav_ids.get(str(album_id), []))
+        if nav_ids:
+            def _push_albums():
+                for nid in nav_ids:
+                    _safe_push(cfg, endpoint, {"albumId": nid})
+            _run_bg(_push_albums)
+
+
+def push_playlist_track(playlist_id: str, track_id: str) -> None:
+    cfg = load_config()
+    if not cfg["url"] or not cfg["username"] or not cfg["password"]:
+        return
+    if str(playlist_id).startswith("navidrome:") and str(track_id).startswith("navidrome:"):
+        pid = str(playlist_id)[len("navidrome:"):].strip()
+        sid = str(track_id)[len("navidrome:"):].strip()
+        if pid and sid:
+            _run_bg(lambda: _safe_push(cfg, "updatePlaylist", {"playlistId": pid, "songIdToAdd": sid}))
+
+
+def push_radio_station(name: str, stream_url: str, homepage: str = "") -> None:
+    cfg = load_config()
+    if not cfg["url"] or not cfg["username"] or not cfg["password"]:
+        return
+    if name and stream_url.startswith(("http://", "https://")):
+        _run_bg(lambda: _safe_push(cfg, "createInternetRadioStation", {
+            "streamUrl": stream_url, "name": name, "homepageUrl": homepage or "",
+        }))
+
+
+def _safe_push(cfg: dict[str, Any], endpoint: str, params: dict[str, Any]) -> None:
+    try:
+        subsonic_request(cfg["url"], cfg["username"], cfg["password"], endpoint, params, timeout=10)
+    except Exception:
+        pass

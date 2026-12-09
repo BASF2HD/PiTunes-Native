@@ -27,20 +27,25 @@ class NavidromeBackendTest(unittest.TestCase):
         import library.db as db
         import library.queries as queries
         import library.scanner as scanner
+        import library.userdata as userdata
         import navidrome
 
         db._db_path = None
         if getattr(db._local, "conn", None) is not None:
             db._local.conn.close()
             db._local.conn = None
+        self._orig_userdata_file = userdata._USERDATA_FILE
+        userdata._USERDATA_FILE = Path(self.tmpdir.name) / "userdata.json"
 
         self.db = db
         self.queries = queries
         self.scanner = scanner
+        self.userdata = userdata
         self.navidrome = navidrome
         self.db.init_db()
 
     def tearDown(self):
+        self.userdata._USERDATA_FILE = self._orig_userdata_file
         if getattr(self.db._local, "conn", None) is not None:
             self.db._local.conn.close()
             self.db._local.conn = None
@@ -112,6 +117,12 @@ class NavidromeBackendTest(unittest.TestCase):
                         ],
                     },
                 }
+            if endpoint == "getStarred2":
+                return {"status": "ok", "starred2": {}}
+            if endpoint == "getPlaylists":
+                return {"status": "ok", "playlists": {}}
+            if endpoint == "getInternetRadioStations":
+                return {"status": "ok", "internetRadioStations": {}}
             raise AssertionError(f"Unexpected endpoint {endpoint}")
 
         with mock.patch.object(self.navidrome, "subsonic_request", side_effect=fake_subsonic):
@@ -190,6 +201,12 @@ class NavidromeBackendTest(unittest.TestCase):
                         "song": [{"id": "s-2", "title": "Song Two", "artist": "Hariharan", "track": 2, "duration": 260}],
                     },
                 }
+            if endpoint == "getStarred2":
+                return {"status": "ok", "starred2": {}}
+            if endpoint == "getPlaylists":
+                return {"status": "ok", "playlists": {}}
+            if endpoint == "getInternetRadioStations":
+                return {"status": "ok", "internetRadioStations": {}}
             raise AssertionError(f"Unexpected endpoint {endpoint}")
 
         with mock.patch.object(self.navidrome, "subsonic_request", side_effect=fake_subsonic):
@@ -205,6 +222,84 @@ class NavidromeBackendTest(unittest.TestCase):
         self.assertEqual(albums["albums"][0]["artist"], "Various Artists")
         tracks = self.queries.album_tracks(int(albums["albums"][0]["id"]))["tracks"]
         self.assertEqual([t["artist"] for t in tracks], ["Nandini Srikar", "Hariharan"])
+
+    def test_syncs_navidrome_favourites_playlists_and_radio_preserving_local_userdata(self):
+        local_id = self._seed_local_album()
+        self.userdata.set_favourite_album(str(local_id), True)
+        self.userdata.set_favourite_track("Local Band/Local Record/01.flac", True)
+        self.userdata.create_playlist("Local Mix", ["Local Band/Local Record/01.flac"])
+
+        def fake_subsonic(base_url, username, password, endpoint, extra=None, timeout=15):
+            if endpoint == "ping":
+                return {"status": "ok", "serverVersion": "0.53.0", "type": "navidrome"}
+            if endpoint == "getAlbumList2":
+                offset = int((extra or {}).get("offset", 0))
+                if offset > 0:
+                    return {"status": "ok", "albumList2": {"album": []}}
+                return {
+                    "status": "ok",
+                    "albumList2": {
+                        "album": [{"id": "nav-alb-9", "name": "Starred Album", "artist": "Remote Artist", "year": 2023}]
+                    },
+                }
+            if endpoint == "getAlbum":
+                return {
+                    "status": "ok",
+                    "album": {
+                        "id": "nav-alb-9", "name": "Starred Album", "artist": "Remote Artist", "year": 2023,
+                        "song": [{"id": "nav-s-9", "title": "Starred Song", "artist": "Remote Artist", "track": 1, "duration": 200}],
+                    },
+                }
+            if endpoint == "getStarred2":
+                return {
+                    "status": "ok",
+                    "starred2": {
+                        "album": [{"id": "nav-alb-9"}],
+                        "song": [{"id": "nav-s-9"}],
+                    },
+                }
+            if endpoint == "getPlaylists":
+                return {"status": "ok", "playlists": {"playlist": [{"id": "pl-7", "name": "Road Trip"}]}}
+            if endpoint == "getPlaylist":
+                return {"status": "ok", "playlist": {"id": "pl-7", "name": "Road Trip", "entry": [{"id": "nav-s-9"}]}}
+            if endpoint == "getInternetRadioStations":
+                return {
+                    "status": "ok",
+                    "internetRadioStations": {
+                        "internetRadioStation": [
+                            {"id": "rad-1", "name": "Navidrome Jazz FM", "streamUrl": "https://stream.example.test/nav-jazz", "homePageUrl": "https://example.test"}
+                        ]
+                    },
+                }
+            raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+        with mock.patch.object(self.navidrome, "subsonic_request", side_effect=fake_subsonic):
+            self.navidrome.connect_server(
+                "http://127.0.0.1:4533/", "alice", "secret", source_mode="all", blocking_sync=True
+            )
+
+        fav_albums = self.userdata.favourite_albums()
+        fav_tracks = self.userdata.favourite_tracks()
+        self.assertIn(str(local_id), fav_albums)
+        self.assertEqual(len(fav_albums), 2)
+        self.assertIn("Local Band/Local Record/01.flac", fav_tracks)
+        self.assertIn("navidrome:nav-s-9", fav_tracks)
+
+        playlists = self.userdata.list_playlists()
+        pl_names = {p["name"] for p in playlists}
+        self.assertEqual(pl_names, {"Local Mix", "Road Trip"})
+        nav_pl = [p for p in playlists if p["id"] == "navidrome:pl-7"][0]
+        self.assertEqual(nav_pl["trackIds"], ["navidrome:nav-s-9"])
+
+        stations = self.userdata.list_radio_stations("all")
+        self.assertTrue(any(s["id"] == "navidrome:rad-1" and s["name"] == "Navidrome Jazz FM" for s in stations))
+
+        # Disconnect removes only Navidrome favourites, playlists, and radio stations
+        self.navidrome.disconnect_server()
+        self.assertEqual(self.userdata.favourite_albums(), {str(local_id)})
+        self.assertEqual(self.userdata.favourite_tracks(), {"Local Band/Local Record/01.flac"})
+        self.assertEqual({p["name"] for p in self.userdata.list_playlists()}, {"Local Mix"})
+        self.assertFalse(any(s["id"] == "navidrome:rad-1" for s in self.userdata.list_radio_stations("all")))
 
     def test_mpd_add_uri_resolves_navidrome_tracks_to_loopback_proxy(self):
         import playback

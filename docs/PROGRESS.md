@@ -931,3 +931,9 @@ Implemented the Windows-only engineering improvements from
     `600/` disk tier, and `size=600` Navidrome/backend requests); mid-tier
     (≥2 GiB, ≥2 CPUs) uses `420×420`; low-RAM Atom/Pi (<2 GiB) retains
     `320×320` and bounded low-memory budgets.
+  - Added two-way Navidrome sync for favourite albums/songs (`getStarred2`,
+    `star`/`unstar`), playlists (`getPlaylists`, `getPlaylist`,
+    `updatePlaylist`), and saved internet radio stations
+    (`getInternetRadioStations`, `createInternetRadioStation`) in both
+    `native/backend/Backend.cpp` and `backend/navidrome.py` + `userdata.py` +
+    `server.py`, preserving all local userdata on sync and disconnect.
