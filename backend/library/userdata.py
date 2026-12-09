@@ -65,7 +65,7 @@ def _seed_radio_stations(store: dict[str, Any]) -> None:
 
 
 def _save_unlocked(store: dict[str, Any]) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    _USERDATA_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = _USERDATA_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(store, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     tmp.replace(_USERDATA_FILE)
