@@ -937,3 +937,14 @@ Implemented the Windows-only engineering improvements from
     (`getInternetRadioStations`, `createInternetRadioStation`) in both
     `native/backend/Backend.cpp` and `backend/navidrome.py` + `userdata.py` +
     `server.py`, preserving all local userdata on sync and disconnect.
+  - Added interactive internal-disk installer (`image/pc/boot/install-to-disk.py`,
+    `install-to-disk.service`, and GRUB entry `PiTunes (install to internal
+    disk)`) conditioned on `pitunes.install=1` so normal boots never touch
+    internal storage; filters out live boot USB, mounted disks, removable USB
+    drives, and `<4 GiB` disks, requires typed `INSTALL <disk>` confirmation,
+    and re-verifies before partitioning (covered by `tests/test_disk_installer.py`).
+  - Expanded redistributable Debian `non-free-firmware` Wi-Fi packages in
+    `tools/build-pc-image.sh` (`firmware-libertas`, `firmware-ti-connectivity`,
+    `firmware-zd1211`, `firmware-ipw2x00`, plus `firmware-mediatek` on `amd64`),
+    while retaining legal exclusion of non-redistributable Broadcom `b43`/`wl`
+    blobs from public images.

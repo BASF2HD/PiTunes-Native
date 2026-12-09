@@ -1,0 +1,20 @@
+[Unit]
+Description=PiTunes-Native Interactive Internal Disk Installer
+ConditionKernelCommandLine=pitunes.install=1
+ConditionPathExists=/etc/pitunes-pc-image
+Conflicts=lightdm.service getty@tty1.service
+After=local-fs.target systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/pitunes-pc/install-to-disk
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+
+[Install]
+WantedBy=multi-user.target

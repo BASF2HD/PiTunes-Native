@@ -16,11 +16,13 @@ install -D -m 0644 "${here}/lightdm.conf" /etc/systemd/system/lightdm.service.d/
 install -D -m 0644 "${here}/display-report.service" /etc/systemd/system/pitunes-pc-display-report.service
 install -D -m 0644 "${here}/mount-music.service" /etc/systemd/system/pitunes-mount.service
 install -D -m 0755 "${here}/hardware-report.py" /usr/local/libexec/pitunes-pc/hardware-report
+install -D -m 0755 "${here}/install-to-disk.py" /usr/local/libexec/pitunes-pc/install-to-disk
+install -D -m 0644 "${here}/install-to-disk.service" /etc/systemd/system/pitunes-pc-installer.service
 install -D -m 0644 "${here}/hardware-report.service" /etc/systemd/system/pitunes-pc-hardware-report.service
 install -D -m 0644 "${here}/hardware-report.timer" /etc/systemd/system/pitunes-pc-hardware-report.timer
 install -D -m 0644 "${here}/b43-firmware.service" /etc/systemd/system/pitunes-b43-firmware.service
 install -D -m 0644 "${here}/pc-audio.service" /etc/systemd/system/pitunes-pc-audio.service
-systemctl enable pitunes-pc-hardware-report.timer pitunes-b43-firmware.service pitunes-pc-audio.service
+systemctl enable pitunes-pc-hardware-report.timer pitunes-b43-firmware.service pitunes-pc-audio.service pitunes-pc-installer.service
 if [[ "$(cat /etc/pitunes-pc-image)" = i386 ]]; then
   install -d /etc/modules-load.d
   printf 'snd_hda_intel\n' >/etc/modules-load.d/pitunes-hda.conf
@@ -81,6 +83,11 @@ cat > /boot/grub/custom.cfg <<EOF
 menuentry 'PiTunes (compatible graphics)' {
     search --no-floppy --fs-uuid --set=root ${uuid}
     linux /vmlinuz root=UUID=${uuid} ro quiet net.ifnames=0 nomodeset pitunes.safe-graphics=1
+    initrd /initrd.img
+}
+menuentry 'PiTunes (install to internal disk)' {
+    search --no-floppy --fs-uuid --set=root ${uuid}
+    linux /vmlinuz root=UUID=${uuid} ro net.ifnames=0 pitunes.install=1
     initrd /initrd.img
 }
 EOF
