@@ -1593,10 +1593,6 @@ void MainWindow::showCollection(QString title, QString path, QString key, QStrin
             auto *item = new QStandardItem(name); item->setEditable(false); item->setSizeHint(QSize(200, 40));
             item->setData(filterPrefix == "playlist:" ? textValue(row["id"]) : name, Qt::UserRole); model->appendRow(item);
         }
-        connect(dialog, &SettingsDialog::librarySourceChanged, this, [this] {
-            refreshNavidromeStatus();
-            reloadCurrentShelf();
-        });
         connect(dialog, &QDialog::finished, this, [this] { QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback); });
         connect(list, &QListView::activated, dialog, [this, model, filterPrefix, sort, dialog](const QModelIndex &i) {
             const auto value = model->item(i.row())->data(Qt::UserRole).toString(); dialog->accept();
