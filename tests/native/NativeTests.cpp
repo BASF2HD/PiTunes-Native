@@ -4,6 +4,7 @@
 #include "backend/Backend.h"
 #include <QDataStream>
 #include <QDir>
+#include <QLayout>
 #endif
 #include "models/LibraryModel.h"
 #include "coverflow/CoverFlowWidget.h"
@@ -38,6 +39,7 @@
 #include <QTest>
 #include <QTemporaryDir>
 #include <QDir>
+#include <QLayout>
 #include <QFile>
 #include <QToolButton>
 #include <QUrlQuery>
