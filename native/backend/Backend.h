@@ -26,6 +26,7 @@ private:
     QString m_index;
     QString m_artCache;
     int m_artDisplayEdge = 320;
+    int m_artMicroEdge = 64;
     std::shared_ptr<std::atomic<bool>> m_artWarmCancel;
     std::shared_ptr<std::atomic<bool>> m_navSyncCancel;
     std::atomic<quint64> m_navPlayGen{0};

@@ -41,6 +41,7 @@ private:
     QStringList m_desired;
     QSet<QString> m_active, m_failed;
     QString m_diskCacheDir;
+    int m_microEdge = 64;
     int m_edge = 320;
     int m_maxActive = 2;
     bool m_gpuOnly = false;

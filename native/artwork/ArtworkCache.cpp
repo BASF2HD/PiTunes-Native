@@ -1,4 +1,5 @@
 #include "ArtworkCache.h"
+#include "rendering/HardwareCapabilities.h"
 #include <QBuffer>
 #include <QDir>
 #include <QFile>
@@ -41,6 +42,8 @@ ArtworkCache::ArtworkCache(ApiClient *api, int budgetMiB, QObject *parent, int t
     : QObject(parent), m_api(api), m_cache(qBound(4, budgetMiB, 96) * 1024 * 1024),
       m_microCache(16 * 1024 * 1024) {
     m_edge = thumbnailPx > 0 ? qBound(64, thumbnailPx, 600) : budgetMiB <= 6 ? 256 : 320;
+    m_microEdge = recommendedMicroThumbnailPx(systemCapabilities());
+    if (m_microEdge >= 128) m_microCache.setMaxCost(32 * 1024 * 1024);
     m_workers.setMaxThreadCount(QThread::idealThreadCount() <= 2 ? 1 : 2);
     m_workers.setExpiryTimeout(5000);
 #ifdef Q_OS_WIN
@@ -73,11 +76,14 @@ const QImage *ArtworkCache::findMicro(const QString &key) const {
     if (url.path() != "/api/art") return nullptr;
     const auto id = QUrlQuery(url).queryItemValue("album_id");
     if (id.isEmpty()) return nullptr;
-    const QString path = QDir(m_diskCacheDir).filePath("64/" + id + ".jpg");
+    QString path = QDir(m_diskCacheDir).filePath(QString("%1/%2.jpg").arg(m_microEdge).arg(id));
+    if (m_microEdge != 64 && !QFile::exists(path)) {
+        path = QDir(m_diskCacheDir).filePath("64/" + id + ".jpg");
+    }
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return nullptr;
     QImage micro;
-    if (!micro.loadFromData(file.read(64 * 1024))) return nullptr;
+    if (!micro.loadFromData(file.read(128 * 1024))) return nullptr;
     micro = micro.convertToFormat(QImage::Format_RGB32);
     const int bytes = int(micro.sizeInBytes());
     if (bytes <= 0 || bytes > m_microCache.maxCost()) return nullptr;

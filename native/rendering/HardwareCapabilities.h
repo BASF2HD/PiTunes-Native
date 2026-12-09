@@ -7,5 +7,6 @@ namespace PiTunes {
 QJsonObject systemCapabilities();
 bool isSoftwareGraphicsRenderer(const QString &name);
 int recommendedArtworkTierPx(const QJsonObject &capabilities, bool hardwareGpu = true);
+int recommendedMicroThumbnailPx(const QJsonObject &capabilities, bool hardwareGpu = true);
 int recommendedArtworkBudgetMiB(const QJsonObject &capabilities);
 }

@@ -25,6 +25,10 @@ int recommendedArtworkTierPx(const QJsonObject &capabilities, bool hardwareGpu) 
     return 320;
 }
 
+int recommendedMicroThumbnailPx(const QJsonObject &capabilities, bool hardwareGpu) {
+    return recommendedArtworkTierPx(capabilities, hardwareGpu) >= 600 ? 128 : 64;
+}
+
 int recommendedArtworkBudgetMiB(const QJsonObject &capabilities) {
     const double availBytes = capabilities.value("availableMemoryBytes").toDouble();
     const double physBytes = capabilities.value("physicalMemoryBytes").toDouble();

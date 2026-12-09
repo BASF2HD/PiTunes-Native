@@ -256,11 +256,12 @@ QByteArray saveJpegTier(const QImage &source, int edge, int quality, const QStri
 }
 
 QByteArray ensureArtCached(const QString &cacheDir, int albumId, const QString &trackPath,
-                           const QString &folderArt, int requestedSize, int displayEdge = 320) {
+                           const QString &folderArt, int requestedSize, int displayEdge = 320, int microEdge = 64) {
     const int tierEdge = qBound(320, displayEdge, 600);
+    const int tierMicro = qBound(64, microEdge, 128);
     const int tierQuality = tierEdge >= 600 ? 92 : 88;
-    const bool wantMicro = requestedSize > 0 && requestedSize <= 96;
-    const QString microPath = QDir(cacheDir).filePath(QString("64/%1.jpg").arg(albumId));
+    const bool wantMicro = requestedSize > 0 && requestedSize <= tierMicro;
+    const QString microPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(tierMicro).arg(albumId));
     const QString displayPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(tierEdge).arg(albumId));
     const QString &preferredPath = wantMicro ? microPath : displayPath;
     if (!cacheDir.isEmpty() && albumId > 0) {
@@ -280,7 +281,7 @@ QByteArray ensureArtCached(const QString &cacheDir, int albumId, const QString &
     if (raw.isEmpty() || cacheDir.isEmpty() || albumId <= 0) return raw;
     QImage decoded;
     if (!decoded.loadFromData(raw) || decoded.isNull()) return raw;
-    const QByteArray microBytes = saveJpegTier(decoded, 64, 82, microPath);
+    const QByteArray microBytes = saveJpegTier(decoded, tierMicro, tierMicro >= 128 ? 85 : 82, microPath);
     const QByteArray displayBytes = saveJpegTier(decoded, tierEdge, tierQuality, displayPath);
     return wantMicro ? (microBytes.isEmpty() ? raw : microBytes)
                      : (displayBytes.isEmpty() ? raw : displayBytes);
@@ -656,11 +657,12 @@ QJsonObject subsonicJson(const QString &baseUrl, const QString &user, const QStr
 
 QByteArray ensureNavidromeArtCached(const QString &cacheDir, int albumId, const QString &coverId,
                                     const QString &navUrl, const QString &navUser, const QString &navPass,
-                                    int requestedSize, int displayEdge = 320) {
+                                    int requestedSize, int displayEdge = 320, int microEdge = 64) {
     const int tierEdge = qBound(320, displayEdge, 600);
+    const int tierMicro = qBound(64, microEdge, 128);
     const int tierQuality = tierEdge >= 600 ? 92 : 88;
-    const bool wantMicro = requestedSize > 0 && requestedSize <= 96;
-    const QString microPath = QDir(cacheDir).filePath(QString("64/%1.jpg").arg(albumId));
+    const bool wantMicro = requestedSize > 0 && requestedSize <= tierMicro;
+    const QString microPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(tierMicro).arg(albumId));
     const QString displayPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(tierEdge).arg(albumId));
     const QString &preferredPath = wantMicro ? microPath : displayPath;
     if (!cacheDir.isEmpty() && albumId > 0) {
@@ -677,7 +679,7 @@ QByteArray ensureNavidromeArtCached(const QString &cacheDir, int albumId, const 
     if (raw.isEmpty() || cacheDir.isEmpty() || albumId <= 0) return raw;
     QImage decoded;
     if (!decoded.loadFromData(raw) || decoded.isNull()) return raw;
-    const QByteArray microBytes = saveJpegTier(decoded, 64, 82, microPath);
+    const QByteArray microBytes = saveJpegTier(decoded, tierMicro, tierMicro >= 128 ? 85 : 82, microPath);
     const QByteArray displayBytes = saveJpegTier(decoded, tierEdge, tierQuality, displayPath);
     return wantMicro ? (microBytes.isEmpty() ? raw : microBytes)
                      : (displayBytes.isEmpty() ? raw : displayBytes);
@@ -1736,7 +1738,9 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
         m_artCache = QFileInfo(m_index).dir().filePath("art-cache");
 #endif
     }
-    m_artDisplayEdge = recommendedArtworkTierPx(systemCapabilities());
+    const auto caps = systemCapabilities();
+    m_artDisplayEdge = recommendedArtworkTierPx(caps);
+    m_artMicroEdge = recommendedMicroThumbnailPx(caps);
     m_artWarmCancel = std::make_shared<std::atomic<bool>>(false);
     m_navSyncCancel = std::make_shared<std::atomic<bool>>(false);
     {
@@ -1824,9 +1828,10 @@ void Backend::warmArtCache() {
     const QString index = m_index;
     const QString cacheDir = m_artCache;
     const int displayEdge = m_artDisplayEdge;
+    const int microEdge = m_artMicroEdge;
     const QString navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
     const auto cancel = m_artWarmCancel;
-    QtConcurrent::run([index, cacheDir, displayEdge, navUrl, navUser, navPass, cancel] {
+    QtConcurrent::run([index, cacheDir, displayEdge, microEdge, navUrl, navUser, navPass, cancel] {
         struct AlbumArtSource { int id; QString trackPath; QString folderArt; };
         QVector<AlbumArtSource> pending;
         {
@@ -1837,7 +1842,7 @@ void Backend::warmArtCache() {
                 return;
             while (q.next()) {
                 const int id = q.value(0).toInt();
-                const QString microPath = QDir(cacheDir).filePath(QString("64/%1.jpg").arg(id));
+                const QString microPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(microEdge).arg(id));
                 const QString displayPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(displayEdge).arg(id));
                 if (QFileInfo::exists(microPath) && QFileInfo::exists(displayPath)) continue;
                 pending.append({id, q.value(1).toString(), q.value(2).toString()});
@@ -1846,9 +1851,9 @@ void Backend::warmArtCache() {
         for (const auto &item : pending) {
             if (cancel->load(std::memory_order_acquire)) break;
             if (item.folderArt.startsWith("navidrome:")) {
-                ensureNavidromeArtCached(cacheDir, item.id, item.folderArt.mid(10), navUrl, navUser, navPass, displayEdge, displayEdge);
+                ensureNavidromeArtCached(cacheDir, item.id, item.folderArt.mid(10), navUrl, navUser, navPass, displayEdge, displayEdge, microEdge);
             } else {
-                ensureArtCached(cacheDir, item.id, item.trackPath, item.folderArt, displayEdge, displayEdge);
+                ensureArtCached(cacheDir, item.id, item.trackPath, item.folderArt, displayEdge, displayEdge, microEdge);
             }
         }
     });
@@ -2129,11 +2134,12 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
         const int reqSize = args.queryItemValue("size").toInt();
         const QString cacheDir = m_artCache;
         const int displayEdge = m_artDisplayEdge;
+        const int microEdge = m_artMicroEdge;
 #ifdef Q_OS_WIN
         if (!cacheDir.isEmpty() && albumId > 0) {
-            const bool wantMicro = reqSize > 0 && reqSize <= 96;
+            const bool wantMicro = reqSize > 0 && reqSize <= microEdge;
             const QString cachedPath = QDir(cacheDir).filePath(
-                wantMicro ? QString("64/%1.jpg").arg(albumId)
+                wantMicro ? QString("%1/%2.jpg").arg(microEdge).arg(albumId)
                           : QString("%1/%2.jpg").arg(displayEdge).arg(albumId));
             QFile cached(cachedPath);
             if (cached.size() > 0 && cached.size() <= 4 * 1024 * 1024 && cached.open(QIODevice::ReadOnly)) {
@@ -2162,11 +2168,11 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
             callback(bytes, bytes.isEmpty() ? QString("No album artwork.") : QString());
         });
         const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
-        watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize, displayEdge, navUrl, navUser, navPass] {
+        watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize, displayEdge, microEdge, navUrl, navUser, navPass] {
             if (path.startsWith("navidrome:")) {
-                return ensureNavidromeArtCached(cacheDir, albumId, path.mid(10), navUrl, navUser, navPass, reqSize, displayEdge);
+                return ensureNavidromeArtCached(cacheDir, albumId, path.mid(10), navUrl, navUser, navPass, reqSize, displayEdge, microEdge);
             }
-            return ensureArtCached(cacheDir, albumId, trackPath, path, reqSize, displayEdge);
+            return ensureArtCached(cacheDir, albumId, trackPath, path, reqSize, displayEdge, microEdge);
         }));
         return;
     }

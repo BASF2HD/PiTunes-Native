@@ -1912,14 +1912,18 @@ private slots:
         constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
         const QJsonObject atom{{"physicalMemoryBytes", 1.0 * kGiB}, {"availableMemoryBytes", 0.5 * kGiB}, {"logicalProcessors", 2}};
         QCOMPARE(recommendedArtworkTierPx(atom, true), 320);
+        QCOMPARE(recommendedMicroThumbnailPx(atom, true), 64);
         QVERIFY(recommendedArtworkBudgetMiB(atom) <= 32);
 
         const QJsonObject mid{{"physicalMemoryBytes", 2.0 * kGiB}, {"availableMemoryBytes", 1.0 * kGiB}, {"logicalProcessors", 2}};
         QCOMPARE(recommendedArtworkTierPx(mid, true), 420);
+        QCOMPARE(recommendedMicroThumbnailPx(mid, true), 64);
 
         const QJsonObject desktop{{"physicalMemoryBytes", 16.0 * kGiB}, {"availableMemoryBytes", 10.0 * kGiB}, {"logicalProcessors", 8}};
         QCOMPARE(recommendedArtworkTierPx(desktop, true), 600);
+        QCOMPARE(recommendedMicroThumbnailPx(desktop, true), 128);
         QCOMPARE(recommendedArtworkTierPx(desktop, false), 420);
+        QCOMPARE(recommendedMicroThumbnailPx(desktop, false), 64);
         QCOMPARE(recommendedArtworkBudgetMiB(desktop), 96);
 
         QImage hiRes(800, 800, QImage::Format_RGB32);
