@@ -1312,7 +1312,11 @@ def cache_key(source):
 
 def thumb_max_px(query):
     size = int(query.get("size", ["420"])[0])
-    return 128 if size <= 160 else 420
+    if size <= 160:
+        return 128
+    if size >= 512:
+        return 600
+    return 420
 
 
 def thumb_from_file(path, key, max_px=420):

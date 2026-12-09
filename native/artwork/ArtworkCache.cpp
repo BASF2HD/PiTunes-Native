@@ -38,9 +38,9 @@ static QByteArray compatibleSvg(const QByteArray &data) {
     return converted.toUtf8();
 }
 ArtworkCache::ArtworkCache(ApiClient *api, int budgetMiB, QObject *parent, int thumbnailPx)
-    : QObject(parent), m_api(api), m_cache(qBound(4, budgetMiB, 32) * 1024 * 1024),
+    : QObject(parent), m_api(api), m_cache(qBound(4, budgetMiB, 96) * 1024 * 1024),
       m_microCache(16 * 1024 * 1024) {
-    m_edge = thumbnailPx > 0 ? qBound(64, thumbnailPx, 420) : budgetMiB <= 6 ? 256 : 320;
+    m_edge = thumbnailPx > 0 ? qBound(64, thumbnailPx, 600) : budgetMiB <= 6 ? 256 : 320;
     m_workers.setMaxThreadCount(QThread::idealThreadCount() <= 2 ? 1 : 2);
     m_workers.setExpiryTimeout(5000);
 #ifdef Q_OS_WIN
@@ -106,7 +106,7 @@ void ArtworkCache::insert(const QString &key, Artwork artwork) {
 Artwork ArtworkCache::decode(const QByteArray &data, int size, bool includeCpuExtras) {
     Artwork result;
     if (data.isEmpty() || data.size() > 4 * 1024 * 1024) return result;
-    const int edge = qBound(64, size, 420);
+    const int edge = qBound(64, size, 600);
     QImage decoded;
     if (data.trimmed().startsWith('<')) {
         QSvgRenderer svg(compatibleSvg(data));
@@ -159,7 +159,7 @@ void ArtworkCache::pump() {
         QPointer<ArtworkCache> guard(this);
         QUrl url(key);
         if (url.path() == "/api/art") {
-            QUrlQuery query(url); query.removeAllQueryItems("size"); query.addQueryItem("size", "420"); url.setQuery(query);
+            QUrlQuery query(url); query.removeAllQueryItems("size"); query.addQueryItem("size", QString::number(m_edge)); url.setQuery(query);
         }
         QElapsedTimer request;
         request.start();

@@ -924,3 +924,10 @@ Implemented the Windows-only engineering improvements from
   - Pre-warmed the 2-tier persistent disk artwork cache (`64×64` + `320×320`)
     for Navidrome albums in `Backend::warmArtCache()` right after sync so fast
     scrolling uses cached micro-thumbnails just like the local library.
+  - Made CoverFlow artwork resolution and RAM cache budgets dynamically
+    RAM/CPU/GPU-aware (`HardwareCapabilities::recommendedArtworkTierPx`,
+    `recommendedArtworkBudgetMiB`): machines with ≥4 GiB RAM, ≥4 logical CPUs,
+    and hardware GPU use `600×600` (JPEG quality 92, up to 96 MiB RAM cache,
+    `600/` disk tier, and `size=600` Navidrome/backend requests); mid-tier
+    (≥2 GiB, ≥2 CPUs) uses `420×420`; low-RAM Atom/Pi (<2 GiB) retains
+    `320×320` and bounded low-memory budgets.

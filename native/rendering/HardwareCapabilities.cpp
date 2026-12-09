@@ -16,6 +16,29 @@ bool isSoftwareGraphicsRenderer(const QString &renderer) {
         name.contains("swrast") || name.contains("gdi generic") || name.contains("software rasterizer");
 }
 
+int recommendedArtworkTierPx(const QJsonObject &capabilities, bool hardwareGpu) {
+    const double physBytes = capabilities.value("physicalMemoryBytes").toDouble();
+    const int cpus = capabilities.value("logicalProcessors").toInt();
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    if (hardwareGpu && physBytes >= 4.0 * kGiB && cpus >= 4) return 600;
+    if (physBytes >= 2.0 * kGiB && cpus >= 2) return 420;
+    return 320;
+}
+
+int recommendedArtworkBudgetMiB(const QJsonObject &capabilities) {
+    const double availBytes = capabilities.value("availableMemoryBytes").toDouble();
+    const double physBytes = capabilities.value("physicalMemoryBytes").toDouble();
+    const int tierPx = recommendedArtworkTierPx(capabilities, true);
+    if (tierPx >= 600) {
+        const double basis = availBytes > 0 ? availBytes : physBytes;
+        return qBound(48, int(basis / (32.0 * 1024.0 * 1024.0)), 96);
+    }
+    if (availBytes > 0) {
+        return qBound(12, int(availBytes / (16.0 * 1024.0 * 1024.0)), 32);
+    }
+    return 12;
+}
+
 QJsonObject systemCapabilities() {
     QJsonObject result{{"os", QSysInfo::prettyProductName()},
         {"cpuArchitecture", QSysInfo::currentCpuArchitecture()},

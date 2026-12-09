@@ -43,25 +43,11 @@ constexpr int footerHeight = transportHeight + browseHeight;
 constexpr int headerControlSize = 24;
 
 int playerArtworkBudgetMiB() {
-#ifdef Q_OS_LINUX
-    QFile memory("/proc/meminfo");
-    if (memory.open(QIODevice::ReadOnly)) {
-        for (const auto &line : memory.read(4096).split('\n')) {
-            if (!line.startsWith("MemAvailable:")) continue;
-            const int availableKiB = line.simplified().split(' ').value(1).toInt();
-            // Keep a small share of free/reclaimable memory for useful images.
-            // Memory availability changes cache residency, never render quality.
-            return qBound(12, availableKiB / (24 * 1024), 24);
-        }
-    }
-#elif defined(Q_OS_WIN)
-    // Desktop windows are often wide enough for well over the reference eight
-    // covers per side. Size the cache from available physical memory so the
-    // viewport-fitted stack stays resident (about 0.8 MiB per 320 px cover).
-    const double available = systemCapabilities().value("availableMemoryBytes").toDouble();
-    if (available > 0) return qBound(12, int(available / (16. * 1024. * 1024.)), 32);
-#endif
-    return 12;
+    return recommendedArtworkBudgetMiB(systemCapabilities());
+}
+
+int playerArtworkTierPx() {
+    return recommendedArtworkTierPx(systemCapabilities());
 }
 
 QString albumTracksPath(const QString &id) {
@@ -228,7 +214,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     const int savedMode = preferences.value("native/animationMode", defaultMode).toInt();
     const auto mode = reduced || savedMode == int(AnimationMode::Off) ? AnimationMode::Off : AnimationMode::Full;
     if (savedMode == 1) preferences.setValue("native/animationMode", int(AnimationMode::Full));
-    m_artwork = new ArtworkCache(m_api, playerArtworkBudgetMiB(), this);
+    m_artwork = new ArtworkCache(m_api, playerArtworkBudgetMiB(), this, playerArtworkTierPx());
     m_flow = new CoverFlowWidget(m_library, m_artwork, this);
     m_flow->setAnimationMode(mode);
     m_flow->setFrameRate(preferences.value("native/animationFrameRate", 0).toInt());

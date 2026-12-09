@@ -1907,6 +1907,30 @@ private slots:
         QTRY_VERIFY(disconnected);
         QTRY_VERIFY(sourceChanges >= 3);
     }
+
+    void artworkTierScalesWithRamCpuAndGpu() {
+        constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+        const QJsonObject atom{{"physicalMemoryBytes", 1.0 * kGiB}, {"availableMemoryBytes", 0.5 * kGiB}, {"logicalProcessors", 2}};
+        QCOMPARE(recommendedArtworkTierPx(atom, true), 320);
+        QVERIFY(recommendedArtworkBudgetMiB(atom) <= 32);
+
+        const QJsonObject mid{{"physicalMemoryBytes", 2.0 * kGiB}, {"availableMemoryBytes", 1.0 * kGiB}, {"logicalProcessors", 2}};
+        QCOMPARE(recommendedArtworkTierPx(mid, true), 420);
+
+        const QJsonObject desktop{{"physicalMemoryBytes", 16.0 * kGiB}, {"availableMemoryBytes", 10.0 * kGiB}, {"logicalProcessors", 8}};
+        QCOMPARE(recommendedArtworkTierPx(desktop, true), 600);
+        QCOMPARE(recommendedArtworkTierPx(desktop, false), 420);
+        QCOMPARE(recommendedArtworkBudgetMiB(desktop), 96);
+
+        QImage hiRes(800, 800, QImage::Format_RGB32);
+        hiRes.fill(Qt::darkCyan);
+        QByteArray png;
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        QVERIFY(hiRes.save(&buffer, "PNG"));
+        const auto decoded = ArtworkCache::decode(png, 600, false);
+        QCOMPARE(decoded.cover.size(), QSize(600, 600));
+    }
 };
 QTEST_MAIN(NativeTests)
 #include "NativeTests.moc"
