@@ -282,6 +282,9 @@ def _sync_worker(generation: int) -> None:
             seen_album_ids: set[str] = set()
             seen_track_files: set[str] = set()
 
+            grouped: dict[str, dict[str, Any]] = {}
+            group_order: list[str] = []
+
             for album_summary in albums_remote:
                 if generation != _sync_generation:
                     return
@@ -307,7 +310,6 @@ def _sync_worker(generation: int) -> None:
                 if not songs:
                     continue
 
-                seen_album_ids.add(nav_album_id)
                 title = str(album_obj.get("name") or album_obj.get("title") or "Unknown Album").strip()
                 artist_name = str(album_obj.get("artist") or "Unknown Artist").strip()
                 year_val = album_obj.get("year")
@@ -317,12 +319,53 @@ def _sync_worker(generation: int) -> None:
                     year = None
                 genre = str(album_obj.get("genre") or "").strip()
                 cover_art = str(album_obj.get("coverArt") or nav_album_id).strip()
+
+                norm_title = title.casefold().strip()
+                if norm_title and norm_title != "unknown album":
+                    remote_key = f"grp:{norm_title}|{year or 0}"
+                else:
+                    remote_key = nav_album_id
+
+                if remote_key not in grouped:
+                    grouped[remote_key] = {
+                        "remote_id": remote_key,
+                        "title": title,
+                        "artist": artist_name,
+                        "artists": {artist_name.casefold()},
+                        "year": year,
+                        "genre": genre,
+                        "cover_art": cover_art,
+                        "songs": list(songs),
+                    }
+                    group_order.append(remote_key)
+                else:
+                    entry = grouped[remote_key]
+                    entry["artists"].add(artist_name.casefold())
+                    if len(entry["artists"]) > 1:
+                        entry["artist"] = "Various Artists"
+                    if not entry["genre"] and genre:
+                        entry["genre"] = genre
+                    if not entry["cover_art"] and cover_art:
+                        entry["cover_art"] = cover_art
+                    entry["songs"].extend(songs)
+
+            for remote_key in group_order:
+                if generation != _sync_generation:
+                    return
+                entry = grouped[remote_key]
+                title = entry["title"]
+                artist_name = entry["artist"]
+                year = entry["year"]
+                genre = entry["genre"]
+                cover_art = entry["cover_art"]
+                songs = entry["songs"]
                 art_path = f"navidrome:{cover_art}" if cover_art else ""
+                seen_album_ids.add(remote_key)
 
                 artist_id = _get_or_create_artist(conn, artist_name)
                 existing_album = conn.execute(
                     "SELECT id FROM albums WHERE source = 'navidrome' AND remote_id = ?",
-                    (nav_album_id,),
+                    (remote_key,),
                 ).fetchone()
 
                 total_duration = 0.0
@@ -351,7 +394,7 @@ def _sync_worker(generation: int) -> None:
                             track_count, duration_sec, art_path, art_mtime, updated_at, source, remote_id
                         ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'navidrome', ?)
                         """,
-                        (title, artist_id, artist_id, year, genre, len(songs), total_duration, art_path, now, now, nav_album_id),
+                        (title, artist_id, artist_id, year, genre, len(songs), total_duration, art_path, now, now, remote_key),
                     )
                     db_album_id = int(cur.lastrowid)
 

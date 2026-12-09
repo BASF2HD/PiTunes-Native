@@ -650,6 +650,33 @@ QJsonObject subsonicJson(const QString &baseUrl, const QString &user, const QStr
     return sub;
 }
 
+QByteArray ensureNavidromeArtCached(const QString &cacheDir, int albumId, const QString &coverId,
+                                    const QString &navUrl, const QString &navUser, const QString &navPass,
+                                    int requestedSize) {
+    const bool wantMicro = requestedSize > 0 && requestedSize <= 96;
+    const QString microPath = QDir(cacheDir).filePath(QString("64/%1.jpg").arg(albumId));
+    const QString displayPath = QDir(cacheDir).filePath(QString("320/%1.jpg").arg(albumId));
+    const QString &preferredPath = wantMicro ? microPath : displayPath;
+    if (!cacheDir.isEmpty() && albumId > 0) {
+        QFile cached(preferredPath);
+        if (cached.size() > 0 && cached.size() <= 4 * 1024 * 1024 && cached.open(QIODevice::ReadOnly)) {
+            return cached.readAll();
+        }
+    }
+    if (coverId.isEmpty() || navUrl.isEmpty() || navUser.isEmpty() || navPass.isEmpty()) return {};
+    QString err;
+    const auto raw = httpGetBytes(
+        subsonicUrl(navUrl, navUser, navPass, "getCoverArt", {{"id", coverId}, {"size", "420"}}),
+        4 * 1024 * 1024, err);
+    if (raw.isEmpty() || cacheDir.isEmpty() || albumId <= 0) return raw;
+    QImage decoded;
+    if (!decoded.loadFromData(raw) || decoded.isNull()) return raw;
+    const QByteArray microBytes = saveJpegTier(decoded, 64, 82, microPath);
+    const QByteArray displayBytes = saveJpegTier(decoded, 320, 88, displayPath);
+    return wantMicro ? (microBytes.isEmpty() ? raw : microBytes)
+                     : (displayBytes.isEmpty() ? raw : displayBytes);
+}
+
 QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, const QString &user,
                              const QString &pass, const std::shared_ptr<std::atomic<bool>> &cancel) {
     QVector<QJsonObject> remoteAlbums;
@@ -671,18 +698,19 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
         offset += batch.size();
     }
 
-    Database db(indexPath);
-    if (!db.connection.isOpen() || !schema(db.connection)) return "Could not open the local music index.";
-
-    QSet<QString> seenFolders;
-    QSet<QString> seenFiles;
-    QSqlQuery upsertAlbum(db.connection), findAlbum(db.connection), upsertTrack(db.connection);
-    upsertAlbum.prepare("INSERT INTO albums(folder,title,artist,year,art) VALUES(?,?,?,?,?) "
-                        "ON CONFLICT(folder) DO UPDATE SET title=excluded.title,artist=excluded.artist,year=excluded.year,art=excluded.art");
-    findAlbum.prepare("SELECT id FROM albums WHERE folder=?");
-    upsertTrack.prepare("INSERT INTO tracks(file,album_id,title,artist,track,seconds,codec) VALUES(?,?,?,?,?,?,?) "
-                        "ON CONFLICT(file) DO UPDATE SET album_id=excluded.album_id,title=excluded.title,"
-                        "artist=excluded.artist,track=excluded.track,seconds=excluded.seconds,codec=excluded.codec");
+    // Group split soundtrack/compilation albums by (normalizedTitle, year) so multi-singer
+    // albums do not appear as duplicate per-song covers in CoverFlow.
+    struct GroupedAlbum {
+        QString folderKey;
+        QString title;
+        QString artist;
+        QSet<QString> artists;
+        int year = 0;
+        QString coverId;
+        QVector<QJsonObject> songs;
+    };
+    QVector<GroupedAlbum> groups;
+    QHash<QString, int> groupIdxByKey;
 
     for (const auto &summary : remoteAlbums) {
         if (cancel && cancel->load(std::memory_order_acquire)) return {};
@@ -698,38 +726,76 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
         else if (songsVal.isObject()) songs.append(songsVal.toObject());
         if (songs.isEmpty()) continue;
 
-        const QString folderKey = "navidrome:" + navAlbumId;
-        seenFolders.insert(folderKey);
         const QString title = textValue(albumObj["name"]).isEmpty()
             ? (textValue(albumObj["title"]).isEmpty() ? QString("Unknown album") : textValue(albumObj["title"]))
             : textValue(albumObj["name"]);
         const QString artist = textValue(albumObj["artist"]).isEmpty() ? QString("Unknown artist") : textValue(albumObj["artist"]);
         const int year = int(numberValue(albumObj["year"]));
         const QString coverId = textValue(albumObj["coverArt"]).isEmpty() ? navAlbumId : textValue(albumObj["coverArt"]);
-        const QString artRef = "navidrome:" + coverId;
+        const QString normTitle = title.toLower().trimmed();
+        const QString groupKey = (!normTitle.isEmpty() && normTitle != "unknown album")
+            ? QString("navidrome:grp:%1|%2").arg(normTitle).arg(year)
+            : QString("navidrome:%1").arg(navAlbumId);
 
+        auto it = groupIdxByKey.find(groupKey);
+        if (it == groupIdxByKey.end()) {
+            GroupedAlbum g;
+            g.folderKey = groupKey;
+            g.title = title;
+            g.artist = artist;
+            g.artists.insert(artist.toLower());
+            g.year = year;
+            g.coverId = coverId;
+            for (const auto &sv : songs) g.songs.append(sv.toObject());
+            groupIdxByKey.insert(groupKey, groups.size());
+            groups.append(std::move(g));
+        } else {
+            auto &g = groups[it.value()];
+            g.artists.insert(artist.toLower());
+            if (g.artists.size() > 1) g.artist = "Various Artists";
+            if (g.coverId.isEmpty() && !coverId.isEmpty()) g.coverId = coverId;
+            for (const auto &sv : songs) g.songs.append(sv.toObject());
+        }
+    }
+
+    Database db(indexPath);
+    if (!db.connection.isOpen() || !schema(db.connection)) return "Could not open the local music index.";
+
+    QSet<QString> seenFolders;
+    QSet<QString> seenFiles;
+    QSqlQuery upsertAlbum(db.connection), findAlbum(db.connection), upsertTrack(db.connection);
+    upsertAlbum.prepare("INSERT INTO albums(folder,title,artist,year,art) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(folder) DO UPDATE SET title=excluded.title,artist=excluded.artist,year=excluded.year,art=excluded.art");
+    findAlbum.prepare("SELECT id FROM albums WHERE folder=?");
+    upsertTrack.prepare("INSERT INTO tracks(file,album_id,title,artist,track,seconds,codec) VALUES(?,?,?,?,?,?,?) "
+                        "ON CONFLICT(file) DO UPDATE SET album_id=excluded.album_id,title=excluded.title,"
+                        "artist=excluded.artist,track=excluded.track,seconds=excluded.seconds,codec=excluded.codec");
+
+    for (const auto &g : groups) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return {};
+        seenFolders.insert(g.folderKey);
+        const QString artRef = "navidrome:" + g.coverId;
         if (!db.connection.transaction()) continue;
-        upsertAlbum.bindValue(0, folderKey);
-        upsertAlbum.bindValue(1, title);
-        upsertAlbum.bindValue(2, artist);
-        upsertAlbum.bindValue(3, year);
+        upsertAlbum.bindValue(0, g.folderKey);
+        upsertAlbum.bindValue(1, g.title);
+        upsertAlbum.bindValue(2, g.artist);
+        upsertAlbum.bindValue(3, g.year);
         upsertAlbum.bindValue(4, artRef);
         if (!upsertAlbum.exec()) { db.connection.rollback(); continue; }
-        findAlbum.bindValue(0, folderKey);
+        findAlbum.bindValue(0, g.folderKey);
         if (!findAlbum.exec() || !findAlbum.next()) { db.connection.rollback(); continue; }
         const int dbAlbumId = findAlbum.value(0).toInt();
         findAlbum.finish();
 
         int idx = 0;
-        for (const auto &sv : songs) {
+        for (const auto &songObj : g.songs) {
             ++idx;
-            const auto songObj = sv.toObject();
             const auto navSongId = textValue(songObj["id"]);
             if (navSongId.isEmpty()) continue;
             const QString fileKey = "navidrome:" + navSongId;
             seenFiles.insert(fileKey);
             const QString songTitle = textValue(songObj["title"]).isEmpty() ? QString("Unknown track") : textValue(songObj["title"]);
-            const QString songArtist = textValue(songObj["artist"]).isEmpty() ? artist : textValue(songObj["artist"]);
+            const QString songArtist = textValue(songObj["artist"]).isEmpty() ? g.artist : textValue(songObj["artist"]);
             const int trackNo = int(numberValue(songObj["track"], idx));
             const int secs = int(numberValue(songObj["duration"], 0));
             const QString codec = textValue(songObj["suffix"]).toLower();
@@ -1593,8 +1659,9 @@ void Backend::warmArtCache() {
     if (m_artCache.isEmpty() || !m_artWarmCancel) return;
     const QString index = m_index;
     const QString cacheDir = m_artCache;
+    const QString navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
     const auto cancel = m_artWarmCancel;
-    QtConcurrent::run([index, cacheDir, cancel] {
+    QtConcurrent::run([index, cacheDir, navUrl, navUser, navPass, cancel] {
         struct AlbumArtSource { int id; QString trackPath; QString folderArt; };
         QVector<AlbumArtSource> pending;
         {
@@ -1613,7 +1680,11 @@ void Backend::warmArtCache() {
         }
         for (const auto &item : pending) {
             if (cancel->load(std::memory_order_acquire)) break;
-            ensureArtCached(cacheDir, item.id, item.trackPath, item.folderArt, 320);
+            if (item.folderArt.startsWith("navidrome:")) {
+                ensureNavidromeArtCached(cacheDir, item.id, item.folderArt.mid(10), navUrl, navUser, navPass, 320);
+            } else {
+                ensureArtCached(cacheDir, item.id, item.trackPath, item.folderArt, 320);
+            }
         }
     });
 }
@@ -1698,6 +1769,9 @@ void Backend::startNavidromeSync() {
             m_navLastSync = QDateTime::currentSecsSinceEpoch();
             m_navError.clear();
             emit libraryChanged();
+#ifdef Q_OS_WIN
+            warmArtCache();
+#endif
         } else {
             m_navError = err;
         }
@@ -1922,25 +1996,8 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
         });
         const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
         watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize, navUrl, navUser, navPass] {
-            if (path.startsWith("navidrome:") && !navUrl.isEmpty() && !navUser.isEmpty() && !navPass.isEmpty()) {
-                const QString coverId = path.mid(10);
-                QString err;
-                const auto raw = httpGetBytes(
-                    subsonicUrl(navUrl, navUser, navPass, "getCoverArt", {{"id", coverId}, {"size", "420"}}),
-                    4 * 1024 * 1024, err);
-                if (!raw.isEmpty() && !cacheDir.isEmpty() && albumId > 0) {
-                    QImage decoded;
-                    if (decoded.loadFromData(raw) && !decoded.isNull()) {
-                        const bool wantMicro = reqSize > 0 && reqSize <= 96;
-                        const QString microPath = QDir(cacheDir).filePath(QString("64/%1.jpg").arg(albumId));
-                        const QString displayPath = QDir(cacheDir).filePath(QString("320/%1.jpg").arg(albumId));
-                        const QByteArray microBytes = saveJpegTier(decoded, 64, 82, microPath);
-                        const QByteArray displayBytes = saveJpegTier(decoded, 320, 88, displayPath);
-                        return wantMicro ? (microBytes.isEmpty() ? raw : microBytes)
-                                         : (displayBytes.isEmpty() ? raw : displayBytes);
-                    }
-                }
-                return raw;
+            if (path.startsWith("navidrome:")) {
+                return ensureNavidromeArtCached(cacheDir, albumId, path.mid(10), navUrl, navUser, navPass, reqSize);
             }
             return ensureArtCached(cacheDir, albumId, trackPath, path, reqSize);
         }));

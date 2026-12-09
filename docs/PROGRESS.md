@@ -905,3 +905,22 @@ Implemented the Windows-only engineering improvements from
 - **Local verification:** `tests/test_navidrome.py` and core Python library/playback
   suites passed (18/18 tests). Qt C++ compilation and `NativeTests` require
   GitHub Actions CI (no local Qt/C++ compiler on this host).
+- **Verified CI (`7da1cd2`):**
+  [Windows app run 48278261074](https://github.com/BASF2HD/PiTunes-Native/actions/runs/48278261074)
+  passed `x64` (Qt 6.7.3) and `x86` (Qt 5.15.2);
+  [Linux CI run 48278261204](https://github.com/BASF2HD/PiTunes-Native/actions/runs/48278261204)
+  passed `backend`, `amd64`, `i386`, `armhf`, and `arm64`;
+  [i386 disk image run 48279212476](https://github.com/BASF2HD/PiTunes-Native/actions/runs/48279212476)
+  succeeded.
+- **Follow-up polish after physical Windows testing:**
+  - Enabled `QFont::PreferFullHinting` and opaque `#12151d` page surfaces at
+    13 px body / 12 px tab sizes in `SettingsDialog.cpp` for sharp dialog text,
+    and set `QStyledItemDelegate` + explicit `:hover`/`:selected` padding on
+    `SettingsComboBox` to stop dropdown items shifting right on hover.
+  - Grouped multi-singer Navidrome albums by normalized `(title, year)` in both
+    `native/backend/Backend.cpp` and `backend/navidrome.py` (merging split
+    soundtrack entries into one CoverFlow album while preserving per-track
+    singers, covered by `tests/test_navidrome.py`).
+  - Pre-warmed the 2-tier persistent disk artwork cache (`64×64` + `320×320`)
+    for Navidrome albums in `Backend::warmArtCache()` right after sync so fast
+    scrolling uses cached micro-thumbnails just like the local library.

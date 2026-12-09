@@ -156,6 +156,56 @@ class NavidromeBackendTest(unittest.TestCase):
         self.assertEqual(after["total"], 1)
         self.assertEqual(after["albums"][0]["id"], str(local_id))
 
+    def test_multi_singer_soundtrack_merges_into_single_album_preserving_track_singers(self):
+        def fake_subsonic(base_url, username, password, endpoint, extra=None, timeout=15):
+            if endpoint == "ping":
+                return {"status": "ok", "serverVersion": "0.53.0", "type": "navidrome"}
+            if endpoint == "getAlbumList2":
+                offset = int((extra or {}).get("offset", 0))
+                if offset > 0:
+                    return {"status": "ok", "albumList2": {"album": []}}
+                return {
+                    "status": "ok",
+                    "albumList2": {
+                        "album": [
+                            {"id": "nav-1", "name": "Uyirodu Uyiraga", "artist": "Nandini Srikar", "year": 1998, "coverArt": "c-1"},
+                            {"id": "nav-2", "name": "Uyirodu Uyiraga", "artist": "Hariharan", "year": 1998, "coverArt": "c-2"},
+                        ]
+                    },
+                }
+            if endpoint == "getAlbum":
+                aid = (extra or {}).get("id")
+                if aid == "nav-1":
+                    return {
+                        "status": "ok",
+                        "album": {
+                            "id": "nav-1", "name": "Uyirodu Uyiraga", "artist": "Nandini Srikar", "year": 1998, "coverArt": "c-1",
+                            "song": [{"id": "s-1", "title": "Song One", "artist": "Nandini Srikar", "track": 1, "duration": 240}],
+                        },
+                    }
+                return {
+                    "status": "ok",
+                    "album": {
+                        "id": "nav-2", "name": "Uyirodu Uyiraga", "artist": "Hariharan", "year": 1998, "coverArt": "c-2",
+                        "song": [{"id": "s-2", "title": "Song Two", "artist": "Hariharan", "track": 2, "duration": 260}],
+                    },
+                }
+            raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+        with mock.patch.object(self.navidrome, "subsonic_request", side_effect=fake_subsonic):
+            st = self.navidrome.connect_server(
+                "http://127.0.0.1:4533/", "alice", "secret-pass", source_mode="navidrome", blocking_sync=True
+            )
+
+        self.assertEqual(st["albumCount"], 1)
+        self.assertEqual(st["trackCount"], 2)
+        albums = self.queries.list_albums(0, 50)
+        self.assertEqual(albums["total"], 1)
+        self.assertEqual(albums["albums"][0]["title"], "Uyirodu Uyiraga")
+        self.assertEqual(albums["albums"][0]["artist"], "Various Artists")
+        tracks = self.queries.album_tracks(int(albums["albums"][0]["id"]))["tracks"]
+        self.assertEqual([t["artist"] for t in tracks], ["Nandini Srikar", "Hariharan"])
+
     def test_mpd_add_uri_resolves_navidrome_tracks_to_loopback_proxy(self):
         import playback
 

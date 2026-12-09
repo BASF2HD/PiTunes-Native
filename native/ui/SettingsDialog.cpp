@@ -30,6 +30,7 @@
 #include <QDir>
 #include <QSpinBox>
 #include <QStandardItemModel>
+#include <QStyledItemDelegate>
 #include <QStyleOptionSpinBox>
 #include <QTabBar>
 #include <QTabWidget>
@@ -119,7 +120,9 @@ void chooseMusicFolder(ApiClient *api, QLineEdit *field, QWidget *parent) {
 
 class SettingsComboBox : public QComboBox {
 public:
-    SettingsComboBox(QTabBar *tabs, QWidget *parent) : QComboBox(parent), m_tabs(tabs) {}
+    SettingsComboBox(QTabBar *tabs, QWidget *parent) : QComboBox(parent), m_tabs(tabs) {
+        setItemDelegate(new QStyledItemDelegate(this));
+    }
 
     void showPopup() override {
         auto *popup = view()->window();
@@ -391,20 +394,27 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     setWindowFlags(windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setObjectName("applicationSettings");
+    {
+        QFont crispFont = font();
+        crispFont.setHintingPreference(QFont::PreferFullHinting);
+        crispFont.setStyleStrategy(QFont::PreferAntialias);
+        setFont(crispFont);
+    }
     setStyleSheet(
         "QDialog#applicationSettings { background: transparent; }"
-        "QFrame#settingsSurface { background: #12151d; border: 1px solid #343b49; border-radius: 6px; font-size: 12px; }"
-        "QWidget#settingsTitleBar, QLabel, QWidget#settingsPage { background: transparent; font-size: 12px; }"
-        "QLabel#settingsHeading { color: #f2f4fb; font-size: 13px; font-weight: 600; }"
+        "QFrame#settingsSurface { background: #12151d; border: 1px solid #343b49; border-radius: 6px; font-size: 13px; }"
+        "QWidget#settingsTitleBar, QLabel { background: transparent; font-size: 13px; }"
+        "QScrollArea, QWidget#settingsPage { background: #12151d; border: 0; font-size: 13px; }"
+        "QLabel#settingsHeading { color: #f2f4fb; font-size: 14px; font-weight: 600; }"
         "QTabWidget, QTabBar, QStackedWidget { background: transparent; border: 0; }"
-        "QTabWidget::pane { border: 0; background: transparent; }"
+        "QTabWidget::pane { border: 0; background: #12151d; }"
         "QTabBar::tab { color: #aeb6c6; background: transparent; border: 0; border-bottom: 2px solid transparent;"
-        "padding: 4px 8px; margin-right: 3px; font-size: 11px; }"
+        "padding: 5px 9px; margin-right: 3px; font-size: 12px; }"
         "QTabBar::tab:selected { color: white; border-bottom-color: #e0e3ee; }"
         "QTabBar::tab:hover:!selected { color: white; }"
         "QToolButton#settingsClose { background: #212734; border: 0; border-radius: 12px; }"
         "QToolButton#settingsClose:hover, QToolButton#settingsClose:focus { background: #414a5c; }"
-        "QLineEdit, QSpinBox, QComboBox, QPushButton { color: white; background: #202631; padding: 3px 5px; font-size: 12px; "
+        "QLineEdit, QSpinBox, QComboBox, QPushButton { color: white; background: #202631; padding: 3px 6px; font-size: 13px; "
         "border: 1px solid #404a5c; border-radius: 5px; }"
         "QSpinBox { padding-right: 24px; }"
         "QSpinBox::up-button, QSpinBox::down-button { subcontrol-origin: padding; width: 21px; border: 0; }"
@@ -413,10 +423,12 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         "QSpinBox::up-button:hover, QSpinBox::down-button:hover { background: #3a4559; }"
         "QSpinBox::up-arrow, QSpinBox::down-arrow { image: none; }"
         "QComboBox { combobox-popup: 0; }"
-        "QComboBox QAbstractItemView { color: #f4f5fa; background: #202631; border: 1px solid #404a5c; font-size: 12px;"
-        "selection-color: white; selection-background-color: #343d50; outline: 0; padding: 0; }"
-        "QComboBox QAbstractItemView::item { min-height: 22px; padding: 0 6px; }"
-        "QCheckBox { color: #f2f4fb; spacing: 7px; background: transparent; font-size: 12px; }"
+        "QComboBox QAbstractItemView { color: #f4f5fa; background: #202631; border: 1px solid #404a5c; font-size: 13px;"
+        "selection-color: white; selection-background-color: #343d50; outline: 0; padding: 0; show-decoration-selected: 1; }"
+        "QComboBox QAbstractItemView::item { min-height: 24px; padding: 0 8px; margin: 0; border: 0; }"
+        "QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected { "
+        "background: #343d50; color: white; padding: 0 8px; margin: 0; border: 0; }"
+        "QCheckBox { color: #f2f4fb; spacing: 7px; background: transparent; font-size: 13px; }"
         "QCheckBox::indicator { width: 16px; height: 16px; border: 1.5px solid #9aa6bf; border-radius: 3px; background: #1c2230; }"
         "QCheckBox::indicator:hover { border-color: #ffffff; }"
         "QCheckBox::indicator:checked { background: #e8edf8; border-color: #ffffff; }"
