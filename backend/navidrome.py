@@ -1,0 +1,552 @@
+import hashlib
+import json
+import os
+import secrets
+import threading
+import time
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlparse
+from urllib.request import Request, urlopen
+
+try:
+    from .library.db import get_connection, init_db
+    from .shared import CONFIG_DIR
+except ImportError:
+    from library.db import get_connection, init_db
+    from shared import CONFIG_DIR
+
+SUBSONIC_API_VERSION = "1.16.1"
+SUBSONIC_CLIENT_NAME = "PiTunes"
+MAX_ART_BYTES = 8 * 1024 * 1024
+VALID_SOURCE_MODES = ("all", "local", "navidrome")
+
+
+class NavidromeError(Exception):
+    def __init__(self, message: str, status: int = 502):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+_state_lock = threading.Lock()
+_sync_lock = threading.Lock()
+_runtime_state: dict[str, Any] = {
+    "connected": False,
+    "syncing": False,
+    "lastSync": 0,
+    "error": "",
+    "serverVersion": "",
+}
+_sync_generation = 0
+
+
+def config_path() -> Path:
+    base = Path(os.environ.get("PITUNES_CONFIG_DIR", str(CONFIG_DIR)))
+    return base / "navidrome.json"
+
+
+def normalize_server_url(raw_url: str) -> str:
+    value = str(raw_url or "").strip().rstrip("/")
+    if not value:
+        return ""
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise NavidromeError("Navidrome URL must start with http:// or https:// and include a host.", 400)
+    return value
+
+
+def normalize_source_mode(raw_mode: str) -> str:
+    mode = str(raw_mode or "all").strip().lower()
+    return mode if mode in VALID_SOURCE_MODES else "all"
+
+
+def load_config() -> dict[str, Any]:
+    path = config_path()
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {
+                    "url": str(data.get("url") or "").strip().rstrip("/"),
+                    "username": str(data.get("username") or "").strip(),
+                    "password": str(data.get("password") or ""),
+                    "source_mode": normalize_source_mode(data.get("source_mode") or "all"),
+                }
+    except Exception:
+        pass
+    return {"url": "", "username": "", "password": "", "source_mode": "all"}
+
+
+def save_config(cfg: dict[str, Any]) -> None:
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "url": str(cfg.get("url") or "").strip().rstrip("/"),
+        "username": str(cfg.get("username") or "").strip(),
+        "password": str(cfg.get("password") or ""),
+        "source_mode": normalize_source_mode(cfg.get("source_mode") or "all"),
+    }
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def get_source_mode() -> str:
+    return load_config().get("source_mode", "all")
+
+
+def set_source_mode(mode: str) -> dict[str, Any]:
+    normalized = normalize_source_mode(mode)
+    cfg = load_config()
+    cfg["source_mode"] = normalized
+    save_config(cfg)
+    return get_status()
+
+
+def _auth_params(username: str, password: str) -> dict[str, str]:
+    salt = secrets.token_hex(6)
+    token = hashlib.md5((password + salt).encode("utf-8")).hexdigest()
+    return {
+        "u": username,
+        "t": token,
+        "s": salt,
+        "v": SUBSONIC_API_VERSION,
+        "c": SUBSONIC_CLIENT_NAME,
+        "f": "json",
+    }
+
+
+def _build_url(base_url: str, endpoint: str, username: str, password: str, extra: dict[str, Any] | None = None) -> str:
+    params = _auth_params(username, password)
+    if extra:
+        for k, v in extra.items():
+            if v is not None and v != "":
+                params[str(k)] = str(v)
+    return f"{base_url.rstrip('/')}/rest/{endpoint.lstrip('/')}?{urlencode(params)}"
+
+
+def subsonic_request(
+    base_url: str,
+    username: str,
+    password: str,
+    endpoint: str,
+    extra: dict[str, Any] | None = None,
+    timeout: int = 15,
+) -> dict[str, Any]:
+    url = _build_url(base_url, endpoint, username, password, extra)
+    req = Request(url, headers={"User-Agent": "PiTunes-Native/1.0", "Accept": "application/json"})
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(16 * 1024 * 1024)
+    except HTTPError as exc:
+        raise NavidromeError(f"Navidrome server returned HTTP {exc.code}.", 502) from exc
+    except URLError as exc:
+        raise NavidromeError(f"Could not reach Navidrome server: {exc.reason}", 502) from exc
+    except Exception as exc:
+        raise NavidromeError(f"Navidrome request failed: {exc}", 502) from exc
+
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise NavidromeError("Navidrome returned an invalid JSON response.", 502) from exc
+
+    sub = payload.get("subsonic-response") if isinstance(payload, dict) else None
+    if not isinstance(sub, dict):
+        raise NavidromeError("Server did not return a valid Subsonic response.", 502)
+    if sub.get("status") != "ok":
+        err = sub.get("error") or {}
+        msg = err.get("message") or "Navidrome authentication or API error."
+        code = int(err.get("code") or 0)
+        raise NavidromeError(str(msg), 401 if code == 40 else 502)
+    return sub
+
+
+def ping(base_url: str, username: str, password: str) -> dict[str, Any]:
+    clean_url = normalize_server_url(base_url)
+    if not clean_url:
+        raise NavidromeError("Navidrome URL is required.", 400)
+    if not username:
+        raise NavidromeError("Username is required.", 400)
+    if not password:
+        raise NavidromeError("Password is required.", 400)
+    sub = subsonic_request(clean_url, username, password, "ping", timeout=10)
+    return {
+        "ok": True,
+        "serverVersion": str(sub.get("serverVersion") or sub.get("version") or ""),
+        "type": str(sub.get("type") or "navidrome"),
+    }
+
+
+def build_stream_url(song_id: str) -> str:
+    cfg = load_config()
+    if not cfg["url"] or not cfg["username"] or not cfg["password"]:
+        raise NavidromeError("Navidrome is not configured.", 503)
+    clean_id = str(song_id or "").strip()
+    if not clean_id:
+        raise NavidromeError("Song ID is required.", 400)
+    return _build_url(cfg["url"], "stream", cfg["username"], cfg["password"], {"id": clean_id})
+
+
+def fetch_cover_art(cover_art_id: str, size: int = 420) -> tuple[bytes, str] | None:
+    cfg = load_config()
+    if not cfg["url"] or not cfg["username"] or not cfg["password"]:
+        return None
+    clean_id = str(cover_art_id or "").strip()
+    if not clean_id:
+        return None
+    extra: dict[str, Any] = {"id": clean_id}
+    if size and int(size) > 0:
+        extra["size"] = str(int(size))
+    url = _build_url(cfg["url"], "getCoverArt", cfg["username"], cfg["password"], extra)
+    req = Request(url, headers={"User-Agent": "PiTunes-Native/1.0"})
+    try:
+        with urlopen(req, timeout=10) as resp:
+            content_type = resp.headers.get("Content-Type", "image/jpeg").split(";")[0].strip().lower()
+            data = resp.read(MAX_ART_BYTES + 1)
+            if not data or len(data) > MAX_ART_BYTES or not content_type.startswith("image/"):
+                return None
+            return data, content_type
+    except Exception:
+        return None
+
+
+def _get_or_create_artist(conn, name: str) -> int:
+    clean = str(name or "").strip() or "Unknown Artist"
+    row = conn.execute("SELECT id FROM artists WHERE name = ? COLLATE NOCASE", (clean,)).fetchone()
+    if row:
+        return int(row["id"])
+    cur = conn.execute("INSERT INTO artists(name, sort_name) VALUES (?, ?)", (clean, clean.casefold()))
+    return int(cur.lastrowid)
+
+
+def _rebuild_search_fts(conn) -> None:
+    conn.execute("DELETE FROM search_fts")
+    conn.execute(
+        """
+        INSERT INTO search_fts(album_title, artist_name, track_title, album_id)
+        SELECT a.title, COALESCE(ar.name, ''), COALESCE(t.title, ''), a.id
+        FROM albums a
+        LEFT JOIN artists ar ON ar.id = a.artist_id
+        LEFT JOIN tracks t ON t.album_id = a.id
+        """
+    )
+
+
+def _sync_worker(generation: int) -> None:
+    cfg = load_config()
+    if not cfg["url"] or not cfg["username"] or not cfg["password"]:
+        with _state_lock:
+            _runtime_state["syncing"] = False
+            _runtime_state["connected"] = False
+        return
+
+    with _sync_lock:
+        try:
+            init_db()
+            albums_remote: list[dict[str, Any]] = []
+            offset = 0
+            page_size = 500
+            while True:
+                if generation != _sync_generation:
+                    return
+                sub = subsonic_request(
+                    cfg["url"],
+                    cfg["username"],
+                    cfg["password"],
+                    "getAlbumList2",
+                    {"type": "alphabeticalByName", "size": page_size, "offset": offset},
+                    timeout=20,
+                )
+                batch = (sub.get("albumList2") or {}).get("album") or []
+                if isinstance(batch, dict):
+                    batch = [batch]
+                if not batch:
+                    break
+                albums_remote.extend(batch)
+                if len(batch) < page_size:
+                    break
+                offset += len(batch)
+
+            now = int(time.time())
+            conn = get_connection()
+            seen_album_ids: set[str] = set()
+            seen_track_files: set[str] = set()
+
+            for album_summary in albums_remote:
+                if generation != _sync_generation:
+                    return
+                nav_album_id = str(album_summary.get("id") or "").strip()
+                if not nav_album_id:
+                    continue
+                try:
+                    detail_sub = subsonic_request(
+                        cfg["url"],
+                        cfg["username"],
+                        cfg["password"],
+                        "getAlbum",
+                        {"id": nav_album_id},
+                        timeout=15,
+                    )
+                    album_obj = detail_sub.get("album") or album_summary
+                except Exception:
+                    album_obj = album_summary
+
+                songs = album_obj.get("song") or []
+                if isinstance(songs, dict):
+                    songs = [songs]
+                if not songs:
+                    continue
+
+                seen_album_ids.add(nav_album_id)
+                title = str(album_obj.get("name") or album_obj.get("title") or "Unknown Album").strip()
+                artist_name = str(album_obj.get("artist") or "Unknown Artist").strip()
+                year_val = album_obj.get("year")
+                try:
+                    year = int(year_val) if year_val not in (None, "", 0, "0") else None
+                except (TypeError, ValueError):
+                    year = None
+                genre = str(album_obj.get("genre") or "").strip()
+                cover_art = str(album_obj.get("coverArt") or nav_album_id).strip()
+                art_path = f"navidrome:{cover_art}" if cover_art else ""
+
+                artist_id = _get_or_create_artist(conn, artist_name)
+                existing_album = conn.execute(
+                    "SELECT id FROM albums WHERE source = 'navidrome' AND remote_id = ?",
+                    (nav_album_id,),
+                ).fetchone()
+
+                total_duration = 0.0
+                for s in songs:
+                    try:
+                        total_duration += float(s.get("duration") or 0)
+                    except (TypeError, ValueError):
+                        pass
+
+                if existing_album:
+                    db_album_id = int(existing_album["id"])
+                    conn.execute(
+                        """
+                        UPDATE albums
+                        SET title = ?, artist_id = ?, album_artist_id = ?, year = ?, genre = ?,
+                            track_count = ?, duration_sec = ?, art_path = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (title, artist_id, artist_id, year, genre, len(songs), total_duration, art_path, now, db_album_id),
+                    )
+                else:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO albums(
+                            title, artist_id, album_artist_id, year, genre, rating,
+                            track_count, duration_sec, art_path, art_mtime, updated_at, source, remote_id
+                        ) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'navidrome', ?)
+                        """,
+                        (title, artist_id, artist_id, year, genre, len(songs), total_duration, art_path, now, now, nav_album_id),
+                    )
+                    db_album_id = int(cur.lastrowid)
+
+                for idx, song in enumerate(songs, start=1):
+                    nav_song_id = str(song.get("id") or "").strip()
+                    if not nav_song_id:
+                        continue
+                    file_uri = f"navidrome:{nav_song_id}"
+                    seen_track_files.add(file_uri)
+                    track_title = str(song.get("title") or "Unknown Track").strip()
+                    track_artist = str(song.get("artist") or artist_name).strip()
+                    track_no = song.get("track")
+                    try:
+                        track_no = int(track_no) if track_no is not None else idx
+                    except (TypeError, ValueError):
+                        track_no = idx
+                    disc_no = song.get("discNumber")
+                    try:
+                        disc_no = int(disc_no) if disc_no is not None else 1
+                    except (TypeError, ValueError):
+                        disc_no = 1
+                    try:
+                        duration = float(song.get("duration") or 0)
+                    except (TypeError, ValueError):
+                        duration = 0.0
+                    try:
+                        file_size = int(song.get("size") or 0)
+                    except (TypeError, ValueError):
+                        file_size = 0
+
+                    conn.execute(
+                        """
+                        INSERT INTO tracks(
+                            album_id, file_path, title, artist, composer, track_number, disc_number,
+                            duration_sec, rating, mtime, file_size, source, remote_id
+                        ) VALUES (?, ?, ?, ?, '', ?, ?, ?, 0, ?, ?, 'navidrome', ?)
+                        ON CONFLICT(file_path) DO UPDATE SET
+                            album_id = excluded.album_id,
+                            title = excluded.title,
+                            artist = excluded.artist,
+                            track_number = excluded.track_number,
+                            disc_number = excluded.disc_number,
+                            duration_sec = excluded.duration_sec,
+                            mtime = excluded.mtime,
+                            file_size = excluded.file_size,
+                            source = 'navidrome',
+                            remote_id = excluded.remote_id
+                        """,
+                        (db_album_id, file_uri, track_title, track_artist, track_no, disc_no, duration, now, file_size, nav_song_id),
+                    )
+
+                conn.commit()
+
+            # Remove stale Navidrome rows that no longer exist on the server
+            existing_nav_tracks = conn.execute(
+                "SELECT file_path FROM tracks WHERE source = 'navidrome'"
+            ).fetchall()
+            for row in existing_nav_tracks:
+                if row["file_path"] not in seen_track_files:
+                    conn.execute("DELETE FROM tracks WHERE file_path = ?", (row["file_path"],))
+
+            existing_nav_albums = conn.execute(
+                "SELECT id, remote_id FROM albums WHERE source = 'navidrome'"
+            ).fetchall()
+            for row in existing_nav_albums:
+                if row["remote_id"] not in seen_album_ids:
+                    conn.execute("DELETE FROM albums WHERE id = ?", (row["id"],))
+
+            conn.execute(
+                "DELETE FROM artists WHERE id NOT IN (SELECT artist_id FROM albums WHERE artist_id IS NOT NULL)"
+            )
+            _rebuild_search_fts(conn)
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings(key, value, updated_at) VALUES ('library_revision', ?, ?)",
+                (str(now), now),
+            )
+            conn.commit()
+
+            with _state_lock:
+                _runtime_state["connected"] = True
+                _runtime_state["syncing"] = False
+                _runtime_state["lastSync"] = now
+                _runtime_state["error"] = ""
+        except Exception as exc:
+            msg = exc.message if isinstance(exc, NavidromeError) else str(exc)
+            with _state_lock:
+                _runtime_state["syncing"] = False
+                _runtime_state["error"] = msg
+
+
+def start_sync(blocking: bool = False) -> dict[str, Any]:
+    global _sync_generation
+    cfg = load_config()
+    if not cfg["url"] or not cfg["username"] or not cfg["password"]:
+        raise NavidromeError("Navidrome is not configured.", 400)
+    with _state_lock:
+        _sync_generation += 1
+        gen = _sync_generation
+        _runtime_state["syncing"] = True
+        _runtime_state["error"] = ""
+    if blocking:
+        _sync_worker(gen)
+    else:
+        thread = threading.Thread(target=_sync_worker, args=(gen,), daemon=True, name="pitunes-navidrome-sync")
+        thread.start()
+    return get_status()
+
+
+def connect_server(url: str, username: str, password: str = "", source_mode: str | None = None, blocking_sync: bool = False) -> dict[str, Any]:
+    cfg = load_config()
+    clean_url = normalize_server_url(url)
+    clean_user = str(username or "").strip()
+    effective_password = password if password else (cfg["password"] if cfg["url"] == clean_url and cfg["username"] == clean_user else "")
+    info = ping(clean_url, clean_user, effective_password)
+    cfg["url"] = clean_url
+    cfg["username"] = clean_user
+    cfg["password"] = effective_password
+    if source_mode is not None:
+        cfg["source_mode"] = normalize_source_mode(source_mode)
+    save_config(cfg)
+    with _state_lock:
+        _runtime_state["connected"] = True
+        _runtime_state["serverVersion"] = info.get("serverVersion", "")
+        _runtime_state["error"] = ""
+    start_sync(blocking=blocking_sync)
+    status = get_status()
+    status["message"] = "Connected to Navidrome. Syncing library…" if not blocking_sync else "Connected to Navidrome."
+    return status
+
+
+def disconnect_server() -> dict[str, Any]:
+    global _sync_generation
+    with _state_lock:
+        _sync_generation += 1
+        _runtime_state["connected"] = False
+        _runtime_state["syncing"] = False
+        _runtime_state["error"] = ""
+        _runtime_state["lastSync"] = 0
+        _runtime_state["serverVersion"] = ""
+
+    cfg = load_config()
+    cfg["url"] = ""
+    cfg["username"] = ""
+    cfg["password"] = ""
+    if cfg.get("source_mode") == "navidrome":
+        cfg["source_mode"] = "all"
+    save_config(cfg)
+
+    with _sync_lock:
+        init_db()
+        conn = get_connection()
+        conn.execute("DELETE FROM tracks WHERE source = 'navidrome'")
+        conn.execute("DELETE FROM albums WHERE source = 'navidrome'")
+        conn.execute(
+            "DELETE FROM artists WHERE id NOT IN (SELECT artist_id FROM albums WHERE artist_id IS NOT NULL)"
+        )
+        _rebuild_search_fts(conn)
+        now = int(time.time())
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings(key, value, updated_at) VALUES ('library_revision', ?, ?)",
+            (str(now), now),
+        )
+        conn.commit()
+
+    status = get_status()
+    status["message"] = "Disconnected from Navidrome."
+    return status
+
+
+def get_status() -> dict[str, Any]:
+    cfg = load_config()
+    configured = bool(cfg["url"] and cfg["username"] and cfg["password"])
+    album_cnt = 0
+    track_cnt = 0
+    try:
+        init_db()
+        conn = get_connection()
+        album_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM albums WHERE source = 'navidrome'").fetchone()["c"])
+        track_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM tracks WHERE source = 'navidrome'").fetchone()["c"])
+    except Exception:
+        pass
+    with _state_lock:
+        state = dict(_runtime_state)
+    return {
+        "ok": True,
+        "configured": configured,
+        "connected": bool(configured and (state["connected"] or album_cnt > 0)),
+        "syncing": bool(state["syncing"]),
+        "url": cfg["url"],
+        "username": cfg["username"],
+        "hasPassword": bool(cfg["password"]),
+        "sourceMode": cfg["source_mode"],
+        "albumCount": album_cnt,
+        "trackCount": track_cnt,
+        "lastSync": int(state["lastSync"] or 0),
+        "serverVersion": state.get("serverVersion", ""),
+        "error": state.get("error", ""),
+    }

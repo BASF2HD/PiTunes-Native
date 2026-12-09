@@ -26,6 +26,7 @@
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPainter>
+#include <QPainterPath>
 #include <QStandardItemModel>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -117,6 +118,53 @@ protected:
         const QRect iconRect((width() - sz.width()) / 2, (height() - sz.height()) / 2, sz.width(), sz.height());
         icon().paint(&painter, iconRect, Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled);
     }
+};
+
+class AlbumRailButton : public QToolButton {
+public:
+    AlbumRailButton(bool roundRight, QWidget *parent = nullptr)
+        : QToolButton(parent), m_roundRight(roundRight) {
+        setFocusPolicy(Qt::TabFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF bounds(rect());
+        const qreal r = qMin(bounds.height() * 0.5, bounds.width());
+        QPainterPath pill;
+        if (m_roundRight) {
+            pill.moveTo(bounds.left(), bounds.top());
+            pill.lineTo(bounds.right() - r, bounds.top());
+            pill.arcTo(QRectF(bounds.right() - 2.0 * r, bounds.top(), 2.0 * r, bounds.height()), 90.0, -180.0);
+            pill.lineTo(bounds.left(), bounds.bottom());
+            pill.closeSubpath();
+        } else {
+            pill.moveTo(bounds.right(), bounds.top());
+            pill.lineTo(bounds.left() + r, bounds.top());
+            pill.arcTo(QRectF(bounds.left(), bounds.top(), 2.0 * r, bounds.height()), 90.0, 180.0);
+            pill.lineTo(bounds.right(), bounds.bottom());
+            pill.closeSubpath();
+        }
+        const bool pressed = isDown();
+        const bool hovered = underMouse();
+        const bool focused = hasFocus();
+        if (pressed) {
+            painter.fillPath(pill, QColor(235, 242, 255, 145));
+        } else if (hovered) {
+            painter.fillPath(pill, QColor(230, 235, 248, 68));
+        } else if (focused) {
+            painter.fillPath(pill, QColor(230, 235, 248, 45));
+        }
+        const QSize sz = iconSize();
+        const int nudge = pressed ? (m_roundRight ? 1 : -1) : 0;
+        const QRect iconRect((width() - sz.width()) / 2 + nudge, (height() - sz.height()) / 2, sz.width(), sz.height());
+        icon().paint(&painter, iconRect, Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled);
+    }
+
+private:
+    bool m_roundRight = false;
 };
 
 class PositionSlider : public QSlider {
@@ -396,22 +444,24 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     albumRail->setStyleSheet(
         "QFrame#albumRail { border: 1px solid rgba(225, 232, 245, 68); border-radius: 8px; background:"
         "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(255,255,255,44),"
-        "stop:0.48 rgba(255,255,255,13),stop:1 rgba(255,255,255,28)); }"
-        "QToolButton { border: 0; padding: 0; margin: 0; background: transparent; border-radius: 0; }"
-        "QToolButton#albumBack { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }"
-        "QToolButton#albumForward { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }"
-        "QToolButton:hover, QToolButton:focus { background: rgba(230,235,248,60); border: 0; }");
+        "stop:0.48 rgba(255,255,255,13),stop:1 rgba(255,255,255,28)); }");
     albumRail->setFixedHeight(16);
     auto *rail = new QHBoxLayout(albumRail);
-    rail->setContentsMargins(1, 1, 1, 1);
-    rail->setSpacing(2);
-    auto *coverBack = iconButton(PlayerIcon::Left, "Previous album", 25);
+    rail->setContentsMargins(0, 0, 0, 0);
+    rail->setSpacing(0);
+    auto *coverBack = new AlbumRailButton(false, albumRail);
     coverBack->setObjectName("albumBack");
-    coverBack->setFixedHeight(14);
+    coverBack->setIcon(playerIcon(PlayerIcon::Left));
+    coverBack->setAccessibleName("Previous album");
+    coverBack->setToolTip("Previous album");
+    coverBack->setFixedSize(25, 14);
     coverBack->setIconSize(QSize(12, 12));
-    auto *coverForward = iconButton(PlayerIcon::Right, "Next album", 25);
+    auto *coverForward = new AlbumRailButton(true, albumRail);
     coverForward->setObjectName("albumForward");
-    coverForward->setFixedHeight(14);
+    coverForward->setIcon(playerIcon(PlayerIcon::Right));
+    coverForward->setAccessibleName("Next album");
+    coverForward->setToolTip("Next album");
+    coverForward->setFixedSize(25, 14);
     coverForward->setIconSize(QSize(12, 12));
     m_albumStrip = new AlbumStrip(albumRail);
     m_albumStrip->setRange(0, 0);
@@ -594,6 +644,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         m_library->reload();
 #endif
         refreshPlayer();
+        refreshNavidromeStatus();
         m_poll.start();
     }
     m_flow->setFocus();
@@ -661,8 +712,8 @@ void MainWindow::restoreWindowsSession() {
         browseAlbums(m_albumScope, m_albumSort);
     }
 }
-void MainWindow::reloadStandaloneLibrary() {
-    if (!m_api->isStandalone()) return;
+void MainWindow::reloadCurrentShelf() {
+    if (m_demo) return;
     if (m_activeBrowse == "Artists") browseArtistShelf();
     else if (m_activeBrowse == "Songs") browseSongs();
     else if (m_activeBrowse == "Playlists") browsePlaylistShelf();
@@ -671,6 +722,21 @@ void MainWindow::reloadStandaloneLibrary() {
         selectBrowseTab("Albums");
         browseAlbums(m_albumScope, m_albumSort);
     }
+}
+void MainWindow::reloadStandaloneLibrary() {
+    if (!m_api->isStandalone()) return;
+    refreshNavidromeStatus();
+    reloadCurrentShelf();
+}
+void MainWindow::refreshNavidromeStatus() {
+    if (m_demo || !m_api) return;
+    QPointer<MainWindow> guard(this);
+    m_api->get("/api/navidrome/status", [this, guard](QJsonObject o, QString err) {
+        if (!guard || !err.isEmpty()) return;
+        m_navidromeConfigured = boolValue(o["configured"]);
+        const auto mode = textValue(o["sourceMode"]);
+        if (mode == "all" || mode == "local" || mode == "navidrome") m_librarySource = mode;
+    }, 8000);
 }
 
 void MainWindow::setMessage(const QString &message) {
@@ -734,6 +800,32 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         m_albumScope = scope;
         browseAlbums(scope, m_albumSort);
     });
+    auto *sourceSep = albums->addSeparator();
+    auto *sourceLabel = new QLabel("Source", albums);
+    sourceLabel->setObjectName("menuHeading");
+    auto *sourceHeading = new QWidgetAction(albums);
+    sourceHeading->setDefaultWidget(sourceLabel);
+    albums->addAction(sourceHeading);
+    auto *sourceGroup = new QActionGroup(albums);
+    QVector<QPair<QString, QAction *>> sourceActions;
+    for (const auto &item : QVector<QPair<QString, QString>>{
+             {"All sources", "all"}, {"Local library", "local"}, {"Navidrome", "navidrome"}}) {
+        auto *act = albums->addAction(item.first);
+        sourceGroup->addAction(act);
+        act->setCheckable(true);
+        act->setChecked(item.second == m_librarySource);
+        connect(act, &QAction::triggered, this, [this, mode = item.second] {
+            if (m_demo || mode == m_librarySource) return;
+            m_librarySource = mode;
+            QPointer<MainWindow> guard(this);
+            m_api->post("/api/navidrome/source", {{"sourceMode", mode}}, [this, guard](QJsonObject, QString err) {
+                if (!guard) return;
+                if (!err.isEmpty()) { setMessage(err); return; }
+                reloadCurrentShelf();
+            });
+        });
+        sourceActions.append({item.second, act});
+    }
     heading(albums, "Sort by");
     auto albumSorts = sorts;
     albumSorts.append(QPair<QString, QString>{"Artist (A–Z)", "artist"});
@@ -743,7 +835,14 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
     });
     auto *count = albums->addAction(QString());
     count->setEnabled(false);
-    connect(albums, &QMenu::aboutToShow, this, [this, count] {
+    connect(albums, &QMenu::aboutToShow, this, [this, count, sourceSep, sourceHeading, sourceActions] {
+        const bool showSource = !m_demo && m_navidromeConfigured;
+        sourceSep->setVisible(showSource);
+        sourceHeading->setVisible(showSource);
+        for (const auto &entry : sourceActions) {
+            entry.second->setVisible(showSource);
+            if (showSource) entry.second->setChecked(entry.first == m_librarySource);
+        }
         const bool countMatches = !m_searchResults && m_library->filter() == m_albumScope;
         count->setVisible(countMatches);
         if (countMatches) {
@@ -828,6 +927,10 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
             preferences.setValue("native/captionTitleSize", sizes.title);
             preferences.setValue("native/captionArtistSize", sizes.artist);
             preferences.setValue("native/captionAlbumSize", sizes.album);
+        });
+        connect(dialog, &SettingsDialog::librarySourceChanged, this, [this] {
+            refreshNavidromeStatus();
+            reloadCurrentShelf();
         });
         connect(dialog, &QDialog::finished, this, [this] { QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback); });
         dialog->open();
@@ -1490,6 +1593,10 @@ void MainWindow::showCollection(QString title, QString path, QString key, QStrin
             auto *item = new QStandardItem(name); item->setEditable(false); item->setSizeHint(QSize(200, 40));
             item->setData(filterPrefix == "playlist:" ? textValue(row["id"]) : name, Qt::UserRole); model->appendRow(item);
         }
+        connect(dialog, &SettingsDialog::librarySourceChanged, this, [this] {
+            refreshNavidromeStatus();
+            reloadCurrentShelf();
+        });
         connect(dialog, &QDialog::finished, this, [this] { QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback); });
         connect(list, &QListView::activated, dialog, [this, model, filterPrefix, sort, dialog](const QModelIndex &i) {
             const auto value = model->item(i.row())->data(Qt::UserRole).toString(); dialog->accept();

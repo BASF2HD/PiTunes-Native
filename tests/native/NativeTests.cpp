@@ -382,26 +382,26 @@ private slots:
         dialog.open();
         auto *tabs = dialog.findChild<QTabWidget *>();
         QVERIFY(tabs);
-        QCOMPARE(tabs->count(), 6);
-        for (const int row : {1, 2, 3, 4, 5, 0}) {
+        QCOMPARE(tabs->count(), 7);
+        for (const int row : {1, 2, 3, 4, 5, 6, 0}) {
             QTest::mouseClick(tabs->tabBar(), Qt::LeftButton, Qt::NoModifier, tabs->tabBar()->tabRect(row).center());
             QCOMPARE(tabs->currentIndex(), row);
             QVERIFY(tabs->widget(row)->isVisible());
         }
-        tabs->setCurrentIndex(2);
+        tabs->setCurrentIndex(3);
         QTRY_VERIFY(dialog.findChild<QComboBox *>("applianceAudioRoute"));
         auto *routes = dialog.findChild<QComboBox *>("applianceAudioRoute");
         QTRY_COMPARE(routes->count(), 2);
         routes->showPopup();
         auto *popup = routes->view()->window();
         QVERIFY(popup->isVisible());
-        const auto global = tabs->tabBar()->mapToGlobal(tabs->tabBar()->tabRect(3).center());
+        const auto global = tabs->tabBar()->mapToGlobal(tabs->tabBar()->tabRect(4).center());
         const auto local = popup->mapFromGlobal(global);
         QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
         QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
         QCoreApplication::sendEvent(popup, &press);
         QCoreApplication::sendEvent(popup, &release);
-        QCOMPARE(tabs->currentIndex(), 3);
+        QCOMPARE(tabs->currentIndex(), 4);
         QVERIFY(!popup->isVisible());
     }
     void windowsAudioShowsDacAvailabilityAndMixerCapabilities() {
@@ -423,7 +423,7 @@ private slots:
         ApiClient api(server.url());
         SettingsDialog dialog(&api, {});
         dialog.open();
-        dialog.findChild<QTabWidget *>()->setCurrentIndex(2);
+        dialog.findChild<QTabWidget *>()->setCurrentIndex(3);
         QTRY_VERIFY(dialog.findChild<QComboBox *>("applianceAudioDevice"));
         auto *devices = dialog.findChild<QComboBox *>("applianceAudioDevice");
         auto *mixer = dialog.findChild<QComboBox *>("audioMixer");
@@ -472,7 +472,7 @@ private slots:
         auto *keyboard = dialog.findChild<TouchKeyboard *>("settingsKeyboard");
         QVERIFY(tabs && keyboard);
         QVERIFY(!keyboard->isVisible());
-        for (const int page : {1, 3, 4}) {
+        for (const int page : {1, 2, 4, 5}) {
             tabs->setCurrentIndex(page);
             auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
             QVERIFY(scroll);
@@ -1811,6 +1811,82 @@ private slots:
         QSettings().remove("windows/session");
     }
 #endif
+    void albumRailButtonsFillRadiusAndShowPressFeedback() {
+        MainWindow window(QUrl("http://127.0.0.1:1"), true);
+        window.resize(920, 560);
+        window.show();
+        auto *rail = window.findChild<QFrame *>("albumRail");
+        auto *back = window.findChild<QToolButton *>("albumBack");
+        auto *forward = window.findChild<QToolButton *>("albumForward");
+        QVERIFY(rail && back && forward);
+        QCOMPARE(rail->layout()->contentsMargins(), QMargins(0, 0, 0, 0));
+        QCOMPARE(back->height(), 14);
+        QCOMPARE(forward->height(), 14);
+        const QImage idle = forward->grab().toImage();
+        forward->setDown(true);
+        const QImage pressed = forward->grab().toImage();
+        forward->setDown(false);
+        QVERIFY(idle != pressed);
+    }
+
+    void navidromeTabConnectsAndSwitchesSourceWithoutRestart() {
+        HttpFixture server;
+        QJsonObject connectPayload;
+        QJsonObject sourcePayload;
+        bool disconnected = false;
+        server.respond = [&](const QByteArray &req) {
+            if (req.startsWith("GET /api/navidrome/status ")) {
+                return HttpFixture::Response{R"({"ok":true,"configured":false,"connected":false,"syncing":false,"url":"","username":"","hasPassword":false,"sourceMode":"all","albumCount":0,"trackCount":0})"};
+            }
+            if (req.startsWith("POST /api/navidrome/connect ")) {
+                connectPayload = QJsonDocument::fromJson(req.mid(req.indexOf("\r\n\r\n") + 4)).object();
+                return HttpFixture::Response{R"({"ok":true,"configured":true,"connected":true,"syncing":false,"url":"http://127.0.0.1:4533","username":"alice","hasPassword":true,"sourceMode":"all","albumCount":4,"trackCount":42,"message":"Connected to Navidrome."})"};
+            }
+            if (req.startsWith("POST /api/navidrome/source ")) {
+                sourcePayload = QJsonDocument::fromJson(req.mid(req.indexOf("\r\n\r\n") + 4)).object();
+                return HttpFixture::Response{R"({"ok":true,"configured":true,"connected":true,"syncing":false,"url":"http://127.0.0.1:4533","username":"alice","hasPassword":true,"sourceMode":"navidrome","albumCount":4,"trackCount":42,"message":"Showing Navidrome library."})"};
+            }
+            if (req.startsWith("POST /api/navidrome/disconnect ")) {
+                disconnected = true;
+                return HttpFixture::Response{R"({"ok":true,"configured":false,"connected":false,"syncing":false,"url":"","username":"","hasPassword":false,"sourceMode":"all","albumCount":0,"trackCount":0,"message":"Disconnected from Navidrome."})"};
+            }
+            return HttpFixture::Response{"{}"};
+        };
+        ApiClient api(server.url());
+        SettingsDialog dialog(&api, {});
+        int sourceChanges = 0;
+        connect(&dialog, &SettingsDialog::librarySourceChanged, [&] { ++sourceChanges; });
+        dialog.open();
+        auto *tabs = dialog.findChild<QTabWidget *>();
+        QVERIFY(tabs);
+        QCOMPARE(tabs->tabText(2), QString("Navidrome"));
+        tabs->setCurrentIndex(2);
+        auto *urlEdit = dialog.findChild<QLineEdit *>("navidromeUrl");
+        auto *userEdit = dialog.findChild<QLineEdit *>("navidromeUsername");
+        auto *passEdit = dialog.findChild<QLineEdit *>("navidromePassword");
+        auto *sourceCombo = dialog.findChild<QComboBox *>("navidromeSourceMode");
+        auto *connectBtn = dialog.findChild<QPushButton *>("navidromeConnect");
+        auto *disconnectBtn = dialog.findChild<QPushButton *>("navidromeDisconnect");
+        QVERIFY(urlEdit && userEdit && passEdit && sourceCombo && connectBtn && disconnectBtn);
+        urlEdit->setText("http://127.0.0.1:4533");
+        userEdit->setText("alice");
+        passEdit->setText("secret");
+        connectBtn->click();
+        QTRY_COMPARE(connectPayload["url"].toString(), QString("http://127.0.0.1:4533"));
+        QCOMPARE(connectPayload["username"].toString(), QString("alice"));
+        QCOMPARE(connectPayload["password"].toString(), QString("secret"));
+        QTRY_VERIFY(sourceChanges >= 1);
+        QVERIFY(passEdit->text().isEmpty());
+        const int navIdx = sourceCombo->findData("navidrome");
+        QVERIFY(navIdx >= 0);
+        sourceCombo->setCurrentIndex(navIdx);
+        emit sourceCombo->activated(navIdx);
+        QTRY_COMPARE(sourcePayload["sourceMode"].toString(), QString("navidrome"));
+        QTRY_VERIFY(sourceChanges >= 2);
+        disconnectBtn->click();
+        QTRY_VERIFY(disconnected);
+        QTRY_VERIFY(sourceChanges >= 3);
+    }
 };
 QTEST_MAIN(NativeTests)
 #include "NativeTests.moc"

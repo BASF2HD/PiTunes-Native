@@ -647,6 +647,164 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             api->post("/api/library/rebuild-cache", {}, result, 90000);
     });
 
+    auto *navidrome = page("Navidrome");
+    auto *navDesc = new QLabel("Enter your Navidrome server URL and login (Subsonic / OpenSubsonic API). "
+                               "Local and Navidrome libraries unify in CoverFlow.");
+    navDesc->setWordWrap(true);
+    navidrome->addRow(navDesc);
+    auto *navStatus = new QLabel("Checking Navidrome status…");
+    navStatus->setObjectName("navidromeStatus");
+    navStatus->setWordWrap(true);
+    navidrome->addRow(navStatus);
+    auto *navUrl = field(navidrome, "Navidrome URL");
+    navUrl->setObjectName("navidromeUrl");
+    navUrl->setPlaceholderText("http://192.168.1.10:4533");
+    auto *navUser = field(navidrome, "Username");
+    navUser->setObjectName("navidromeUsername");
+    auto *navPassRow = new QHBoxLayout;
+    auto *navPass = new QLineEdit;
+    navPass->setObjectName("navidromePassword");
+    navPass->setEchoMode(QLineEdit::Password);
+    keyboard->watch(navPass);
+    auto *togglePass = new QPushButton("Show", this);
+    togglePass->setMinimumHeight(28);
+    togglePass->setCheckable(true);
+    connect(togglePass, &QPushButton::toggled, navPass, [navPass, togglePass](bool visible) {
+        navPass->setEchoMode(visible ? QLineEdit::Normal : QLineEdit::Password);
+        togglePass->setText(visible ? "Hide" : "Show");
+    });
+    navPassRow->addWidget(navPass, 1);
+    navPassRow->addWidget(togglePass);
+    navidrome->addRow("Password", navPassRow);
+    auto *navSource = comboBox(navidrome);
+    navSource->setObjectName("navidromeSourceMode");
+    navSource->addItem("Unified (Local + Navidrome)", "all");
+    navSource->addItem("Local library only", "local");
+    navSource->addItem("Navidrome only", "navidrome");
+    navidrome->addRow("Library source", navSource);
+    auto *navActions = new QHBoxLayout;
+    navidrome->addRow(navActions);
+    auto *navSyncPoll = new QTimer(this);
+    navSyncPoll->setInterval(1200);
+    auto *navConnectBtn = new QPushButton("Connect", this);
+    navConnectBtn->setObjectName("navidromeConnect");
+    navConnectBtn->setMinimumHeight(30);
+    auto *navSyncBtn = new QPushButton("Sync now", this);
+    navSyncBtn->setObjectName("navidromeSync");
+    navSyncBtn->setMinimumHeight(30);
+    auto *navDisconnectBtn = new QPushButton("Disconnect", this);
+    navDisconnectBtn->setObjectName("navidromeDisconnect");
+    navDisconnectBtn->setMinimumHeight(30);
+    navActions->addWidget(navConnectBtn);
+    navActions->addWidget(navSyncBtn);
+    navActions->addWidget(navDisconnectBtn);
+    navActions->addStretch();
+
+    const auto applyNavStatus = [guard, navUrl, navUser, navPass, navSource, navStatus, navSyncBtn, navDisconnectBtn, navSyncPoll, this](const QJsonObject &o, bool populateFields) {
+        if (!guard) return;
+        const bool configured = boolValue(o["configured"]);
+        const bool connected = boolValue(o["connected"]);
+        const bool syncing = boolValue(o["syncing"]);
+        const bool hasPassword = boolValue(o["hasPassword"]);
+        const int albums = int(numberValue(o["albumCount"]));
+        const int tracks = int(numberValue(o["trackCount"]));
+        const auto err = textValue(o["error"]);
+        const auto version = textValue(o["serverVersion"]);
+        if (populateFields) {
+            navUrl->setText(textValue(o["url"]));
+            navUser->setText(textValue(o["username"]));
+            navPass->setPlaceholderText(hasPassword ? "(saved — leave blank to keep)" : "");
+            const QSignalBlocker block(navSource);
+            const int idx = navSource->findData(textValue(o["sourceMode"]).isEmpty() ? QString("all") : textValue(o["sourceMode"]));
+            if (idx >= 0) navSource->setCurrentIndex(idx);
+        }
+        navSyncBtn->setEnabled(configured && !syncing);
+        navDisconnectBtn->setEnabled(configured);
+        QString text;
+        if (syncing) {
+            text = QString("Syncing Navidrome library… (%1 albums, %2 tracks so far)").arg(albums).arg(tracks);
+            if (!navSyncPoll->isActive()) navSyncPoll->start();
+        } else {
+            if (navSyncPoll->isActive()) {
+                navSyncPoll->stop();
+                emit librarySourceChanged();
+            }
+            if (!configured) {
+                text = "Not connected. Local library playback remains available offline.";
+            } else if (!err.isEmpty()) {
+                text = "Navidrome error: " + err;
+            } else if (connected) {
+                text = QString("Connected%1 · %2 albums · %3 tracks")
+                    .arg(version.isEmpty() ? QString() : (" (" + version + ")"))
+                    .arg(albums).arg(tracks);
+            } else {
+                text = "Configured · Offline or awaiting sync.";
+            }
+        }
+        navStatus->setText(text);
+    };
+
+    const auto refreshNavStatus = [api, guard, applyNavStatus, navStatus](bool populateFields) {
+        api->get("/api/navidrome/status", [guard, applyNavStatus, navStatus, populateFields](QJsonObject o, QString err) {
+            if (!guard) return;
+            if (!err.isEmpty()) { navStatus->setText(err); return; }
+            applyNavStatus(o, populateFields);
+        }, 15000);
+    };
+    connect(navSyncPoll, &QTimer::timeout, this, [refreshNavStatus] { refreshNavStatus(false); });
+    connect(navSource, QOverload<int>::of(&QComboBox::activated), this, [=](int index) {
+        const auto mode = navSource->itemData(index).toString();
+        api->post("/api/navidrome/source", {{"sourceMode", mode}}, [guard, applyNavStatus, result, this](QJsonObject o, QString err) {
+            if (!guard) return;
+            result(o, err);
+            if (err.isEmpty()) {
+                applyNavStatus(o, false);
+                emit librarySourceChanged();
+            }
+        });
+    });
+    connect(navConnectBtn, &QPushButton::clicked, this, [=] {
+        navConnectBtn->setEnabled(false);
+        navStatus->setText("Connecting to Navidrome…");
+        keyboard->hide();
+        QJsonObject payload{
+            {"url", navUrl->text().trimmed()},
+            {"username", navUser->text().trimmed()},
+            {"password", navPass->text()},
+            {"sourceMode", navSource->currentData().toString()}
+        };
+        api->post("/api/navidrome/connect", payload, [guard, navConnectBtn, navPass, applyNavStatus, result, this](QJsonObject o, QString err) {
+            if (!guard) return;
+            navConnectBtn->setEnabled(true);
+            result(o, err);
+            if (err.isEmpty()) {
+                navPass->clear();
+                navPass->setPlaceholderText("(saved — leave blank to keep)");
+                applyNavStatus(o, false);
+                emit librarySourceChanged();
+            }
+        }, 30000);
+    });
+    connect(navSyncBtn, &QPushButton::clicked, this, [=] {
+        api->post("/api/navidrome/sync", {}, [guard, applyNavStatus, result](QJsonObject o, QString err) {
+            if (!guard) return;
+            result(o, err);
+            if (err.isEmpty()) applyNavStatus(o, false);
+        }, 30000);
+    });
+    connect(navDisconnectBtn, &QPushButton::clicked, this, [=] {
+        api->post("/api/navidrome/disconnect", {}, [guard, navPass, applyNavStatus, result, this](QJsonObject o, QString err) {
+            if (!guard) return;
+            result(o, err);
+            if (err.isEmpty()) {
+                navPass->clear();
+                applyNavStatus(o, true);
+                emit librarySourceChanged();
+            }
+        }, 30000);
+    });
+    refreshNavStatus(true);
+
     auto *audio = page("Audio");
     const auto setupApplianceAudio = [=](bool preview) {
         if (preview) {

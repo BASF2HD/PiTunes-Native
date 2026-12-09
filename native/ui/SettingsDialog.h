@@ -17,6 +17,7 @@ signals:
     void animationModeChanged(AnimationMode mode);
     void animationFrameRateChanged(int fps);
     void captionFontSizesChanged(PiTunes::CaptionFontSizes sizes);
+    void librarySourceChanged();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;

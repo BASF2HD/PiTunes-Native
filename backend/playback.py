@@ -77,6 +77,11 @@ def pitunes_stream_url(uri: str, listen_port: int) -> str:
     return f"http://127.0.0.1:{listen_port}/api/stream?file={quote(_normalize_uri(uri))}"
 
 
+def navidrome_stream_url(uri: str, listen_port: int) -> str:
+    song_id = _normalize_uri(uri)[len("navidrome:"):].strip()
+    return f"http://127.0.0.1:{listen_port}/api/navidrome/stream?id={quote(song_id)}"
+
+
 def _music_root() -> Path:
     try:
         settings = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
@@ -120,6 +125,12 @@ def mpd_add_uri(uri: str, *, listen_port: int = 8080, position: int | None = Non
     uri = _normalize_uri(uri)
     if not uri:
         raise ApiError(400, "MPD queue entry is empty")
+
+    if uri.startswith("navidrome:"):
+        stream_uri = navidrome_stream_url(uri, listen_port)
+        command = "add " + mpd_quote(stream_uri) if position is None else f"addid {mpd_quote(stream_uri)} {position}"
+        mpd.command(command)
+        return stream_uri
 
     if uri.startswith("http://") or uri.startswith("https://"):
         command = "add " + mpd_quote(uri) if position is None else f"addid {mpd_quote(uri)} {position}"

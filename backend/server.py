@@ -43,6 +43,11 @@ from library import radio_browser as lib_radio_browser
 from library import ui_context as lib_ui_context
 
 try:
+    import navidrome as lib_navidrome
+except ImportError:
+    lib_navidrome = None  # type: ignore
+
+try:
     from library import system as lib_system
 except ImportError:
     lib_system = None
@@ -187,7 +192,7 @@ def collect_values(entries, key):
 
 def as_track(entry):
     file_uri = first_value(entry.get("file"))
-    file_uri = pitunes_stream_file(file_uri) or file_uri
+    file_uri = pitunes_stream_file(file_uri) or navidrome_stream_file(file_uri) or file_uri
     title = first_value(entry.get("Title")) or first_value(entry.get("Name")) or Path(file_uri).stem
     track_artist = first_value(entry.get("Artist")) or ""
     singer = first_value(entry.get("Singer")) or ""
@@ -200,8 +205,11 @@ def as_track(entry):
     if use_library() and file_uri:
         try:
             row = lib_queries.get_connection().execute(
-                "SELECT album_id, albums.title AS album_title, albums.year AS album_year FROM tracks "
+                "SELECT tracks.title AS track_title, tracks.artist AS track_artist, tracks.duration_sec, "
+                "tracks.track_number, tracks.album_id, albums.title AS album_title, albums.year AS album_year, "
+                "ar.name AS artist_name FROM tracks "
                 "LEFT JOIN albums ON albums.id = tracks.album_id "
+                "LEFT JOIN artists ar ON ar.id = albums.artist_id "
                 "WHERE tracks.file_path = ? LIMIT 1",
                 (file_uri,),
             ).fetchone()
@@ -210,6 +218,17 @@ def as_track(entry):
                 if row["album_title"]:
                     album = row["album_title"]
                 year = year or str(row["album_year"] or "")
+                if row["track_title"] and (not first_value(entry.get("Title")) or file_uri.startswith("navidrome:")):
+                    title = row["track_title"]
+                if row["track_artist"] and not track_artist:
+                    track_artist = row["track_artist"]
+                    artist = track_artist
+                elif row["artist_name"] and artist == "Unknown artist":
+                    artist = row["artist_name"]
+                if duration <= 0 and row["duration_sec"]:
+                    duration = float(row["duration_sec"])
+                if not track and row["track_number"]:
+                    track = str(row["track_number"])
         except Exception:
             pass
     payload = {
@@ -474,9 +493,26 @@ def compat_starred_tracks():
 
 def _is_radio_stream_uri(uri: str) -> bool:
     value = str(uri or "").strip().lower()
-    if pitunes_stream_file(value):
+    if pitunes_stream_file(value) or navidrome_stream_file(value):
         return False
     return value.startswith("http://") or value.startswith("https://")
+
+
+def navidrome_stream_file(uri: str) -> str:
+    value = str(uri or "").strip()
+    if not value:
+        return ""
+    try:
+        parsed = urlparse(value)
+    except Exception:
+        return ""
+    if parsed.path != "/api/navidrome/stream":
+        return ""
+    host = (parsed.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost"):
+        return ""
+    song_id = first_value(parse_qs(parsed.query).get("id"))
+    return f"navidrome:{song_id}" if song_id else ""
 
 
 def pitunes_stream_file(uri: str) -> str:
@@ -1484,6 +1520,16 @@ def get_art_file(query):
             album_title = item.get("title", "") or album_title
             album_artist = item.get("albumArtist") or item.get("artist") or ""
         art_source = lib_queries.album_art_source(int(album_id))
+        if art_source and str(art_source).startswith("navidrome:") and lib_navidrome:
+            cover_id = str(art_source)[len("navidrome:"):].strip()
+            fetched = lib_navidrome.fetch_cover_art(cover_id, size=max_px)
+            if fetched:
+                raw_bytes, ctype = fetched
+                ext = ".png" if "png" in ctype else ".jpg"
+                ART_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                target = ART_CACHE_DIR / f"{album_cache_key or cache_key('nav:' + cover_id)}-{max_px}{ext}"
+                target.write_bytes(raw_bytes)
+                return target
         if art_source:
             candidate = Path(art_source)
             if candidate.is_absolute() and candidate.is_file():
@@ -2018,6 +2064,45 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
 
+    def proxy_navidrome_stream(self, query):
+        if not lib_navidrome:
+            raise ApiError(503, "Navidrome support is unavailable.")
+        song_id = first_value(query.get("id"))
+        if not song_id:
+            raise ApiError(400, "id is required")
+        try:
+            upstream_url = lib_navidrome.build_stream_url(song_id)
+        except lib_navidrome.NavidromeError as exc:
+            raise ApiError(exc.status, exc.message) from exc
+        from urllib.request import Request, urlopen
+        from urllib.error import HTTPError, URLError
+
+        headers = {"User-Agent": "PiTunes-Native/1.0"}
+        range_hdr = self.headers.get("Range")
+        if range_hdr:
+            headers["Range"] = range_hdr
+        req = Request(upstream_url, headers=headers)
+        try:
+            with urlopen(req, timeout=20) as resp:
+                self.send_response(resp.status)
+                for h in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                    val = resp.headers.get(h)
+                    if val:
+                        self.send_header(h, val)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                while True:
+                    chunk = resp.read(64 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except HTTPError as exc:
+            raise ApiError(exc.code, f"Navidrome stream error (HTTP {exc.code})") from exc
+        except URLError as exc:
+            raise ApiError(502, f"Navidrome stream unreachable: {exc.reason}") from exc
+        except BrokenPipeError:
+            pass
+
     def do_GET(self):
         try:
             parsed = urlparse(self.path)
@@ -2109,6 +2194,10 @@ class Handler(BaseHTTPRequestHandler):
                 renderer = first_value(query.get("renderer"))
                 cache_control = "no-cache, must-revalidate" if renderer in ("airplay", "bluetooth") else "max-age=86400"
                 self.send_file(art_path, cache_control=cache_control)
+            elif parsed.path == "/api/navidrome/status":
+                self.send_json(lib_navidrome.get_status() if lib_navidrome else {"ok": False, "configured": False})
+            elif parsed.path == "/api/navidrome/stream":
+                self.proxy_navidrome_stream(query)
             elif parsed.path == "/api/stream":
                 self.send_media_file(audio_stream_file(query))
             elif parsed.path == "/api/health":
@@ -2164,6 +2253,37 @@ class Handler(BaseHTTPRequestHandler):
                 if not hotspot_stop:
                     raise ApiError(503, "Hotspot not available on this host")
                 self.send_json(hotspot_stop())
+            elif parsed.path == "/api/navidrome/connect":
+                if not lib_navidrome:
+                    raise ApiError(503, "Navidrome support is unavailable.")
+                body = post_json(self)
+                try:
+                    self.send_json(
+                        lib_navidrome.connect_server(
+                            first_value(body.get("url")),
+                            first_value(body.get("username")),
+                            str(body.get("password") or ""),
+                            body.get("sourceMode"),
+                        )
+                    )
+                except lib_navidrome.NavidromeError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
+            elif parsed.path == "/api/navidrome/disconnect":
+                if not lib_navidrome:
+                    raise ApiError(503, "Navidrome support is unavailable.")
+                self.send_json(lib_navidrome.disconnect_server())
+            elif parsed.path == "/api/navidrome/sync":
+                if not lib_navidrome:
+                    raise ApiError(503, "Navidrome support is unavailable.")
+                try:
+                    self.send_json(lib_navidrome.start_sync())
+                except lib_navidrome.NavidromeError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
+            elif parsed.path == "/api/navidrome/source":
+                if not lib_navidrome:
+                    raise ApiError(503, "Navidrome support is unavailable.")
+                body = post_json(self)
+                self.send_json(lib_navidrome.set_source_mode(first_value(body.get("sourceMode") or body.get("source") or "all")))
             elif parsed.path == "/api/storage/network/configure":
                 if not network_storage_configure:
                     raise ApiError(503, "Network storage is not available on this host")

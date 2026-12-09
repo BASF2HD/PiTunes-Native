@@ -3,7 +3,7 @@ import sqlite3
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _local = threading.local()
 _init_lock = threading.Lock()
@@ -62,6 +62,22 @@ def _migrate_schema(conn, current: int) -> None:
             pass
         conn.execute("PRAGMA user_version = 5")
         conn.commit()
+        current = 5
+    if current < 6:
+        for statement in (
+            "ALTER TABLE albums ADD COLUMN source TEXT NOT NULL DEFAULT 'local'",
+            "ALTER TABLE albums ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE tracks ADD COLUMN source TEXT NOT NULL DEFAULT 'local'",
+            "ALTER TABLE tracks ADD COLUMN remote_id TEXT NOT NULL DEFAULT ''",
+            "CREATE INDEX IF NOT EXISTS idx_albums_source ON albums(source)",
+            "CREATE INDEX IF NOT EXISTS idx_tracks_source ON tracks(source)",
+        ):
+            try:
+                conn.execute(statement)
+            except Exception:
+                pass
+        conn.execute("PRAGMA user_version = 6")
+        conn.commit()
 
 
 def init_db() -> None:
@@ -90,7 +106,9 @@ def init_db() -> None:
                     duration_sec REAL NOT NULL DEFAULT 0,
                     art_path TEXT,
                     art_mtime INTEGER,
-                    updated_at INTEGER NOT NULL DEFAULT 0
+                    updated_at INTEGER NOT NULL DEFAULT 0,
+                    source TEXT NOT NULL DEFAULT 'local',
+                    remote_id TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS tracks (
@@ -105,7 +123,9 @@ def init_db() -> None:
                     duration_sec REAL NOT NULL DEFAULT 0,
                     rating INTEGER NOT NULL DEFAULT 0,
                     mtime INTEGER NOT NULL,
-                    file_size INTEGER NOT NULL
+                    file_size INTEGER NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'local',
+                    remote_id TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS scan_runs (
@@ -128,8 +148,10 @@ def init_db() -> None:
                 CREATE INDEX IF NOT EXISTS idx_albums_artist ON albums(artist_id);
                 CREATE INDEX IF NOT EXISTS idx_albums_title ON albums(title COLLATE NOCASE);
                 CREATE INDEX IF NOT EXISTS idx_albums_year ON albums(year);
+                CREATE INDEX IF NOT EXISTS idx_albums_source ON albums(source);
                 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id);
                 CREATE INDEX IF NOT EXISTS idx_tracks_path ON tracks(file_path);
+                CREATE INDEX IF NOT EXISTS idx_tracks_source ON tracks(source);
 
                 CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
                     album_title,

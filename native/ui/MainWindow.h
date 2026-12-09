@@ -56,6 +56,8 @@ private:
     void watchBrowsePopup(QMenu *menu);
     void placeOverlays();
     void refreshFavourites();
+    void refreshNavidromeStatus();
+    void reloadCurrentShelf();
     void updateFavouriteHearts();
     void syncCaptionHeart();
     QPair<QString, bool> captionFavouriteSubject() const;
@@ -98,6 +100,8 @@ private:
     QString m_activeBrowse = "Albums";
     QString m_artistFilter;
     QString m_albumScope, m_albumSort = "year-desc";
+    QString m_librarySource = "all";
+    bool m_navidromeConfigured = false;
     QString m_songScope = "all", m_songSort, m_artistSort = "year-desc", m_playlistSort;
     bool m_songGroupByAlbum = false;
     QJsonObject m_activeRadioStation;

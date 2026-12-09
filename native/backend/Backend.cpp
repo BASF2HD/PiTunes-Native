@@ -3,6 +3,8 @@
 
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoop>
@@ -92,7 +94,8 @@ bool schema(QSqlDatabase &db) {
         q.exec("CREATE TABLE IF NOT EXISTS favourites (kind TEXT, id TEXT, PRIMARY KEY(kind,id))") &&
         q.exec("CREATE TABLE IF NOT EXISTS playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL)") &&
         q.exec("CREATE TABLE IF NOT EXISTS playlist_items (playlist TEXT, file TEXT, PRIMARY KEY(playlist,file))") &&
-        q.exec("CREATE TABLE IF NOT EXISTS radio_stations (id TEXT PRIMARY KEY, url TEXT UNIQUE, info BLOB NOT NULL)");
+        q.exec("CREATE TABLE IF NOT EXISTS radio_stations (id TEXT PRIMARY KEY, url TEXT UNIQUE, info BLOB NOT NULL)") &&
+        q.exec("CREATE TABLE IF NOT EXISTS navidrome_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
 }
 
 QString tagValue(const TagLib::String &str) {
@@ -104,7 +107,7 @@ QString scanLibrary(const QString &index, const QString &root) {
     Database db(index);
     if (!db.connection.isOpen() || !schema(db.connection) || !db.connection.transaction()) return "Could not open the local music index.";
     QSqlQuery remove(db.connection);
-    if (!remove.exec("DELETE FROM tracks")) return remove.lastError().text();
+    if (!remove.exec("DELETE FROM tracks WHERE file NOT LIKE 'navidrome:%'")) return remove.lastError().text();
     QSqlQuery album(db.connection), albumId(db.connection), track(db.connection);
     album.prepare("INSERT INTO albums(folder,title,artist,year,art) VALUES(?,?,?,?,?) "
                   "ON CONFLICT(folder) DO UPDATE SET title=excluded.title,artist=excluded.artist,year=excluded.year,art=excluded.art");
@@ -547,6 +550,228 @@ QByteArray winHttpGet(QUrl current, int maxBytes, bool sameOriginRedirect, QStri
     return {};
 }
 #endif
+
+QByteArray httpGetBytes(const QUrl &url, int maxBytes, QString &outError) {
+#ifdef Q_OS_WIN
+    return winHttpGet(url, maxBytes, false, outError);
+#else
+    QNetworkAccessManager mgr;
+    QNetworkRequest req(url);
+    req.setRawHeader("User-Agent", "PiTunes-Native/1.0");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setMaximumRedirectsAllowed(3);
+    auto *reply = mgr.get(req);
+    reply->setReadBufferSize(maxBytes + 1);
+    QByteArray data;
+    QEventLoop loop;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    timeout.setInterval(15000);
+    QObject::connect(&timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+    QObject::connect(reply, &QNetworkReply::readyRead, reply, [&] {
+        data.append(reply->read(maxBytes + 1 - data.size()));
+        if (data.size() > maxBytes) reply->abort();
+    });
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    timeout.start();
+    loop.exec();
+    timeout.stop();
+    if (reply->error() != QNetworkReply::NoError) {
+        outError = reply->errorString().isEmpty() ? QString("Network request failed.") : reply->errorString();
+        reply->deleteLater();
+        return {};
+    }
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    reply->deleteLater();
+    if (status < 200 || status >= 300) {
+        outError = QString("HTTP error %1.").arg(status);
+        return {};
+    }
+    if (data.size() > maxBytes) {
+        outError = "Response exceeded maximum size.";
+        return {};
+    }
+    outError.clear();
+    return data;
+#endif
+}
+
+QString normalizeNavidromeUrl(const QString &raw) {
+    QString trimmed = raw.trimmed();
+    while (trimmed.endsWith('/')) trimmed.chop(1);
+    if (trimmed.isEmpty()) return {};
+    const QUrl parsed(trimmed);
+    if ((parsed.scheme() != "http" && parsed.scheme() != "https") || parsed.host().isEmpty()) return {};
+    return trimmed;
+}
+
+QString normalizeSourceMode(const QString &raw) {
+    const auto mode = raw.trimmed().toLower();
+    if (mode == "local" || mode == "navidrome") return mode;
+    return "all";
+}
+
+QUrl subsonicUrl(const QString &baseUrl, const QString &user, const QString &pass,
+                 const QString &endpoint, const QVector<QPair<QString, QString>> &extra = {}) {
+    const QString salt = QUuid::createUuid().toString(QUuid::Id128).left(12);
+    const QString token = QString::fromLatin1(
+        QCryptographicHash::hash((pass + salt).toUtf8(), QCryptographicHash::Md5).toHex());
+    QUrl url(baseUrl + "/rest/" + endpoint);
+    QUrlQuery q;
+    q.addQueryItem("u", user);
+    q.addQueryItem("t", token);
+    q.addQueryItem("s", salt);
+    q.addQueryItem("v", "1.16.1");
+    q.addQueryItem("c", "PiTunes");
+    q.addQueryItem("f", "json");
+    for (const auto &pair : extra) {
+        if (!pair.second.isEmpty()) q.addQueryItem(pair.first, pair.second);
+    }
+    url.setQuery(q);
+    return url;
+}
+
+QJsonObject subsonicJson(const QString &baseUrl, const QString &user, const QString &pass,
+                         const QString &endpoint, const QVector<QPair<QString, QString>> &extra,
+                         QString &outError) {
+    const auto bytes = httpGetBytes(subsonicUrl(baseUrl, user, pass, endpoint, extra), 16 * 1024 * 1024, outError);
+    if (!outError.isEmpty()) return {};
+    const auto doc = QJsonDocument::fromJson(bytes);
+    const auto sub = doc.object().value("subsonic-response").toObject();
+    if (sub.isEmpty()) {
+        outError = "Server did not return a valid Subsonic response.";
+        return {};
+    }
+    if (sub.value("status").toString() != "ok") {
+        const auto msg = sub.value("error").toObject().value("message").toString();
+        outError = msg.isEmpty() ? QString("Navidrome authentication or API error.") : msg;
+        return {};
+    }
+    return sub;
+}
+
+QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, const QString &user,
+                             const QString &pass, const std::shared_ptr<std::atomic<bool>> &cancel) {
+    QVector<QJsonObject> remoteAlbums;
+    int offset = 0;
+    constexpr int pageSize = 500;
+    for (;;) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return {};
+        QString err;
+        const auto sub = subsonicJson(baseUrl, user, pass, "getAlbumList2",
+            {{"type", "alphabeticalByName"}, {"size", QString::number(pageSize)}, {"offset", QString::number(offset)}}, err);
+        if (!err.isEmpty()) return err;
+        const auto listVal = sub.value("albumList2").toObject().value("album");
+        QJsonArray batch;
+        if (listVal.isArray()) batch = listVal.toArray();
+        else if (listVal.isObject()) batch.append(listVal.toObject());
+        if (batch.isEmpty()) break;
+        for (const auto &v : batch) remoteAlbums.append(v.toObject());
+        if (batch.size() < pageSize) break;
+        offset += batch.size();
+    }
+
+    Database db(indexPath);
+    if (!db.connection.isOpen() || !schema(db.connection)) return "Could not open the local music index.";
+
+    QSet<QString> seenFolders;
+    QSet<QString> seenFiles;
+    QSqlQuery upsertAlbum(db.connection), findAlbum(db.connection), upsertTrack(db.connection);
+    upsertAlbum.prepare("INSERT INTO albums(folder,title,artist,year,art) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(folder) DO UPDATE SET title=excluded.title,artist=excluded.artist,year=excluded.year,art=excluded.art");
+    findAlbum.prepare("SELECT id FROM albums WHERE folder=?");
+    upsertTrack.prepare("INSERT INTO tracks(file,album_id,title,artist,track,seconds,codec) VALUES(?,?,?,?,?,?,?) "
+                        "ON CONFLICT(file) DO UPDATE SET album_id=excluded.album_id,title=excluded.title,"
+                        "artist=excluded.artist,track=excluded.track,seconds=excluded.seconds,codec=excluded.codec");
+
+    for (const auto &summary : remoteAlbums) {
+        if (cancel && cancel->load(std::memory_order_acquire)) return {};
+        const auto navAlbumId = textValue(summary["id"]);
+        if (navAlbumId.isEmpty()) continue;
+        QString detailErr;
+        const auto detailSub = subsonicJson(baseUrl, user, pass, "getAlbum", {{"id", navAlbumId}}, detailErr);
+        const auto albumObj = detailErr.isEmpty() && detailSub.value("album").isObject()
+            ? detailSub.value("album").toObject() : summary;
+        const auto songsVal = albumObj.value("song");
+        QJsonArray songs;
+        if (songsVal.isArray()) songs = songsVal.toArray();
+        else if (songsVal.isObject()) songs.append(songsVal.toObject());
+        if (songs.isEmpty()) continue;
+
+        const QString folderKey = "navidrome:" + navAlbumId;
+        seenFolders.insert(folderKey);
+        const QString title = textValue(albumObj["name"]).isEmpty()
+            ? (textValue(albumObj["title"]).isEmpty() ? QString("Unknown album") : textValue(albumObj["title"]))
+            : textValue(albumObj["name"]);
+        const QString artist = textValue(albumObj["artist"]).isEmpty() ? QString("Unknown artist") : textValue(albumObj["artist"]);
+        const int year = int(numberValue(albumObj["year"]));
+        const QString coverId = textValue(albumObj["coverArt"]).isEmpty() ? navAlbumId : textValue(albumObj["coverArt"]);
+        const QString artRef = "navidrome:" + coverId;
+
+        if (!db.connection.transaction()) continue;
+        upsertAlbum.bindValue(0, folderKey);
+        upsertAlbum.bindValue(1, title);
+        upsertAlbum.bindValue(2, artist);
+        upsertAlbum.bindValue(3, year);
+        upsertAlbum.bindValue(4, artRef);
+        if (!upsertAlbum.exec()) { db.connection.rollback(); continue; }
+        findAlbum.bindValue(0, folderKey);
+        if (!findAlbum.exec() || !findAlbum.next()) { db.connection.rollback(); continue; }
+        const int dbAlbumId = findAlbum.value(0).toInt();
+        findAlbum.finish();
+
+        int idx = 0;
+        for (const auto &sv : songs) {
+            ++idx;
+            const auto songObj = sv.toObject();
+            const auto navSongId = textValue(songObj["id"]);
+            if (navSongId.isEmpty()) continue;
+            const QString fileKey = "navidrome:" + navSongId;
+            seenFiles.insert(fileKey);
+            const QString songTitle = textValue(songObj["title"]).isEmpty() ? QString("Unknown track") : textValue(songObj["title"]);
+            const QString songArtist = textValue(songObj["artist"]).isEmpty() ? artist : textValue(songObj["artist"]);
+            const int trackNo = int(numberValue(songObj["track"], idx));
+            const int secs = int(numberValue(songObj["duration"], 0));
+            const QString codec = textValue(songObj["suffix"]).toLower();
+            upsertTrack.bindValue(0, fileKey);
+            upsertTrack.bindValue(1, dbAlbumId);
+            upsertTrack.bindValue(2, songTitle);
+            upsertTrack.bindValue(3, songArtist);
+            upsertTrack.bindValue(4, trackNo);
+            upsertTrack.bindValue(5, secs);
+            upsertTrack.bindValue(6, codec.isEmpty() ? QString("mp3") : codec);
+            upsertTrack.exec();
+        }
+        db.connection.commit();
+    }
+
+    if (db.connection.transaction()) {
+        QSqlQuery existingTracks(db.connection), delTrack(db.connection);
+        delTrack.prepare("DELETE FROM tracks WHERE file=?");
+        if (existingTracks.exec("SELECT file FROM tracks WHERE file LIKE 'navidrome:%'")) {
+            while (existingTracks.next()) {
+                const auto f = existingTracks.value(0).toString();
+                if (!seenFiles.contains(f)) {
+                    delTrack.bindValue(0, f);
+                    delTrack.exec();
+                }
+            }
+        }
+        QSqlQuery existingAlbums(db.connection), delAlbum(db.connection);
+        delAlbum.prepare("DELETE FROM albums WHERE folder=?");
+        if (existingAlbums.exec("SELECT folder FROM albums WHERE folder LIKE 'navidrome:%'")) {
+            while (existingAlbums.next()) {
+                const auto fld = existingAlbums.value(0).toString();
+                if (!seenFolders.contains(fld)) {
+                    delAlbum.bindValue(0, fld);
+                    delAlbum.exec();
+                }
+            }
+        }
+        db.connection.commit();
+    }
+    return {};
+}
 
 QByteArray formatRadioSearchPayload(const QByteArray &raw, int limit, QString &errorOut) {
     const auto result = QJsonDocument::fromJson(raw);
@@ -1283,10 +1508,12 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
 #endif
     }
     m_artWarmCancel = std::make_shared<std::atomic<bool>>(false);
+    m_navSyncCancel = std::make_shared<std::atomic<bool>>(false);
     {
         Database db(m_index);
         if (db.connection.isOpen()) schema(db.connection);
     }
+    loadNavidromeConfig();
     m_finishPlayback.setInterval(100);
     connect(&m_finishPlayback, &QTimer::timeout, this, [this] {
         if (m_data->radio && !m_data->haveDevice) {
@@ -1323,11 +1550,16 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
         else stop();
     });
     QTimer::singleShot(0, this, &Backend::scan);
+    if (!m_navUrl.isEmpty() && !m_navUser.isEmpty() && !m_navPass.isEmpty()) {
+        QTimer::singleShot(250, this, &Backend::startNavidromeSync);
+    }
 }
 
 Backend::~Backend() {
     if (m_artWarmCancel) m_artWarmCancel->store(true, std::memory_order_release);
+    if (m_navSyncCancel) m_navSyncCancel->store(true, std::memory_order_release);
     stop();
+    if (!m_navTempAudioFile.isEmpty()) QFile::remove(m_navTempAudioFile);
 #ifdef Q_OS_WIN
     if (m_data->mfStarted && mf().shutdown) mf().shutdown();
 #endif
@@ -1386,7 +1618,150 @@ void Backend::warmArtCache() {
     });
 }
 
+void Backend::loadNavidromeConfig() {
+    Database db(m_index);
+    if (!db.connection.isOpen()) return;
+    QSqlQuery q(db.connection);
+    if (!q.exec("SELECT key, value FROM navidrome_config")) return;
+    while (q.next()) {
+        const auto k = q.value(0).toString();
+        const auto v = q.value(1).toString();
+        if (k == "url") m_navUrl = v;
+        else if (k == "username") m_navUser = v;
+        else if (k == "password") m_navPass = v;
+        else if (k == "source_mode") m_navSourceMode = normalizeSourceMode(v);
+    }
+}
+
+void Backend::saveNavidromeConfig() {
+    Database db(m_index);
+    if (!db.connection.isOpen() || !schema(db.connection)) return;
+    QSqlQuery q(db.connection);
+    q.prepare("INSERT OR REPLACE INTO navidrome_config(key, value) VALUES(?, ?)");
+    const QVector<QPair<QString, QString>> entries{
+        {"url", m_navUrl}, {"username", m_navUser}, {"password", m_navPass}, {"source_mode", m_navSourceMode}
+    };
+    for (const auto &entry : entries) {
+        q.bindValue(0, entry.first);
+        q.bindValue(1, entry.second);
+        q.exec();
+    }
+}
+
+QJsonObject Backend::navidromeStatus() const {
+    int albumCount = 0, trackCount = 0;
+    {
+        Database db(m_index);
+        if (db.connection.isOpen()) {
+            QSqlQuery q(db.connection);
+            if (q.exec("SELECT COUNT(*) FROM albums WHERE folder LIKE 'navidrome:%'") && q.next())
+                albumCount = q.value(0).toInt();
+            if (q.exec("SELECT COUNT(*) FROM tracks WHERE file LIKE 'navidrome:%'") && q.next())
+                trackCount = q.value(0).toInt();
+        }
+    }
+    const bool configured = !m_navUrl.isEmpty() && !m_navUser.isEmpty() && !m_navPass.isEmpty();
+    return {
+        {"ok", true},
+        {"configured", configured},
+        {"connected", configured && (m_navConnected || albumCount > 0)},
+        {"syncing", m_navSyncing},
+        {"url", m_navUrl},
+        {"username", m_navUser},
+        {"hasPassword", !m_navPass.isEmpty()},
+        {"sourceMode", m_navSourceMode},
+        {"albumCount", albumCount},
+        {"trackCount", trackCount},
+        {"lastSync", m_navLastSync},
+        {"serverVersion", m_navServerVersion},
+        {"error", m_navError}
+    };
+}
+
+void Backend::startNavidromeSync() {
+    if (m_navSyncing || m_navUrl.isEmpty() || m_navUser.isEmpty() || m_navPass.isEmpty()) return;
+    m_navSyncing = true;
+    m_navError.clear();
+    if (m_navSyncCancel) m_navSyncCancel->store(true, std::memory_order_release);
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    m_navSyncCancel = cancel;
+    const auto index = m_index;
+    const auto url = m_navUrl, user = m_navUser, pass = m_navPass;
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, cancel] {
+        const auto err = watcher->result();
+        watcher->deleteLater();
+        if (cancel != m_navSyncCancel) return;
+        m_navSyncing = false;
+        if (err.isEmpty()) {
+            m_navConnected = true;
+            m_navLastSync = QDateTime::currentSecsSinceEpoch();
+            m_navError.clear();
+            emit libraryChanged();
+        } else {
+            m_navError = err;
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([index, url, user, pass, cancel] {
+        return syncNavidromeLibrary(index, url, user, pass, cancel);
+    }));
+}
+
 void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, ApiClient::BytesCallback callback) {
+    if (mutation && url.path() == "/api/navidrome/connect") {
+        const auto obj = QJsonDocument::fromJson(body).object();
+        const QString cleanUrl = normalizeNavidromeUrl(obj["url"].toString());
+        const QString cleanUser = obj["username"].toString().trimmed();
+        const QString rawPass = obj["password"].toString();
+        const QString effectivePass = !rawPass.isEmpty()
+            ? rawPass
+            : (cleanUrl == m_navUrl && cleanUser == m_navUser ? m_navPass : QString());
+        const QString requestedMode = obj.contains("sourceMode")
+            ? normalizeSourceMode(obj["sourceMode"].toString()) : m_navSourceMode;
+        if (cleanUrl.isEmpty()) {
+            callback(QJsonDocument(error("Navidrome URL must start with http:// or https:// and include a host.")).toJson(QJsonDocument::Compact), {});
+            return;
+        }
+        if (cleanUser.isEmpty() || effectivePass.isEmpty()) {
+            callback(QJsonDocument(error("Username and password are required.")).toJson(QJsonDocument::Compact), {});
+            return;
+        }
+        struct PingResult { QString error; QString version; };
+        auto *watcher = new QFutureWatcher<PingResult>(this);
+        QPointer<Backend> guard(this);
+        connect(watcher, &QFutureWatcher<PingResult>::finished, this,
+                [this, guard, watcher, cleanUrl, cleanUser, effectivePass, requestedMode, callback = std::move(callback)] {
+            const auto res = watcher->result();
+            watcher->deleteLater();
+            if (!guard) return;
+            if (!res.error.isEmpty()) {
+                m_navError = res.error;
+                callback(QJsonDocument(error(res.error)).toJson(QJsonDocument::Compact), {});
+                return;
+            }
+            m_navUrl = cleanUrl;
+            m_navUser = cleanUser;
+            m_navPass = effectivePass;
+            m_navSourceMode = requestedMode;
+            m_navConnected = true;
+            m_navServerVersion = res.version;
+            m_navError.clear();
+            saveNavidromeConfig();
+            startNavidromeSync();
+            auto st = navidromeStatus();
+            st["message"] = "Connected to Navidrome. Syncing library…";
+            callback(QJsonDocument(st).toJson(QJsonDocument::Compact), {});
+        });
+        watcher->setFuture(QtConcurrent::run([cleanUrl, cleanUser, effectivePass]() -> PingResult {
+            QString err;
+            const auto sub = subsonicJson(cleanUrl, cleanUser, effectivePass, "ping", {}, err);
+            if (!err.isEmpty()) return {err, {}};
+            const auto ver = sub.value("serverVersion").toString().isEmpty()
+                ? sub.value("version").toString() : sub.value("serverVersion").toString();
+            return {{}, ver};
+        }));
+        return;
+    }
     const bool searchRadio = url.path() == "/api/library/radio/search";
     if (!mutation && (searchRadio || url.path() == "/api/library/radio/icon")) {
         const QUrlQuery args(url);
@@ -1545,7 +1920,28 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
             watcher->deleteLater();
             callback(bytes, bytes.isEmpty() ? QString("No album artwork.") : QString());
         });
-        watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize] {
+        const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
+        watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize, navUrl, navUser, navPass] {
+            if (path.startsWith("navidrome:") && !navUrl.isEmpty() && !navUser.isEmpty() && !navPass.isEmpty()) {
+                const QString coverId = path.mid(10);
+                QString err;
+                const auto raw = httpGetBytes(
+                    subsonicUrl(navUrl, navUser, navPass, "getCoverArt", {{"id", coverId}, {"size", "420"}}),
+                    4 * 1024 * 1024, err);
+                if (!raw.isEmpty() && !cacheDir.isEmpty() && albumId > 0) {
+                    QImage decoded;
+                    if (decoded.loadFromData(raw) && !decoded.isNull()) {
+                        const bool wantMicro = reqSize > 0 && reqSize <= 96;
+                        const QString microPath = QDir(cacheDir).filePath(QString("64/%1.jpg").arg(albumId));
+                        const QString displayPath = QDir(cacheDir).filePath(QString("320/%1.jpg").arg(albumId));
+                        const QByteArray microBytes = saveJpegTier(decoded, 64, 82, microPath);
+                        const QByteArray displayBytes = saveJpegTier(decoded, 320, 88, displayPath);
+                        return wantMicro ? (microBytes.isEmpty() ? raw : microBytes)
+                                         : (displayBytes.isEmpty() ? raw : displayBytes);
+                    }
+                }
+                return raw;
+            }
             return ensureArtCached(cacheDir, albumId, trackPath, path, reqSize);
         }));
         return;
@@ -1557,6 +1953,7 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
 QJsonObject Backend::query(const QUrl &url) {
     const auto path = url.path();
     if (path == "/api/player/state") return status();
+    if (path == "/api/navidrome/status") return navidromeStatus();
     if (path == "/api/settings")
         return {{"settings", QJsonObject{{"music_directory", m_folder}, {"storage_source", "local"}}}};
     if (path == "/api/audio/devices") {
@@ -1591,10 +1988,14 @@ QJsonObject Backend::query(const QUrl &url) {
             playlists.append(QJsonObject{{"id", collections.value(0).toString()}, {"name", collections.value(1).toString()}});
         return {{"playlists", playlists}, {"tracks", QJsonArray{}}, {"total", 0}};
     }
+    const QString albumSourceClause = m_navSourceMode == "local"
+        ? " AND a.folder NOT LIKE 'navidrome:%'"
+        : m_navSourceMode == "navidrome" ? " AND a.folder LIKE 'navidrome:%'" : QString();
     if (path == "/api/library/artists") {
         QJsonArray artists;
         if (!collections.exec("SELECT a.artist,COUNT(*) FROM albums a WHERE EXISTS "
-                              "(SELECT 1 FROM tracks t WHERE t.album_id=a.id) GROUP BY a.artist ORDER BY a.artist COLLATE NOCASE"))
+                              "(SELECT 1 FROM tracks t WHERE t.album_id=a.id)" + albumSourceClause +
+                              " GROUP BY a.artist ORDER BY a.artist COLLATE NOCASE"))
             return error("Could not read artists.");
         while (collections.next())
             artists.append(QJsonObject{{"name", collections.value(0).toString()}, {"album_count", collections.value(1).toInt()}});
@@ -1623,15 +2024,16 @@ QJsonObject Backend::query(const QUrl &url) {
     if (albums) {
         const auto filter = args.queryItemValue("filter", QUrl::FullyDecoded);
         const bool artistFilter = filter.startsWith("artist:");
-        QString where = " WHERE EXISTS(SELECT 1 FROM tracks t WHERE t.album_id=a.id) AND (a.title LIKE ? OR a.artist LIKE ?)";
+        QString where = " WHERE EXISTS(SELECT 1 FROM tracks t WHERE t.album_id=a.id) AND (a.title LIKE ? OR a.artist LIKE ?)" + albumSourceClause;
         if (artistFilter) where += " AND a.artist=?";
         else if (filter.startsWith("favourite")) where +=
             " AND EXISTS(SELECT 1 FROM favourites f WHERE f.kind='album' AND f.id=CAST(a.id AS TEXT))";
         else if (!filter.isEmpty() && filter != "all") return {{"albums", QJsonArray{}}, {"total", 0}};
         QSqlQuery count(db.connection), page(db.connection);
         count.prepare("SELECT COUNT(*) FROM albums a" + where);
-        const QString order = sort == "year-desc" ? "a.year DESC," : sort == "year-asc" ? "a.year ASC," : "";
-        page.prepare("SELECT id,title,artist,year FROM albums a" + where + " ORDER BY " + order + "a.title COLLATE NOCASE,id LIMIT ? OFFSET ?");
+        const QString order = sort == "year-desc" ? "a.year DESC," : sort == "year-asc" ? "a.year ASC,"
+            : sort == "artist" ? "a.artist COLLATE NOCASE," : "";
+        page.prepare("SELECT id,title,artist,year,folder FROM albums a" + where + " ORDER BY " + order + "a.title COLLATE NOCASE,id LIMIT ? OFFSET ?");
         for (auto *q : {&count, &page}) {
             q->addBindValue(text); q->addBindValue(text);
             if (artistFilter) q->addBindValue(filter.mid(7));
@@ -1642,19 +2044,21 @@ QJsonObject Backend::query(const QUrl &url) {
         while (page.next())
             albumResults.append(QJsonObject{{"id", page.value(0).toInt()}, {"title", page.value(1).toString()},
                                             {"artist", page.value(2).toString()}, {"year", page.value(3).toInt()},
+                                            {"source", page.value(4).toString().startsWith("navidrome:") ? "navidrome" : "local"},
                                             {"artUrl", artPath(page.value(0).toInt())}});
     }
     if (!albums || search) {
         const QString playlistJoin = playlistTracks ? " JOIN playlist_items p ON p.file=t.file" : "";
+        const QString trackSourceClause = (filterTracks || playlistTracks || favouriteTracks) ? QString() : albumSourceClause;
         const QString where = filterTracks ? " WHERE t.album_id=?" : playlistTracks ? " WHERE p.playlist=?" :
             favouriteTracks ? " WHERE EXISTS(SELECT 1 FROM favourites f WHERE f.kind='track' AND f.id=t.file)" :
-            " WHERE (t.title LIKE ? OR t.artist LIKE ?)";
+            " WHERE (t.title LIKE ? OR t.artist LIKE ?)" + trackSourceClause;
         QString order = playlistTracks ? "p.rowid" : filterTracks ? "t.track,t.title" : "t.title COLLATE NOCASE,t.file";
         if (sort == "title" || sort == "title-asc") order = "t.title COLLATE NOCASE,t.file";
         else if (sort == "year-desc" || sort == "year-asc") order =
             (sort == "year-desc" ? "a.year DESC," : "a.year ASC,") + QString("t.title COLLATE NOCASE,t.file");
         QSqlQuery count(db.connection), page(db.connection);
-        count.prepare(QString("SELECT COUNT(*) FROM tracks t") + playlistJoin + where);
+        count.prepare(QString("SELECT COUNT(*) FROM tracks t JOIN albums a ON a.id=t.album_id") + playlistJoin + where);
         page.prepare(QString(joinedTracks) + playlistJoin + where + " ORDER BY " + order + " LIMIT ? OFFSET ?");
         for (auto *q : {&count, &page}) {
             if (filterTracks) q->addBindValue(path.section('/', 4, 4).toInt());
@@ -1671,6 +2075,51 @@ QJsonObject Backend::query(const QUrl &url) {
 }
 
 QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
+    if (path == "/api/navidrome/disconnect") {
+        if (m_navSyncCancel) m_navSyncCancel->store(true, std::memory_order_release);
+        m_navSyncing = false;
+        m_navConnected = false;
+        m_navUrl.clear();
+        m_navUser.clear();
+        m_navPass.clear();
+        m_navError.clear();
+        m_navServerVersion.clear();
+        m_navLastSync = 0;
+        if (m_navSourceMode == "navidrome") m_navSourceMode = "all";
+        saveNavidromeConfig();
+        {
+            Database db(m_index);
+            if (db.connection.isOpen()) {
+                QSqlQuery q(db.connection);
+                q.exec("DELETE FROM tracks WHERE file LIKE 'navidrome:%'");
+                q.exec("DELETE FROM albums WHERE folder LIKE 'navidrome:%'");
+            }
+        }
+        emit libraryChanged();
+        auto st = navidromeStatus();
+        st["message"] = "Disconnected from Navidrome.";
+        return st;
+    }
+    if (path == "/api/navidrome/sync") {
+        if (m_navUrl.isEmpty() || m_navUser.isEmpty() || m_navPass.isEmpty())
+            return error("Navidrome is not configured.");
+        startNavidromeSync();
+        auto st = navidromeStatus();
+        st["message"] = "Syncing Navidrome library…";
+        return st;
+    }
+    if (path == "/api/navidrome/source") {
+        const auto mode = normalizeSourceMode(body.contains("sourceMode")
+            ? body["sourceMode"].toString() : body["source"].toString());
+        m_navSourceMode = mode;
+        saveNavidromeConfig();
+        emit libraryChanged();
+        auto st = navidromeStatus();
+        st["message"] = mode == "local" ? "Showing local library."
+            : mode == "navidrome" ? "Showing Navidrome library."
+            : "Showing unified library (Local + Navidrome).";
+        return st;
+    }
     if (path == "/api/settings" || path == "/api/library/rescan" || path == "/api/library/rebuild-cache") {
         if (m_scanning) return error("A scan is already in progress.");
         if (path == "/api/settings") {
@@ -1937,6 +2386,7 @@ QJsonObject Backend::status() const {
 
 void Backend::stop() {
     auto &d = *m_data;
+    ++m_navPlayGen;
     m_finishPlayback.stop();
     if (d.haveDevice) { ma_device_uninit(&d.device); d.haveDevice = false; }
     if (d.haveDecoder) { ma_decoder_uninit(&d.decoder); d.haveDecoder = false; }
@@ -1970,11 +2420,72 @@ void Backend::play(int position, bool startPaused) {
         tracks.addBindValue(file);
         if (tracks.exec() && tracks.next()) d.track = song(tracks);
     }
-    if (d.track.isEmpty() || !QFileInfo(file).isFile()) {
+    if (d.track.isEmpty()) {
+        d.problem = "This song is unavailable in the library.";
+        return;
+    }
+    const double fallbackDuration = d.track["duration"].toDouble();
+    if (file.startsWith("navidrome:")) {
+        if (m_navUrl.isEmpty() || m_navUser.isEmpty() || m_navPass.isEmpty()) {
+            d.problem = "Navidrome is not configured.";
+            return;
+        }
+        const QString songId = file.mid(10);
+        const QString codec = d.track["codec"].toString().toLower();
+        const QString ext = codec.isEmpty() ? QString("mp3") : codec;
+        const quint64 gen = ++m_navPlayGen;
+        const QUrl streamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream", {{"id", songId}});
+        const QString tempFile = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+            .filePath(QString("pitunes-nav-%1.%2").arg(gen).arg(ext));
+        d.playing = !startPaused;
+        d.paused = startPaused;
+        auto *watcher = new QFutureWatcher<QString>(this);
+        QPointer<Backend> guard(this);
+        connect(watcher, &QFutureWatcher<QString>::finished, this,
+                [this, guard, watcher, gen, tempFile, fallbackDuration, startPaused] {
+            const auto err = watcher->result();
+            watcher->deleteLater();
+            if (!guard || gen != m_navPlayGen.load()) {
+                QFile::remove(tempFile);
+                return;
+            }
+            if (!err.isEmpty()) {
+                QFile::remove(tempFile);
+                m_data->playing = false;
+                m_data->paused = false;
+                m_data->problem = err;
+                return;
+            }
+            if (!m_navTempAudioFile.isEmpty() && m_navTempAudioFile != tempFile) {
+                QFile::remove(m_navTempAudioFile);
+            }
+            m_navTempAudioFile = tempFile;
+            playLocalFile(tempFile, fallbackDuration, startPaused);
+        });
+        watcher->setFuture(QtConcurrent::run([streamUrl, tempFile]() -> QString {
+            QString err;
+            const auto bytes = httpGetBytes(streamUrl, 128 * 1024 * 1024, err);
+            if (!err.isEmpty() || bytes.isEmpty()) {
+                return err.isEmpty() ? QString("Navidrome stream returned no audio data.") : err;
+            }
+            QFile out(tempFile);
+            if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size()) {
+                return "Could not buffer Navidrome audio stream.";
+            }
+            out.close();
+            return {};
+        }));
+        return;
+    }
+    if (!QFileInfo(file).isFile()) {
         d.problem = "This song is unavailable in the selected music folder.";
         return;
     }
-    double decodedSeconds = d.track["duration"].toDouble();
+    playLocalFile(file, fallbackDuration, startPaused);
+}
+
+void Backend::playLocalFile(const QString &file, double decodedSeconds, bool startPaused) {
+    auto &d = *m_data;
 #ifdef Q_OS_WIN
     if (QFileInfo(file).suffix().toLower() == "m4a") {
         if (!d.mfStarted && mf().loaded) d.mfStarted = SUCCEEDED(mf().startup(kMfVersion, kMfStartupLite));

@@ -13,6 +13,21 @@ except Exception:
 _COMPILATION_ARTIST_NAMES = {"various artists", "various", "unknown artist"}
 
 
+def _active_source_filter(source=None):
+    if source is not None:
+        val = str(source).strip().lower()
+        return val if val in ("local", "navidrome") else None
+    try:
+        try:
+            from .. import navidrome as _navidrome
+        except ImportError:
+            import navidrome as _navidrome
+        val = _navidrome.get_source_mode()
+        return val if val in ("local", "navidrome") else None
+    except Exception:
+        return None
+
+
 def _local_audio_path(file_path):
     raw = str(file_path or "").strip()
     if not raw:
@@ -103,6 +118,7 @@ def list_albums(
     album_ids=None,
     toprated=False,
     sort="title",
+    source=None,
 ):
     init_db()
     conn = get_connection()
@@ -118,6 +134,10 @@ def list_albums(
 
     clauses = []
     params = []
+    src = _active_source_filter(source)
+    if src:
+        clauses.append("a.source = ?")
+        params.append(src)
     if artist_filter:
         clauses.append("ar.name = ? COLLATE NOCASE")
         params.append(artist_filter)
@@ -154,7 +174,7 @@ def list_albums(
     params.extend([limit, offset])
     rows = conn.execute(
         f"""
-        SELECT a.id, a.title, a.year, a.genre, a.rating, a.art_path,
+        SELECT a.id, a.title, a.year, a.genre, a.rating, a.art_path, a.source,
                ar.name AS artist_name,
                aa.name AS album_artist_name
         FROM albums a
@@ -180,16 +200,23 @@ def list_albums(
                 "year": str(row["year"] or ""),
                 "genre": row["genre"] or "",
                 "rating": int(row["rating"] or 0),
+                "source": row["source"] or "local",
                 "artUrl": album_art_url(album_id, art_revision),
             }
         )
     return {"albums": albums, "total": int(total), "offset": int(offset), "limit": int(limit)}
 
 
-def list_all_tracks(offset=0, limit=10000, sort=""):
+def list_all_tracks(offset=0, limit=10000, sort="", source=None):
     init_db()
     conn = get_connection()
-    total = conn.execute("SELECT COUNT(*) AS c FROM tracks").fetchone()["c"]
+    src = _active_source_filter(source)
+    where = "WHERE a.source = ?" if src else ""
+    src_params = [src] if src else []
+    total = conn.execute(
+        f"SELECT COUNT(*) AS c FROM tracks t JOIN albums a ON a.id = t.album_id {where}",
+        src_params,
+    ).fetchone()["c"]
     priority = {
         "year-asc": "a.year ASC, t.title COLLATE NOCASE,",
         "year-desc": "a.year DESC, t.title COLLATE NOCASE,",
@@ -198,17 +225,18 @@ def list_all_tracks(offset=0, limit=10000, sort=""):
     rows = conn.execute(
         f"""
         SELECT t.file_path, t.title, t.artist AS track_artist, t.track_number, t.duration_sec, t.rating,
-               a.id AS album_id, a.title AS album_title, a.year, a.genre,
+               a.id AS album_id, a.title AS album_title, a.year, a.genre, a.source,
                ar.name AS artist_name, aa.name AS album_artist_name
         FROM tracks t
         JOIN albums a ON a.id = t.album_id
         LEFT JOIN artists ar ON ar.id = a.artist_id
         LEFT JOIN artists aa ON aa.id = a.album_artist_id
+        {where}
         ORDER BY {priority} ar.name COLLATE NOCASE, a.title COLLATE NOCASE,
                  t.disc_number, COALESCE(t.track_number, 9999), t.title COLLATE NOCASE, t.id
         LIMIT ? OFFSET ?
         """,
-        (int(limit), int(offset)),
+        (*src_params, int(limit), int(offset)),
     ).fetchall()
     tracks = []
     art_revision = library_art_revision(conn)
@@ -375,60 +403,77 @@ def album_tracks(album_id):
     return {"tracks": tracks}
 
 
-def list_artists():
+def list_artists(source=None):
     init_db()
     conn = get_connection()
+    src = _active_source_filter(source)
+    where = "WHERE a.source = ?" if src else ""
+    params = (src,) if src else ()
     rows = conn.execute(
-        """
+        f"""
         SELECT ar.name, COUNT(DISTINCT a.id) AS album_count
         FROM artists ar
         JOIN albums a ON a.artist_id = ar.id
+        {where}
         GROUP BY ar.id
         ORDER BY ar.name COLLATE NOCASE
-        """
+        """,
+        params,
     ).fetchall()
     return {"artists": [{"name": row["name"], "album_count": int(row["album_count"])} for row in rows]}
 
 
-def list_genres():
+def list_genres(source=None):
     init_db()
     conn = get_connection()
+    src = _active_source_filter(source)
+    where = "WHERE genre != '' AND source = ?" if src else "WHERE genre != ''"
+    params = (src,) if src else ()
     rows = conn.execute(
-        """
+        f"""
         SELECT genre AS name, COUNT(*) AS album_count
-        FROM albums WHERE genre != ''
+        FROM albums {where}
         GROUP BY genre
         ORDER BY name COLLATE NOCASE
-        """
+        """,
+        params,
     ).fetchall()
     return {"genres": [{"name": row["name"], "album_count": int(row["album_count"])} for row in rows]}
 
 
-def list_years():
+def list_years(source=None):
     init_db()
     conn = get_connection()
+    src = _active_source_filter(source)
+    where = "WHERE year IS NOT NULL AND source = ?" if src else "WHERE year IS NOT NULL"
+    params = (src,) if src else ()
     rows = conn.execute(
-        """
+        f"""
         SELECT year, COUNT(*) AS album_count
-        FROM albums WHERE year IS NOT NULL
+        FROM albums {where}
         GROUP BY year
         ORDER BY year DESC
-        """
+        """,
+        params,
     ).fetchall()
     return {"years": [{"year": int(row["year"]), "album_count": int(row["album_count"])} for row in rows]}
 
 
-def list_composers():
+def list_composers(source=None):
     init_db()
     conn = get_connection()
+    src = _active_source_filter(source)
+    where = "WHERE composer != '' AND source = ?" if src else "WHERE composer != ''"
+    params = (src,) if src else ()
     rows = conn.execute(
-        """
+        f"""
         SELECT composer AS name, COUNT(DISTINCT album_id) AS album_count
         FROM tracks
-        WHERE composer != ''
+        {where}
         GROUP BY composer COLLATE NOCASE
         ORDER BY composer COLLATE NOCASE
-        """
+        """,
+        params,
     ).fetchall()
     return {"composers": [{"name": row["name"], "album_count": int(row["album_count"])} for row in rows]}
 
@@ -457,34 +502,58 @@ def _track_row_to_entry(row):
     }
 
 
-def search_albums(query, limit=120):
+def search_albums(query, limit=120, source=None):
     init_db()
     conn = get_connection()
     q = (query or "").strip()
     if not q:
-        return list_albums(0, limit)
+        return list_albums(0, limit, source=source)
 
+    src = _active_source_filter(source)
     pattern = _fts_pattern(q)
-    rows = conn.execute(
-        """
-        SELECT DISTINCT album_id FROM search_fts
-        WHERE search_fts MATCH ?
-        LIMIT ?
-        """,
-        (pattern, limit),
-    ).fetchall()
+    if src:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT search_fts.album_id
+            FROM search_fts
+            JOIN albums a ON a.id = search_fts.album_id
+            WHERE search_fts MATCH ? AND a.source = ?
+            LIMIT ?
+            """,
+            (pattern, src, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT album_id FROM search_fts
+            WHERE search_fts MATCH ?
+            LIMIT ?
+            """,
+            (pattern, limit),
+        ).fetchall()
 
     if not rows:
         like = f"%{q}%"
-        rows = conn.execute(
-            """
-            SELECT a.id AS album_id FROM albums a
-            LEFT JOIN artists ar ON ar.id = a.artist_id
-            WHERE a.title LIKE ? OR ar.name LIKE ?
-            LIMIT ?
-            """,
-            (like, like, limit),
-        ).fetchall()
+        if src:
+            rows = conn.execute(
+                """
+                SELECT a.id AS album_id FROM albums a
+                LEFT JOIN artists ar ON ar.id = a.artist_id
+                WHERE (a.title LIKE ? OR ar.name LIKE ?) AND a.source = ?
+                LIMIT ?
+                """,
+                (like, like, src, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT a.id AS album_id FROM albums a
+                LEFT JOIN artists ar ON ar.id = a.artist_id
+                WHERE a.title LIKE ? OR ar.name LIKE ?
+                LIMIT ?
+                """,
+                (like, like, limit),
+            ).fetchall()
 
     albums = []
     for row in rows:
@@ -494,16 +563,19 @@ def search_albums(query, limit=120):
     return {"albums": albums, "total": len(albums)}
 
 
-def search_tracks(query, limit=120):
+def search_tracks(query, limit=120, source=None):
     init_db()
     conn = get_connection()
     q = (query or "").strip()
     if not q:
         return {"tracks": [], "total": 0}
 
+    src = _active_source_filter(source)
+    src_clause = " AND a.source = ?" if src else ""
+    src_args = (src,) if src else ()
     pattern = _fts_pattern(q)
     rows = conn.execute(
-        """
+        f"""
         SELECT DISTINCT t.file_path, t.title, t.artist AS track_artist, t.track_number, t.duration_sec, t.rating,
                a.id AS album_id, a.title AS album_title, a.year, a.genre,
                ar.name AS artist_name, aa.name AS album_artist_name
@@ -512,18 +584,18 @@ def search_tracks(query, limit=120):
         JOIN albums a ON a.id = t.album_id
         LEFT JOIN artists ar ON ar.id = a.artist_id
         LEFT JOIN artists aa ON aa.id = a.album_artist_id
-        WHERE search_fts MATCH ?
+        WHERE search_fts MATCH ?{src_clause}
         ORDER BY ar.name COLLATE NOCASE, a.title COLLATE NOCASE,
                  t.disc_number, COALESCE(t.track_number, 9999), t.title COLLATE NOCASE
         LIMIT ?
         """,
-        (pattern, limit),
+        (pattern, *src_args, limit),
     ).fetchall()
 
     if not rows:
         like = f"%{q}%"
         rows = conn.execute(
-            """
+            f"""
             SELECT t.file_path, t.title, t.artist AS track_artist, t.track_number, t.duration_sec, t.rating,
                    a.id AS album_id, a.title AS album_title, a.year, a.genre,
                    ar.name AS artist_name, aa.name AS album_artist_name
@@ -531,12 +603,12 @@ def search_tracks(query, limit=120):
             JOIN albums a ON a.id = t.album_id
             LEFT JOIN artists ar ON ar.id = a.artist_id
             LEFT JOIN artists aa ON aa.id = a.album_artist_id
-            WHERE t.title LIKE ? OR t.artist LIKE ? OR a.title LIKE ? OR ar.name LIKE ?
+            WHERE (t.title LIKE ? OR t.artist LIKE ? OR a.title LIKE ? OR ar.name LIKE ?){src_clause}
             ORDER BY ar.name COLLATE NOCASE, a.title COLLATE NOCASE,
                      t.disc_number, COALESCE(t.track_number, 9999), t.title COLLATE NOCASE
             LIMIT ?
             """,
-            (like, like, like, like, limit),
+            (like, like, like, like, *src_args, limit),
         ).fetchall()
 
     tracks = [_track_row_to_entry(row) for row in rows]

@@ -110,10 +110,10 @@ def mark_interrupted_scans():
 def reset_library_index():
     init_db()
     conn = get_connection()
-    conn.execute("DELETE FROM search_fts")
-    conn.execute("DELETE FROM tracks")
-    conn.execute("DELETE FROM albums")
-    conn.execute("DELETE FROM artists")
+    conn.execute("DELETE FROM tracks WHERE source = 'local'")
+    conn.execute("DELETE FROM albums WHERE source = 'local'")
+    conn.execute("DELETE FROM artists WHERE id NOT IN (SELECT artist_id FROM albums WHERE artist_id IS NOT NULL)")
+    _rebuild_fts(conn)
     conn.execute(
         "INSERT OR REPLACE INTO app_settings(key, value, updated_at) VALUES ('library_revision', ?, ?)",
         (str(int(time.time())), int(time.time())),
@@ -524,7 +524,7 @@ def run_scan(music_root: Path, prefer_folder: bool = False, trigger_mpd_update: 
                 row["composer"] or "",
             )
             for row in conn.execute(
-                "SELECT id, album_id, file_path, mtime, file_size, artist, composer FROM tracks"
+                "SELECT id, album_id, file_path, mtime, file_size, artist, composer FROM tracks WHERE source = 'local'"
             ).fetchall()
         }
         seen_paths = set()

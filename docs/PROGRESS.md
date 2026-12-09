@@ -876,3 +876,32 @@ Implemented the Windows-only engineering improvements from
   packaging, and installers; Linux `backend`, `amd64`, and `i386` passed in
   [run 48097651420](https://github.com/BASF2HD/PiTunes-Native/actions/runs/48097651420)
   (QEMU `armhf`/`arm64` completing).
+
+## Album rail arrow feedback and unified Local + Navidrome hybrid library
+
+- **Album rail arrow buttons (`MainWindow.cpp`):** Replaced QSS-rounded
+  `albumBack`/`albumForward` tool buttons with antialiased `AlbumRailButton`
+  controls flush inside `albumRail` (`contentsMargins(0, 0, 0, 0)`), filling
+  the outer pill radius cleanly on hover and adding distinct pressed highlight
+  and 1 px directional click feedback without sticky focus after mouse clicks.
+- **Unified Local + Navidrome (Subsonic / OpenSubsonic) integration:**
+  - **Linux appliance backend (`backend/navidrome.py`, `db.py`, `scanner.py`,
+    `queries.py`, `playback.py`, `server.py`):** Added Subsonic v1.16.1 salted
+    MD5 client, additive SQLite schema v6 (`source`, `remote_id`) preserving
+    local numeric album IDs, local-only scan isolation, live source filtering
+    (`all` / `local` / `navidrome`), cached cover-art proxying, and loopback
+    `/api/navidrome/stream?id=...` proxying into MPD/ALSA so local and
+    Navidrome tracks share the exact same audio pipeline.
+  - **Standalone C++ backend (`native/backend/Backend.{h,cpp}`):** Added
+    Subsonic v1.16.1 sync into the unified SQLite index (`navidrome:` keys),
+    live source mode switching, 2-tier disk cover caching for remote covers,
+    and async stream buffering into the existing `miniaudio`/WMF/WASAPI audio
+    pipeline.
+  - **Native UI (`SettingsDialog.{h,cpp}`, `MainWindow.{h,cpp}`):** Added a
+    `Navidrome` tab in Application Settings (URL, Username, Password with
+    Show/Hide toggle, Library source selector, Connect, Sync now, Disconnect,
+    and live sync status) plus live source switching (`All sources` / `Local
+    library` / `Navidrome`) in the `Albums` menu without restarting.
+- **Local verification:** `tests/test_navidrome.py` and core Python library/playback
+  suites passed (18/18 tests). Qt C++ compilation and `NativeTests` require
+  GitHub Actions CI (no local Qt/C++ compiler on this host).
