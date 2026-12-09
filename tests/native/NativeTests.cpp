@@ -1838,19 +1838,37 @@ private slots:
         bool disconnected = false;
         server.respond = [&](const QByteArray &req) {
             if (req.startsWith("GET /api/navidrome/status ")) {
-                return HttpFixture::Response{R"({"ok":true,"configured":false,"connected":false,"syncing":false,"url":"","username":"","hasPassword":false,"sourceMode":"all","albumCount":0,"trackCount":0})"};
+                return HttpFixture::Response{QJsonDocument(QJsonObject{
+                    {"ok", true}, {"configured", false}, {"connected", false}, {"syncing", false},
+                    {"url", ""}, {"username", ""}, {"hasPassword", false}, {"sourceMode", "all"},
+                    {"albumCount", 0}, {"trackCount", 0}
+                }).toJson(QJsonDocument::Compact)};
             }
             if (req.startsWith("POST /api/navidrome/connect ")) {
                 connectPayload = QJsonDocument::fromJson(req.mid(req.indexOf("\r\n\r\n") + 4)).object();
-                return HttpFixture::Response{R"({"ok":true,"configured":true,"connected":true,"syncing":false,"url":"http://127.0.0.1:4533","username":"alice","hasPassword":true,"sourceMode":"all","albumCount":4,"trackCount":42,"message":"Connected to Navidrome."})"};
+                return HttpFixture::Response{QJsonDocument(QJsonObject{
+                    {"ok", true}, {"configured", true}, {"connected", true}, {"syncing", false},
+                    {"url", "http://127.0.0.1:4533"}, {"username", "alice"}, {"hasPassword", true},
+                    {"sourceMode", "all"}, {"albumCount", 4}, {"trackCount", 42},
+                    {"message", "Connected to Navidrome."}
+                }).toJson(QJsonDocument::Compact)};
             }
             if (req.startsWith("POST /api/navidrome/source ")) {
                 sourcePayload = QJsonDocument::fromJson(req.mid(req.indexOf("\r\n\r\n") + 4)).object();
-                return HttpFixture::Response{R"({"ok":true,"configured":true,"connected":true,"syncing":false,"url":"http://127.0.0.1:4533","username":"alice","hasPassword":true,"sourceMode":"navidrome","albumCount":4,"trackCount":42,"message":"Showing Navidrome library."})"};
+                return HttpFixture::Response{QJsonDocument(QJsonObject{
+                    {"ok", true}, {"configured", true}, {"connected", true}, {"syncing", false},
+                    {"url", "http://127.0.0.1:4533"}, {"username", "alice"}, {"hasPassword", true},
+                    {"sourceMode", "navidrome"}, {"albumCount", 4}, {"trackCount", 42},
+                    {"message", "Showing Navidrome library."}
+                }).toJson(QJsonDocument::Compact)};
             }
             if (req.startsWith("POST /api/navidrome/disconnect ")) {
                 disconnected = true;
-                return HttpFixture::Response{R"({"ok":true,"configured":false,"connected":false,"syncing":false,"url":"","username":"","hasPassword":false,"sourceMode":"all","albumCount":0,"trackCount":0,"message":"Disconnected from Navidrome."})"};
+                return HttpFixture::Response{QJsonDocument(QJsonObject{
+                    {"ok", true}, {"configured", false}, {"connected", false}, {"syncing", false},
+                    {"url", ""}, {"username", ""}, {"hasPassword", false}, {"sourceMode", "all"},
+                    {"albumCount", 0}, {"trackCount", 0}, {"message", "Disconnected from Navidrome."}
+                }).toJson(QJsonDocument::Compact)};
             }
             return HttpFixture::Response{"{}"};
         };
