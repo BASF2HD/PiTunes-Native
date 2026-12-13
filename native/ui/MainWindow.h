@@ -92,10 +92,6 @@ private:
     QPointer<QToolButton> m_pressedBrowseTab;
     QString m_drawerAlbumId, m_lastPlaybackError;
     QLabel *m_message, *m_time;
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-    QWidget *m_desktopBrand;
-    QLabel *m_desktopBrandText;
-#endif
     QToolButton *m_play, *m_repeat, *m_shuffle, *m_volumeButton, *m_mute;
     QToolButton *m_captionActions;
     QToolButton *m_captionHeart;

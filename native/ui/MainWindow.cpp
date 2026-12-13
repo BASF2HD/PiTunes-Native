@@ -309,28 +309,6 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     m_flow->setCaptionFontSizes({savedTitle, savedArtist, savedAlbum, autoFont});
     auto *root = new QWidget(this); auto *layout = new QVBoxLayout(root);
     layout->setContentsMargins(20, 9, 20, 10); layout->setSpacing(2); setCentralWidget(root);
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-    m_desktopBrand = new QWidget(root);
-    m_desktopBrand->setObjectName("desktopBrand");
-    m_desktopBrand->setAccessibleName("PiTunes Native");
-    m_desktopBrand->setStyleSheet("background: transparent;");
-    m_desktopBrand->setAttribute(Qt::WA_TransparentForMouseEvents);
-    auto *brandLayout = new QHBoxLayout(m_desktopBrand);
-    brandLayout->setContentsMargins(0, 0, 0, 0);
-    brandLayout->setSpacing(7);
-    auto *brandIcon = new QLabel(m_desktopBrand);
-    brandIcon->setObjectName("desktopBrandIcon");
-    const qreal brandDpr = devicePixelRatioF();
-    auto brandPixels = QPixmap(":/brand/icon.png").scaled(
-        QSize(22, 22) * brandDpr, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    brandPixels.setDevicePixelRatio(brandDpr);
-    brandIcon->setPixmap(brandPixels);
-    brandLayout->addWidget(brandIcon);
-    m_desktopBrandText = new QLabel("PiTunes Native", m_desktopBrand);
-    m_desktopBrandText->setStyleSheet("color: #f4f5fa; font-size: 13px; font-weight: 600;");
-    brandLayout->addWidget(m_desktopBrandText);
-    m_desktopBrand->move(20, 9);
-#endif
     root->setStyleSheet(
         "QToolButton { background: transparent; border: 1px solid transparent; color: #f4f5fa; padding: 0; }"
         "QToolButton:hover, QToolButton:focus { color: white; background: #1a1d25; border: 1px solid #414651; border-radius: 5px; }"
@@ -1278,13 +1256,6 @@ void MainWindow::placeOverlays() {
     const int desiredSeekWidth = qBound(120, qRound(m_flow->centreCoverRect().width() * 0.58), 260);
     const int seekWidth = qMax(1, qMin(desiredSeekWidth, m_flow->width() - 2 * controlRoom));
     if (m_seek->width() != seekWidth) m_seek->setFixedWidth(seekWidth);
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-    const int brandRoom = (m_flow->width() - seekWidth) / 2 - controlRoom;
-    m_desktopBrandText->setVisible(brandRoom >= m_desktopBrandText->sizeHint().width() + 30);
-    m_desktopBrand->setVisible(brandRoom >= 24);
-    m_desktopBrand->adjustSize();
-    if (brandRoom >= 24) m_desktopBrand->raise();
-#endif
     m_transportPanel->setGeometry(0, m_flow->height() - footerHeight, m_flow->width(), footerHeight);
     const bool showFullViewBtn = isFullScreen() || (m_flow->width() >= m_flow->height() && m_transportPanel->width() >= 510);
     m_fullView->setVisible(showFullViewBtn);
