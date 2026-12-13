@@ -47,6 +47,11 @@ private:
     qint64 m_navLastSync = 0;
     bool m_scanning = false;
     QTimer m_finishPlayback;
+#ifdef Q_OS_MACOS
+    QTimer m_prepareExpiry;
+    void prepareNavidromeTrack(const QJsonObject &candidate);
+    void clearPreparedTrack();
+#endif
     QNetworkAccessManager m_radioNetwork;
     QElapsedTimer m_radioConnectTime;
     void scan();

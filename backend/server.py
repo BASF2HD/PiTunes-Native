@@ -2196,9 +2196,10 @@ class Handler(BaseHTTPRequestHandler):
                     if val:
                         self.send_header(h, val)
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
                 self.end_headers()
                 while True:
-                    chunk = resp.read(64 * 1024)
+                    chunk = resp.read1(64 * 1024)
                     if not chunk:
                         break
                     self.wfile.write(chunk)

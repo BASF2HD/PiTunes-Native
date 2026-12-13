@@ -22,6 +22,7 @@ public:
     void pause();
     void seek(double seconds);
     void setVolume(int volume);
+    bool failed() const;
     State state() const;
 
 private:

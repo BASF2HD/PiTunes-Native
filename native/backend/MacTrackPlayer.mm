@@ -61,6 +61,12 @@ void MacTrackPlayer::setVolume(int volume) {
     m_data->player.volume = volume / 100.f;
 }
 
+bool MacTrackPlayer::failed() const {
+    auto *player = m_data->player;
+    return !player || m_data->events->failed.load() || player.status == AVPlayerStatusFailed ||
+        player.currentItem.status == AVPlayerItemStatusFailed;
+}
+
 MacTrackPlayer::State MacTrackPlayer::state() const {
     const auto finiteTime = [](CMTime time) {
         const double seconds = CMTimeGetSeconds(time);
@@ -69,8 +75,6 @@ MacTrackPlayer::State MacTrackPlayer::state() const {
     auto *player = m_data->player;
     if (!player) return {0, 0, false, false, true};
     return {finiteTime(player.currentTime), finiteTime(player.currentItem.duration),
-        player.timeControlStatus != AVPlayerTimeControlStatusPlaying, m_data->events->ended.load(),
-        m_data->events->failed.load() || player.status == AVPlayerStatusFailed ||
-            player.currentItem.status == AVPlayerItemStatusFailed};
+        player.timeControlStatus != AVPlayerTimeControlStatusPlaying, m_data->events->ended.load(), failed()};
 }
 }

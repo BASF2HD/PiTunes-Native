@@ -41,7 +41,8 @@ namespace PiTunes {
 namespace {
 constexpr int transportHeight = 35;
 constexpr int browseHeight = 40;
-constexpr int footerHeight = transportHeight + browseHeight;
+constexpr int nowPlayingHeight = 16;
+constexpr int footerHeight = transportHeight + browseHeight + nowPlayingHeight;
 constexpr int headerControlSize = 24;
 
 int playerArtworkBudgetMiB() {
@@ -414,6 +415,27 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     auto *footer = new QVBoxLayout(m_transportPanel);
     footer->setContentsMargins(0, 0, 0, 0);
     footer->setSpacing(0);
+    m_nowPlaying = new QLabel(m_transportPanel);
+    m_nowPlaying->setObjectName("nowPlayingTitle");
+    m_nowPlaying->setAccessibleName("Now playing");
+    m_nowPlaying->setAlignment(Qt::AlignCenter);
+    m_nowPlaying->setTextFormat(Qt::PlainText);
+    m_nowPlaying->setFixedHeight(nowPlayingHeight);
+    m_nowPlaying->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_nowPlaying->setStyleSheet("background: transparent; color: #d8dded; font-size: 11px;");
+    footer->addWidget(m_nowPlaying);
+    connect(m_flow, &CoverFlowWidget::captionChanged, this, &MainWindow::syncNowPlayingTitle);
+#ifdef Q_OS_MACOS
+    if (m_api->isStandalone()) {
+        m_preparePlayback.setSingleShot(true);
+        m_preparePlayback.setInterval(250);
+        connect(&m_preparePlayback, &QTimer::timeout, this, [this] {
+            if (!m_commandPending) m_api->post("/api/player/prepare", m_playbackCandidate, [](QJsonObject, QString) {});
+        });
+        connect(m_flow, &CoverFlowWidget::captionChanged, this, &MainWindow::preparePlaybackForCover);
+        connect(m_library, &LibraryModel::pageLoaded, this, &MainWindow::preparePlaybackForCover);
+    }
+#endif
     const auto centredRow = [footer, this](int maxWidth, int spacing) {
         auto *outer = new QHBoxLayout;
         outer->setSpacing(0);
@@ -1174,6 +1196,7 @@ void MainWindow::placeOverlays() {
     if (brandRoom >= 24) m_desktopBrand->raise();
 #endif
     m_transportPanel->setGeometry(0, m_flow->height() - footerHeight, m_flow->width(), footerHeight);
+    syncNowPlayingTitle();
     m_fullView->move(m_transportPanel->width() - m_fullView->width() - 3,
                      m_transportPanel->height() - m_fullView->height() - 3);
     const auto caption = m_flow->captionRect();
@@ -1210,7 +1233,8 @@ void MainWindow::sendNextCommand() {
     if (m_commandPending || m_commands.isEmpty()) return;
     m_commandPending = true;
     const auto intent = m_commands.dequeue();
-    m_api->post(intent.path, intent.body, [this, path = intent.path](QJsonObject, QString error) {
+    const auto generation = m_playerGeneration;
+    m_api->post(intent.path, intent.body, [this, generation, path = intent.path](QJsonObject response, QString error) {
         m_commandPending = false;
         if (!error.isEmpty()) {
             setMessage(error);
@@ -1221,7 +1245,10 @@ void MainWindow::sendNextCommand() {
                     if (m_commands.at(i).path == "/api/player/next") m_commands.removeAt(i);
             }
         }
-        if (m_commands.isEmpty()) refreshPlayer(); else sendNextCommand();
+        if (!m_commands.isEmpty()) sendNextCommand();
+        else if (error.isEmpty() && generation == m_playerGeneration && m_api->isStandalone() &&
+                 response["status"].isObject()) applyPlayerState(response);
+        else refreshPlayer();
     });
 }
 void MainWindow::refreshPlayer() {
@@ -1232,48 +1259,55 @@ void MainWindow::refreshPlayer() {
         m_pollPending = false;
         if (generation != m_playerGeneration || m_commandPending) return;
         if (!error.isEmpty()) { setMessage(error + " · retrying automatically"); return; }
-        const auto previousState = m_player.state;
-        const auto previousAlbum = m_player.track.albumId;
-        m_player = PlayerState::fromJson(object);
-        if (m_player.state == "stop" && !m_player.playbackError.isEmpty())
-            setMessage(m_player.playbackError);
-        const bool playing = m_player.state == "play";
-        if (playing != m_play->property("playing").toBool()) {
-            m_play->setProperty("playing", playing);
-            m_play->setIcon(playerIcon(playing ? PlayerIcon::Pause : PlayerIcon::Play));
-            m_play->setToolTip(playing ? "Pause" : "Play");
-        }
-        const auto repeat = "Repeat " + m_player.repeatMode;
-        m_repeat->setIcon(playerIcon(m_player.repeatMode == "song" ? PlayerIcon::RepeatOne : PlayerIcon::Repeat,
-                                     m_player.repeatMode != "off"));
-        m_repeat->setAccessibleName(repeat);
-        m_repeat->setToolTip(repeat);
-        m_shuffle->setChecked(m_player.shuffle);
-        m_shuffle->setIcon(playerIcon(PlayerIcon::Shuffle, m_player.shuffle));
-        const auto shuffle = m_player.shuffle ? "Shuffle on" : "Shuffle off";
-        m_shuffle->setAccessibleName(shuffle);
-        m_shuffle->setToolTip(shuffle);
-        const bool modes = m_player.source != "radio" && m_player.source != "airplay" && m_player.source != "bluetooth";
-        m_repeat->setEnabled(modes); m_shuffle->setEnabled(modes);
-        if (!m_seek->isSliderDown()) { m_seek->setRange(0, int(qMin(864000., m_player.duration))); m_seek->setValue(int(m_player.elapsed)); }
-        m_seek->setEnabled(m_player.duration > 0);
-        if (!m_volume->isSliderDown()) m_volume->setValue(qMax(0, m_player.volume));
-        m_volumeButton->setEnabled(m_player.volume >= 0);
-        const bool muted = m_player.volume == 0;
-        if (m_player.volume > 0) m_volumeBeforeMute = m_player.volume;
-        const auto volumeIcon = playerIcon(m_player.volume > 0 ? PlayerIcon::Volume : PlayerIcon::Mute);
-        m_volumeButton->setIcon(volumeIcon);
-        m_mute->setIcon(volumeIcon);
-        m_mute->setAccessibleName(muted ? "Unmute" : "Mute");
-        m_mute->setToolTip(m_mute->accessibleName());
-        m_time->setText(m_player.buffering ? QStringLiteral("Buffering…") :
-            timeLabel(m_player.elapsed) + " / " + (m_player.duration > 0 ? timeLabel(m_player.duration) : "--:--"));
-        m_flow->setPlayback(m_player);
-        focusInitialPlaybackAlbum();
-        if (m_trackDrawer) m_trackDrawer->setPlayback(m_player);
-        if (previousState != m_player.state || previousAlbum != m_player.track.albumId) scheduleReturnToPlayback();
-        if (m_message->text().contains("retrying automatically")) setMessage({});
+        applyPlayerState(object);
     });
+}
+void MainWindow::applyPlayerState(const QJsonObject &object) {
+    const auto previousState = m_player.state;
+    const auto previousAlbum = m_player.track.albumId;
+    m_player = PlayerState::fromJson(object);
+    const int interval = m_player.buffering && m_api->isStandalone() ? 250 : 1500;
+    if (m_poll.interval() != interval) m_poll.setInterval(interval);
+    if (m_player.state == "stop" && !m_player.playbackError.isEmpty())
+        setMessage(m_player.playbackError);
+    const bool playing = m_player.state == "play";
+    if (playing != m_play->property("playing").toBool()) {
+        m_play->setProperty("playing", playing);
+        m_play->setIcon(playerIcon(playing ? PlayerIcon::Pause : PlayerIcon::Play));
+        m_play->setToolTip(playing ? "Pause" : "Play");
+    }
+    const auto repeat = "Repeat " + m_player.repeatMode;
+    m_repeat->setIcon(playerIcon(m_player.repeatMode == "song" ? PlayerIcon::RepeatOne : PlayerIcon::Repeat,
+                                 m_player.repeatMode != "off"));
+    m_repeat->setAccessibleName(repeat);
+    m_repeat->setToolTip(repeat);
+    m_shuffle->setChecked(m_player.shuffle);
+    m_shuffle->setIcon(playerIcon(PlayerIcon::Shuffle, m_player.shuffle));
+    const auto shuffle = m_player.shuffle ? "Shuffle on" : "Shuffle off";
+    m_shuffle->setAccessibleName(shuffle);
+    m_shuffle->setToolTip(shuffle);
+    const bool modes = m_player.source != "radio" && m_player.source != "airplay" && m_player.source != "bluetooth";
+    m_repeat->setEnabled(modes); m_shuffle->setEnabled(modes);
+    if (!m_seek->isSliderDown()) { m_seek->setRange(0, int(qMin(864000., m_player.duration))); m_seek->setValue(int(m_player.elapsed)); }
+    m_seek->setEnabled(m_player.duration > 0);
+    if (!m_volume->isSliderDown()) m_volume->setValue(qMax(0, m_player.volume));
+    m_volumeButton->setEnabled(m_player.volume >= 0);
+    const bool muted = m_player.volume == 0;
+    if (m_player.volume > 0) m_volumeBeforeMute = m_player.volume;
+    const auto volumeIcon = playerIcon(m_player.volume > 0 ? PlayerIcon::Volume : PlayerIcon::Mute);
+    m_volumeButton->setIcon(volumeIcon);
+    m_mute->setIcon(volumeIcon);
+    m_mute->setAccessibleName(muted ? "Unmute" : "Mute");
+    m_mute->setToolTip(m_mute->accessibleName());
+    m_time->setText(m_player.buffering ? QStringLiteral("Buffering…") :
+        timeLabel(m_player.elapsed) + " / " + (m_player.duration > 0 ? timeLabel(m_player.duration) : "--:--"));
+    m_flow->setPlayback(m_player);
+    syncNowPlayingTitle();
+    focusInitialPlaybackAlbum();
+    if (m_trackDrawer) m_trackDrawer->setPlayback(m_player);
+    if (m_infoPanel) m_infoPanel->setPlayback(m_player);
+    if (previousState != m_player.state || previousAlbum != m_player.track.albumId) scheduleReturnToPlayback();
+    if (m_message->text().contains("retrying automatically")) setMessage({});
 }
 void MainWindow::syncAlbumStrip() {
     const QSignalBlocker blocker(m_albumStrip);
@@ -1409,6 +1443,9 @@ void MainWindow::closeTrackDrawer() {
     m_trackDrawer->close();
     m_trackDrawer = nullptr;
     m_drawerAlbumId.clear();
+#ifdef Q_OS_MACOS
+    preparePlaybackForCover();
+#endif
     m_flow->setCaptionClearance(0);
     m_flow->setFocus();
     placeOverlays();
@@ -1419,6 +1456,17 @@ void MainWindow::showTracks(const QString &title, const QVector<Track> &tracks, 
     auto *drawer = new TrackDrawer(m_flow, title, year, tracks, !albumId.isEmpty());
     m_trackDrawer = drawer;
     m_drawerAlbumId = albumId;
+#ifdef Q_OS_MACOS
+    if (m_api->isStandalone()) {
+        auto *list = drawer->findChild<QListView *>();
+        const auto prepare = [this, tracks](const QModelIndex &index) {
+            if (index.isValid() && index.row() < tracks.size())
+                schedulePlaybackPreparation({{"file", tracks.at(index.row()).file}});
+        };
+        connect(list, &QListView::entered, this, prepare);
+        connect(list->selectionModel(), &QItemSelectionModel::currentChanged, this, prepare);
+    }
+#endif
     m_snapBack.stop();
     drawer->setPlayback(m_player);
     drawer->setReducedMotion(m_flow->reducedMotion());
@@ -1501,6 +1549,31 @@ void MainWindow::syncCaptionHeart() {
     m_captionHeart->setVisible(!id.isEmpty() && m_captionActions->isVisibleTo(m_flow));
 }
 
+void MainWindow::syncNowPlayingTitle() {
+    const auto title = m_flow->captionShowsPlayback() ? QString() : m_player.nowPlayingTitle();
+    const QString text = title.isEmpty() ? QString() : tr("Now playing · %1").arg(title);
+    const auto elided = m_nowPlaying->fontMetrics().elidedText(text, Qt::ElideRight, qMax(0, m_flow->width() - 12));
+    if (m_nowPlaying->text() != elided) m_nowPlaying->setText(elided);
+    if (m_nowPlaying->toolTip() != text) m_nowPlaying->setToolTip(text);
+}
+
+#ifdef Q_OS_MACOS
+void MainWindow::preparePlaybackForCover() {
+    if (!m_api->isStandalone() || m_trackDrawer) return;
+    const auto *entry = m_library->entry(m_flow->captionAlbumIndex());
+    if (!entry || entry->kind == CoverEntry::StationCover) schedulePlaybackPreparation({});
+    else if (entry->kind == CoverEntry::TrackCover) schedulePlaybackPreparation({{"file", entry->track.file}});
+    else if (!entry->groupedTracks.isEmpty()) schedulePlaybackPreparation({{"file", entry->groupedTracks.first().file}});
+    else schedulePlaybackPreparation({{"albumId", entry->face.id}});
+}
+
+void MainWindow::schedulePlaybackPreparation(const QJsonObject &candidate) {
+    if (m_playbackCandidate == candidate) return;
+    m_playbackCandidate = candidate;
+    m_preparePlayback.start();
+}
+#endif
+
 void MainWindow::toggleFavourite(const QString &id, bool album) {
     const auto key = favouriteKey(id, album);
     if (id.isEmpty() || (!m_favouritesReady && !m_demo) || m_pendingFavourites.contains(key)) {
@@ -1549,11 +1622,11 @@ void MainWindow::showCaptionActions() {
     if (track.albumArtist.isEmpty()) track.albumArtist = album->artist;
     if (track.genre.isEmpty()) track.genre = album->genre;
     if (track.year.isEmpty()) track.year = album->year;
-    showSubjectActions(anchor, {}, track);
+    showSubjectActions(anchor, {}, track, {}, -1, *album);
 }
 
 void MainWindow::showSubjectActions(const QPoint &anchor, const Album &album, const Track &track,
-                                    const QVector<Track> &list, int row) {
+                                    const QVector<Track> &list, int row, const Album &detailsAlbum) {
     const bool albumContext = !album.id.isEmpty();
     const auto id = albumContext ? album.id : track.file;
     auto *menu = new FrostedMenu(m_flow, this);
@@ -1574,6 +1647,8 @@ void MainWindow::showSubjectActions(const QPoint &anchor, const Album &album, co
         });
     add->setEnabled(!id.isEmpty() && !m_demo);
     menu->addAction("More info", this, [this, album, track, row] { showMediaInfo(album, track, row); });
+    if (!detailsAlbum.id.isEmpty())
+        menu->addAction("Album details", this, [this, detailsAlbum] { showMediaInfo(detailsAlbum, {}, -1); });
     if (!list.isEmpty()) {
         menu->addSeparator();
         menu->addAction("Save list as playlist…", this, [this, list] { createPlaylist(trackIds(list)); });
@@ -1605,6 +1680,7 @@ void MainWindow::showMediaInfo(const Album &album, const Track &selected, int ro
     connect(panel, &MediaInfoPanel::dismissRequested, this, &MainWindow::closeMediaInfo);
     if (isAlbum) panel->setAlbum(album);
     else panel->setTrack(track, row);
+    panel->setPlayback(m_player);
     placeOverlays();
     panel->show();
     panel->raise();

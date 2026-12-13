@@ -54,6 +54,11 @@ MediaInfoPanel::MediaInfoPanel(CoverFlowWidget *stage, const QString &eyebrow, c
     auto *titleLabel = infoLabel(title, "detailTitle", this);
     titleLabel->setWordWrap(true);
     titles->addWidget(titleLabel);
+    m_nowPlaying = infoLabel({}, "detailValue", this);
+    m_nowPlaying->setAccessibleName("Now playing");
+    m_nowPlaying->setWordWrap(true);
+    m_nowPlaying->hide();
+    titles->addWidget(m_nowPlaying);
     header->addLayout(titles, 1);
     auto *close = new QToolButton(this);
     close->setObjectName("closeMediaInfo");
@@ -129,6 +134,7 @@ void MediaInfoPanel::setTrack(const Track &track, int row) {
 }
 
 void MediaInfoPanel::setAlbum(const Album &album, const QVector<Track> *tracks) {
+    m_albumDetails = true;
     QStringList artists, singers, composers, albumArtists;
     double duration = 0.;
     if (tracks) {
@@ -149,5 +155,14 @@ void MediaInfoPanel::setAlbum(const Album &album, const QVector<Track> *tracks) 
         {"Songs", tracks ? QString::number(tracks->size()) : QString()},
         {"Duration", displayDuration(duration)}, {"Genre", album.genre}, {"Date", album.year}
     });
+}
+
+void MediaInfoPanel::setPlayback(const PlayerState &state) {
+    if (!m_albumDetails) return;
+    const auto title = state.nowPlayingTitle();
+    const QString text = title.isEmpty() ? QString() : tr("Now playing · %1").arg(title);
+    if (m_nowPlaying->text() == text) return;
+    m_nowPlaying->setText(text);
+    m_nowPlaying->setVisible(!text.isEmpty());
 }
 } // namespace PiTunes

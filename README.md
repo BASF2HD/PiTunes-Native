@@ -56,17 +56,18 @@ Use **Settings → Navidrome** to connect a server or `--music-folder` to select
 local folder. The standalone Mac build uses Core Audio for M4A decoding and
 outputs through the Mac's default sound device.
 
-## Runtime boundary
+## What runs on each platform
 
-```text
-Local Qt Widgets client -> loopback HTTP API -> MPD -> ALSA -> DAC
-Remote web browser ----> nginx ------------> same API
-                                Python -> SQLite + JSON user data
-```
+| Platform | Player | Library and services |
+| --- | --- | --- |
+| Windows and macOS desktop | Native C++ and Qt Widgets with the platform's audio APIs | SQLite and the standalone C++ backend in the same app process |
+| Raspberry Pi and Atom appliance | Native C++ and Qt Widgets, with MPD decoding and ALSA output | Python API for scanning, SQLite, artwork, playlists and device settings |
+| Remote browser | JavaScript for the optional web interface served by nginx | The same appliance API |
 
-Qt owns presentation; MPD owns audio and queue lifetime. Native code does not
-write the library database. `frontend/` remains at its established installed path
-for remote browsers. Native devices must never launch Chromium.
+The desktop packages run without Python or a browser. The appliance starts its
+Qt interface and uses the local API. A remote browser runs the JavaScript only
+when someone opens the web interface. GitHub's language bar measures repository
+source bytes, including the web interface and maintenance code.
 
 The client includes album paging/search, QPainter CoverFlow with perspective and
 cached reflections, mouse/wheel/keyboard/touch navigation, track lists, basic

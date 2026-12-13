@@ -71,6 +71,9 @@ PlayerState PlayerState::fromJson(const QJsonObject &o) {
     p.repeatMode = !boolValue(s["repeat"]) ? "off" : boolValue(s["single"]) ? "song" : "all";
     return p;
 }
+QString PlayerState::nowPlayingTitle() const {
+    return (state == "play" || state == "pause") && !track.file.isEmpty() ? track.title : QString();
+}
 QString timeLabel(double seconds) {
     const int s = qBound(0, int(qMin(seconds, 864000.)), 864000);
     return QString::number(s / 60) + ":" + QString::number(s % 60).rightJustified(2, '0');

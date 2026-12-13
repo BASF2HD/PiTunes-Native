@@ -1736,7 +1736,10 @@ struct Backend::Data {
 #ifdef Q_OS_MACOS
     ExtAudioFileRef appleDecoder = nullptr;
     std::unique_ptr<MacTrackPlayer> navTrack;
+    std::unique_ptr<MacTrackPlayer> preparedTrack;
     QUrl navStreamUrl;
+    QUrl preparedStreamUrl;
+    QString preparedFile;
     QElapsedTimer navStartup;
     bool navStarted = false;
 #endif
@@ -1911,6 +1914,11 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
         if (db.connection.isOpen()) schema(db.connection);
     }
     loadNavidromeConfig();
+#ifdef Q_OS_MACOS
+    m_prepareExpiry.setSingleShot(true);
+    m_prepareExpiry.setInterval(12000);
+    connect(&m_prepareExpiry, &QTimer::timeout, this, &Backend::clearPreparedTrack);
+#endif
     m_finishPlayback.setInterval(100);
     connect(&m_finishPlayback, &QTimer::timeout, this, [this] {
 #ifdef Q_OS_MACOS
@@ -2174,6 +2182,9 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
                 callback(QJsonDocument(error(res.error)).toJson(QJsonDocument::Compact), {});
                 return;
             }
+#ifdef Q_OS_MACOS
+            clearPreparedTrack();
+#endif
             m_navUrl = cleanUrl;
             m_navUser = cleanUser;
             m_navPass = effectivePass;
@@ -2489,7 +2500,16 @@ QJsonObject Backend::query(const QUrl &url) {
 }
 
 QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
+#ifdef Q_OS_MACOS
+    if (path == "/api/player/prepare") {
+        prepareNavidromeTrack(body);
+        return okay();
+    }
+#endif
     if (path == "/api/navidrome/disconnect") {
+#ifdef Q_OS_MACOS
+        clearPreparedTrack();
+#endif
         if (m_navSync) m_navSync->cancelled.store(true);
         if (m_artWarmCancel) m_artWarmCancel->store(true);
         m_navSyncing = false;
@@ -2830,6 +2850,9 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             m_finishPlayback.stop();
         }
     } else if (path == "/api/player/stop") {
+#ifdef Q_OS_MACOS
+        clearPreparedTrack();
+#endif
         stop();
     } else if (path == "/api/player/previous" || path == "/api/player/next") {
         if (m_data->queue.isEmpty()) return error("The playback queue is empty.");
@@ -2980,6 +3003,9 @@ void Backend::play(int position, bool startPaused) {
     d.position = position;
     d.track = {};
     const auto file = d.queue.value(position);
+#ifdef Q_OS_MACOS
+    if (file != d.preparedFile) clearPreparedTrack();
+#endif
     {
         Database db(m_index);
         QSqlQuery tracks(db.connection);
@@ -3000,11 +3026,18 @@ void Backend::play(int position, bool startPaused) {
         const QString songId = file.mid(10);
         const QString codec = d.track["codec"].toString().toLower();
         const QString ext = codec.isEmpty() ? QString("mp3") : codec;
-        const QUrl streamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream", {{"id", songId}});
+        QUrl streamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream", {{"id", songId}});
 #ifdef Q_OS_MACOS
         if (ext == "m4a" || ext == "mp3") {
+            if (d.preparedTrack && !d.preparedTrack->failed()) {
+                streamUrl = d.preparedStreamUrl;
+                d.navTrack = std::move(d.preparedTrack);
+                d.navTrack->setVolume(d.volume);
+            } else {
+                d.navTrack = std::make_unique<MacTrackPlayer>(streamUrl, d.volume, d.silent);
+            }
+            clearPreparedTrack();
             d.navStreamUrl = streamUrl;
-            d.navTrack = std::make_unique<MacTrackPlayer>(streamUrl, d.volume, d.silent);
             d.seconds = fallbackDuration;
             d.playing = !startPaused;
             d.paused = startPaused;
@@ -3025,6 +3058,51 @@ void Backend::play(int position, bool startPaused) {
     }
     playLocalFile(file, fallbackDuration, startPaused);
 }
+
+#ifdef Q_OS_MACOS
+void Backend::clearPreparedTrack() {
+    m_prepareExpiry.stop();
+    m_data->preparedTrack.reset();
+    m_data->preparedStreamUrl.clear();
+    m_data->preparedFile.clear();
+}
+
+void Backend::prepareNavidromeTrack(const QJsonObject &candidate) {
+    auto &d = *m_data;
+    const auto requestedFile = candidate["file"].toString();
+    const int albumId = textValue(candidate["albumId"]).toInt();
+    if (m_navUrl.isEmpty() || m_navUser.isEmpty() || m_navPass.isEmpty() ||
+        (albumId <= 0 && !requestedFile.startsWith("navidrome:"))) {
+        clearPreparedTrack();
+        return;
+    }
+    if (d.loadingTrack || (d.playing && d.navTrack && d.navTrack->state().waiting)) return;
+
+    Database db(m_index);
+    QSqlQuery track(db.connection);
+    if (albumId > 0) {
+        track.prepare("SELECT file,codec FROM tracks WHERE album_id=? ORDER BY track,title,file LIMIT 1");
+        track.addBindValue(albumId);
+    } else {
+        track.prepare("SELECT file,codec FROM tracks WHERE file=?");
+        track.addBindValue(requestedFile);
+    }
+    if (!track.exec() || !track.next()) {
+        clearPreparedTrack();
+        return;
+    }
+    const auto file = track.value(0).toString();
+    if (file == d.preparedFile) return;
+    clearPreparedTrack();
+    const auto codec = track.value(1).toString();
+    if (!file.startsWith("navidrome:") || (codec != "m4a" && codec != "mp3") ||
+        (d.navTrack && file == d.track["file"].toString())) return;
+    d.preparedFile = file;
+    d.preparedStreamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream", {{"id", file.mid(10)}});
+    d.preparedTrack = std::make_unique<MacTrackPlayer>(d.preparedStreamUrl, d.volume, d.silent);
+    m_prepareExpiry.start();
+}
+#endif
 
 void Backend::downloadNavidromeTrack(const QUrl &streamUrl, const QString &extension, double duration, bool startPaused) {
     const auto temp = std::make_shared<QTemporaryDir>();

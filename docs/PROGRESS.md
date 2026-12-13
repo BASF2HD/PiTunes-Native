@@ -1130,3 +1130,24 @@ Verified the downloaded app's source commit, arm64 executable, bundle
 signature, checksum and Cocoa launch on the development Mac. Both
 [Windows builds](https://github.com/BASF2HD/PiTunes-Native/actions/runs/49086699433)
 also passed regression and packaging checks for the shared backend changes.
+
+## Prepared Navidrome playback and live song details
+
+On the development Mac against its configured HTTPS Navidrome server, a
+muted AVFoundation probe reached 100 ms of M4A playback 1.147 s after a cold
+start and 0.205 s after preparation. The corresponding MP3 sample took 0.839 s
+and 0.616 s. These are two sample tracks and exclude time spent preparing.
+The standalone Mac client prepares one selected track or album opener while
+idle, releases it after 12 seconds, and reuses it only for the matching song.
+
+Cover Flow keeps the browsed item caption and exposes the active song in the
+transport area when the caption shows another item. Album Details updates its
+now-playing title independently of its metadata fetch. Standalone controls
+use the playback response immediately and poll faster only while buffering.
+
+The appliance Navidrome proxy forwards available bytes without waiting for
+each 64 KiB read to fill and disables nginx buffering for that response. The
+live HTTP fixture verifies early bytes and preservation of the Range response.
+Qt 5 and Qt 6 native suites, including Cocoa prepare/reuse and pause, seek and
+advance, passed on the development Mac. Physical Pi and Atom timings remain
+to be measured.

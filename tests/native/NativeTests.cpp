@@ -452,6 +452,21 @@ private slots:
             });
         QTRY_VERIFY(connected);
         QTRY_COMPARE(request("/api/navidrome/status")["trackCount"].toInt(), 3);
+        const auto streamSalts = [&] {
+            QSet<QString> salts;
+            for (const auto &entry : server.requests) {
+                const auto url = QUrl::fromEncoded(entry.split(' ').value(1));
+                const QUrlQuery args(url);
+                if (url.path() == "/rest/stream" && args.queryItemValue("id") == "first")
+                    salts.insert(args.queryItemValue("s"));
+            }
+            return salts;
+        };
+        const QJsonObject candidate{{"file", "navidrome:first"}};
+        QVERIFY(request("/api/player/prepare", &candidate)["ok"].toBool());
+        QTRY_COMPARE(streamSalts().size(), 1);
+        QCOMPARE(status()["state"].toString(), QString("stop"));
+        QCOMPARE(status()["playlistlength"].toInt(), 0);
         const QJsonObject play{{"file", "navidrome:first"},
             {"queue", QJsonArray{"navidrome:first", "navidrome:second", "navidrome:third"}}};
         QCOMPARE(request("/api/player/play", &play)["status"].toObject()["state"].toString(), QString("play"));
@@ -459,6 +474,7 @@ private slots:
         startup.start();
         QTRY_VERIFY_WITH_TIMEOUT(status()["elapsed"].toDouble() > 0.1, 3500);
         QVERIFY(startup.elapsed() < slowTailMs);
+        QCOMPARE(streamSalts().size(), 1);
         qInfo() << "Navidrome M4A playback reached 100 ms after" << startup.elapsed() << "ms";
         QVERIFY(!status()["buffering"].toBool());
 
@@ -561,8 +577,12 @@ private slots:
         QTRY_COMPARE(flow->accessibleDescription(), caption);
         flow->select(1);
         QTRY_COMPARE(flow->accessibleDescription(), QString("Browsing album\nAlbum artist | 1992"));
+        auto *title = window.findChild<QLabel *>("nowPlayingTitle");
+        QVERIFY(title);
+        QCOMPARE(title->text(), QString("Now playing · The song"));
         flow->select(0, false);
         QCOMPARE(flow->accessibleDescription(), caption);
+        QVERIFY(title->text().isEmpty());
     }
     void searchOverlayKeepsTheStageAndTransportInPlace() {
         HttpFixture server;
@@ -1283,11 +1303,14 @@ private slots:
     }
     void moreInfoHydratesSongAndAlbumDetails() {
         HttpFixture server;
-        server.respond = [](const QByteArray &request) {
+        bool advanced = false;
+        server.respond = [&advanced](const QByteArray &request) {
             if (request.startsWith("GET /api/library/albums")) {
                 return HttpFixture::Response{R"({"albums":[{"id":1,"title":"Playing"},{"id":2,"title":"Other","albumArtist":"Album Artist","year":1984,"genre":"Soundtrack"}],"total":2})"};
             }
             if (request.startsWith("GET /api/player/state")) {
+                if (advanced)
+                    return HttpFixture::Response{R"({"status":{"state":"play"},"song":{"file":"a/other.flac","Title":"Next song","albumId":1}})"};
                 return HttpFixture::Response{R"({"status":{"state":"play","bitrate":920},"song":{"file":"a/song.flac","Title":"Playing song","albumId":1}})"};
             }
             if (request.startsWith("GET /api/library/album/1/tracks")) {
@@ -1343,6 +1366,9 @@ private slots:
         QCOMPARE(field("Artist"), QString("First, Second"));
         QCOMPARE(field("Duration"), QString("5:20"));
         QCOMPARE(field("Genre"), QString("Soundtrack"));
+        QCOMPARE(field("Now playing"), QString("Now playing · Playing song"));
+        advanced = true;
+        QTRY_COMPARE(field("Now playing"), QString("Now playing · Next song"));
     }
     void albumStripBrowsesAcrossPagesWithoutChangingPlayback() {
         HttpFixture server;

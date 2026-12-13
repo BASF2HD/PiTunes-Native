@@ -52,6 +52,51 @@ class NativeHttpTest(unittest.TestCase):
         conn.putheader("Content-Length", 3 * 1024 * 1024); conn.endheaders()
         self.assertEqual(conn.getresponse().status, 413)
 
+    def test_navidrome_proxy_forwards_audio_before_the_tail_arrives(self):
+        release_tail = threading.Event()
+        first = b"A" * 1024
+        tail = b"B" * 2048
+        total = len(first) + len(tail)
+
+        class NavidromeSite(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.headers.get("Range") != f"bytes=0-{total - 1}":
+                    self.send_error(400)
+                    return
+                self.send_response(206)
+                self.send_header("Content-Length", str(total))
+                self.send_header("Content-Range", f"bytes 0-{total - 1}/{total}")
+                self.send_header("Content-Type", "audio/mp4")
+                self.end_headers()
+                self.wfile.write(first)
+                if release_tail.wait(5):
+                    self.wfile.write(tail)
+
+            def log_message(self, *_args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), NavidromeSite) as site:
+            worker = threading.Thread(target=site.serve_forever, daemon=True)
+            worker.start()
+            config = Path(self.tmp.name) / "config" / "navidrome.json"
+            config.parent.mkdir(parents=True, exist_ok=True)
+            config.write_text(json.dumps({"url": f"http://127.0.0.1:{site.server_port}",
+                                          "username": "fixture", "password": "fixture"}))
+            try:
+                request = urllib.request.Request(self.url + "/api/navidrome/stream?id=sample",
+                                                 headers={"Range": f"bytes=0-{total - 1}"})
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    self.assertEqual(response.status, 206)
+                    self.assertEqual(response.headers["X-Accel-Buffering"], "no")
+                    self.assertEqual(response.read(len(first)), first)
+                    release_tail.set()
+                    self.assertEqual(response.read(), tail)
+            finally:
+                release_tail.set()
+                config.unlink(missing_ok=True)
+                site.shutdown()
+                worker.join()
+
     def test_native_radio_icon_wait_returns_art_on_a_cold_cache(self):
         icon = b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32"/></svg>'
 

@@ -29,6 +29,7 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 private:
     void refreshPlayer();
+    void applyPlayerState(const QJsonObject &object);
     void command(const QString &path, const QJsonObject &body = {});
     void sendNextCommand();
     void showAlbum(int row, bool play = false);
@@ -62,11 +63,16 @@ private:
     void reloadCurrentShelf();
     void updateFavouriteHearts();
     void syncCaptionHeart();
+    void syncNowPlayingTitle();
+#ifdef Q_OS_MACOS
+    void preparePlaybackForCover();
+    void schedulePlaybackPreparation(const QJsonObject &candidate);
+#endif
     QPair<QString, bool> captionFavouriteSubject() const;
     void toggleFavourite(const QString &id, bool album);
     void showCaptionActions();
     void showSubjectActions(const QPoint &anchor, const Album &album, const Track &track,
-                            const QVector<Track> &list = {}, int row = -1);
+                            const QVector<Track> &list = {}, int row = -1, const Album &detailsAlbum = {});
     void showMediaInfo(const Album &album, const Track &track, int row);
     void closeMediaInfo();
     void choosePlaylist(const QJsonArray &ids);
@@ -84,7 +90,7 @@ private:
     QPointer<QNetworkReply> m_browseCountReply;
     QPointer<QToolButton> m_pressedBrowseTab;
     QString m_drawerAlbumId;
-    QLabel *m_message, *m_time;
+    QLabel *m_message, *m_time, *m_nowPlaying;
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     QWidget *m_desktopBrand;
     QLabel *m_desktopBrandText;
@@ -100,6 +106,10 @@ private:
     QSlider *m_seek, *m_volume, *m_albumStrip;
     int m_volumeBeforeMute = 25;
     QTimer m_poll, m_searchDelay, m_snapBack;
+#ifdef Q_OS_MACOS
+    QTimer m_preparePlayback;
+    QJsonObject m_playbackCandidate;
+#endif
     PlayerState m_player;
     bool m_demo = false, m_pollPending = false, m_commandPending = false;
     bool m_initialAlbumFocused = false;
