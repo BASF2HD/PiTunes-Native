@@ -397,14 +397,14 @@ void CoverFlowWidget::setTransportInset(int pixels) {
     m_transportInset = pixels;
     updateCaptionLayout();
     prefetch();
-    update();
+    requestRepaint();
 }
 void CoverFlowWidget::setCaptionFontSizes(CaptionFontSizes sizes) {
     const auto limit = [](int pixels) { return qBound(CaptionFontSizes::minimum, pixels, CaptionFontSizes::maximum); };
     m_captionFontSizes = {limit(sizes.title), limit(sizes.artist), limit(sizes.album)};
     updateCaptionLayout();
     prefetch();
-    update();
+    requestRepaint();
     emit captionLayoutChanged();
     emit artworkBackdropChanged();
 }
@@ -678,7 +678,7 @@ void CoverFlowWidget::setPlayback(const PlayerState &state) {
     m_playingCaption = caption;
     m_captionPlayback = state;
     updateCaption();
-    update();
+    requestRepaint();
 }
 void CoverFlowWidget::updateCaption() {
     const int previousRow = m_captionRow;
@@ -713,7 +713,7 @@ void CoverFlowWidget::updateCaption() {
 void CoverFlowWidget::setCaptionClearance(int lowerEdge) {
     if (lowerEdge == m_captionClearance) return;
     m_captionClearance = lowerEdge;
-    update();
+    requestRepaint();
 }
 void CoverFlowWidget::prefetch() {
     QStringList keys;

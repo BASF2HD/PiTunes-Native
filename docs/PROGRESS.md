@@ -1154,7 +1154,9 @@ to be measured.
 
 Replaced the QSS rounded borders on the album transport seek strip and its
 dragging thumb (`AlbumRailFrame` and `AlbumStrip::paintEvent`) with antialiased
-`QPainter::drawRoundedRect` geometry matching `RoundPlayButton`, and removed the
-transport `Now playing` line to restore the previous footer height. Both Debug
-and Release built cleanly on macOS with Qt 5.15.19, and all 59 offscreen native
-tests passed.
+`QPainter::drawRoundedRect` geometry matching `RoundPlayButton`, removed the
+transport `Now playing` line to restore the previous footer height, and switched
+`CoverFlowWidget` playback/caption/inset setters from `update()` to
+`requestRepaint()` so GPU viewports repaint immediately when playback starts.
+Both Debug and Release built cleanly on macOS with Qt 5.15.19, and all 59
+offscreen native tests passed.
