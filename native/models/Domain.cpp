@@ -67,6 +67,7 @@ PlayerState PlayerState::fromJson(const QJsonObject &o) {
     p.volume = qBound(-1, int(numberValue(s["volume"], -1)), 100);
     p.queueLength = qBound(0., numberValue(s["playlistlength"]), 100000.);
     p.shuffle = boolValue(s["random"]);
+    p.buffering = boolValue(s["buffering"]);
     p.repeatMode = !boolValue(s["repeat"]) ? "off" : boolValue(s["single"]) ? "song" : "all";
     return p;
 }

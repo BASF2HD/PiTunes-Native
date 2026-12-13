@@ -34,7 +34,7 @@ struct PlayerState {
     Track track;
     double elapsed = 0, duration = 0;
     int volume = -1, queueLength = 0;
-    bool shuffle = false;
+    bool shuffle = false, buffering = false;
     static PlayerState fromJson(const QJsonObject &object);
 };
 QString timeLabel(double seconds);

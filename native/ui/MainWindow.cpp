@@ -1266,7 +1266,8 @@ void MainWindow::refreshPlayer() {
         m_mute->setIcon(volumeIcon);
         m_mute->setAccessibleName(muted ? "Unmute" : "Mute");
         m_mute->setToolTip(m_mute->accessibleName());
-        m_time->setText(timeLabel(m_player.elapsed) + " / " + (m_player.duration > 0 ? timeLabel(m_player.duration) : "--:--"));
+        m_time->setText(m_player.buffering ? QStringLiteral("Buffering…") :
+            timeLabel(m_player.elapsed) + " / " + (m_player.duration > 0 ? timeLabel(m_player.duration) : "--:--"));
         m_flow->setPlayback(m_player);
         focusInitialPlaybackAlbum();
         if (m_trackDrawer) m_trackDrawer->setPlayback(m_player);

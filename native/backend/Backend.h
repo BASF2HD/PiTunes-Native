@@ -8,6 +8,8 @@
 #include <atomic>
 #include <memory>
 
+class QTemporaryDir;
+
 namespace PiTunes {
 struct NavidromeSyncState;
 class Backend : public QObject {
@@ -39,7 +41,7 @@ private:
     QString m_navSourceMode = "all";
     QString m_navError;
     QString m_navServerVersion;
-    QString m_navTempAudioFile;
+    std::shared_ptr<QTemporaryDir> m_navTempAudio;
     bool m_navConnected = false;
     bool m_navSyncing = false;
     qint64 m_navLastSync = 0;
@@ -58,6 +60,7 @@ private:
     QJsonObject mutate(const QString &path, const QJsonObject &body);
     QJsonObject status() const;
     void play(int position, bool startPaused = false);
+    void downloadNavidromeTrack(const QUrl &streamUrl, const QString &extension, double duration, bool startPaused);
     void advanceTrack(bool manual);
     void playLocalFile(const QString &file, double fallbackDuration, bool startPaused);
     void stop();

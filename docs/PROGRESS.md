@@ -1106,3 +1106,20 @@ six download links returned HTTP 200.
 
 The GitHub README now opens with the desktop screenshot served by GitHub
 Pages. The transparent white splash logo blended into GitHub's light theme.
+
+## macOS Navidrome playback startup
+
+13 December 2026 (Europe/London). The published arm64 process was observed
+opening a 39 MiB Navidrome temporary file. Its playback implementation waits
+for the whole HTTP response before decoding. The macOS standalone backend now
+streams M4A and MP3 songs through AVFoundation and shows a buffering status.
+It keeps the selected queue and shares the existing Next and automatic advance
+logic. A stream rejected before playback can use the existing download path.
+Downloaded tracks now use isolated temporary directories.
+
+On the development Apple silicon Mac, the Qt 5.15.19 and Qt 6.7.3 Cocoa
+tests reached 100 ms of playback at 358 ms and 306 ms, respectively, with the
+fixture withholding the tail of the M4A file for 4.5 seconds. The test also
+covers pause, exact seek, resume, manual Next, automatic continuation and
+stop. Both Qt versions passed the offscreen suite and the separate Cocoa
+test. The timings are from a loopback fixture with muted output.

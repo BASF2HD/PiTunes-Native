@@ -24,6 +24,7 @@
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QStorageInfo>
+#include <QTemporaryDir>
 #include <QUrlQuery>
 #include <QUuid>
 #include <QtConcurrent>
@@ -59,6 +60,7 @@
 #endif
 #include <miniaudio.h>
 #ifdef Q_OS_MACOS
+#include "MacTrackPlayer.h"
 #include <AudioToolbox/AudioToolbox.h>
 #endif
 
@@ -1733,6 +1735,10 @@ struct Backend::Data {
     std::weak_ptr<RadioStream> radioWorker;
 #ifdef Q_OS_MACOS
     ExtAudioFileRef appleDecoder = nullptr;
+    std::unique_ptr<MacTrackPlayer> navTrack;
+    QUrl navStreamUrl;
+    QElapsedTimer navStartup;
+    bool navStarted = false;
 #endif
 #ifdef Q_OS_WIN
     bool mfStarted = false;
@@ -1907,6 +1913,26 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
     loadNavidromeConfig();
     m_finishPlayback.setInterval(100);
     connect(&m_finishPlayback, &QTimer::timeout, this, [this] {
+#ifdef Q_OS_MACOS
+        auto &d = *m_data;
+        if (d.navTrack) {
+            const auto state = d.navTrack->state();
+            if (state.elapsed > 0.) d.navStarted = true;
+            if (state.failed && !d.navStarted) {
+                const auto url = d.navStreamUrl;
+                const auto extension = d.track["codec"].toString().toLower();
+                d.navTrack.reset();
+                m_finishPlayback.stop();
+                downloadNavidromeTrack(url, extension, d.seconds, d.paused);
+            } else if (state.failed || (!d.navStarted && d.navStartup.elapsed() >= 15000)) {
+                stop();
+                d.problem = "Could not play the Navidrome audio stream.";
+            } else if (state.ended && d.playing) {
+                advanceTrack(false);
+            }
+            return;
+        }
+#endif
         if (m_data->radio && !m_data->haveDevice) {
             auto &stream = *m_data->radio;
             if (!stream.started && m_data->radioWorker.expired()) {
@@ -1948,7 +1974,6 @@ Backend::~Backend() {
     if (m_artWarmCancel) m_artWarmCancel->store(true, std::memory_order_release);
     if (m_navSync) m_navSync->cancelled.store(true);
     stop();
-    if (!m_navTempAudioFile.isEmpty()) QFile::remove(m_navTempAudioFile);
 #ifdef Q_OS_WIN
     if (m_data->mfStarted && mf().shutdown) mf().shutdown();
 #endif
@@ -2779,6 +2804,14 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             if (first < 0) { queue.prepend(file); first = 0; }
             m_data->queue = std::move(queue);
             play(first);
+#ifdef Q_OS_MACOS
+        } else if (m_data->paused && m_data->navTrack) {
+            m_data->navStartup.restart();
+            m_data->navTrack->play();
+            m_data->playing = true;
+            m_data->paused = false;
+            m_finishPlayback.start();
+#endif
         } else if (m_data->paused && (m_data->haveDevice || m_data->loadingTrack)) {
             if (m_data->haveDevice && ma_device_start(&m_data->device) != MA_SUCCESS) return error("Could not resume playback.");
             m_data->playing = true;
@@ -2788,6 +2821,9 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         else return error("Choose an album or a song first.");
     } else if (path == "/api/player/pause") {
         if (m_data->playing) {
+#ifdef Q_OS_MACOS
+            if (m_data->navTrack) m_data->navTrack->pause();
+#endif
             if (m_data->haveDevice) ma_device_stop(&m_data->device);
             m_data->playing = false;
             m_data->paused = true;
@@ -2807,9 +2843,21 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             return error("Could not change the selected device's hardware volume.");
 #endif
         m_data->volume = volume;
+#ifdef Q_OS_MACOS
+        if (m_data->navTrack) m_data->navTrack->setVolume(volume);
+#endif
         if (m_data->mixer == "software" && m_data->haveDevice)
             ma_device_set_master_volume(&m_data->device, volume / 100.f);
-    } else if (path == "/api/player/seek" && m_data->haveDevice) {
+    } else if (path == "/api/player/seek") {
+#ifdef Q_OS_MACOS
+        if (m_data->navTrack) {
+            const auto duration = m_data->navTrack->state().duration;
+            if (duration <= 0.) return error("The Navidrome track is still loading.");
+            m_data->navTrack->seek(qBound(0., body["seconds"].toDouble(), duration));
+            return status();
+        }
+#endif
+        if (!m_data->haveDevice) return error("The current source is not ready to seek.");
         if (m_data->seconds <= 0) return error("This source cannot be seeked.");
         const double targetSec = qBound(0., body["seconds"].toDouble(), m_data->seconds);
         const auto frame = ma_uint64(targetSec * m_data->sampleRate);
@@ -2848,11 +2896,21 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
 
 QJsonObject Backend::status() const {
     const auto &d = *m_data;
-    const double elapsed = d.sampleRate ? double(d.frames.load()) / d.sampleRate : 0;
+    double elapsed = d.sampleRate ? double(d.frames.load()) / d.sampleRate : 0;
+    double duration = d.seconds;
+    bool buffering = d.playing && d.loadingTrack;
+#ifdef Q_OS_MACOS
+    if (d.navTrack) {
+        const auto state = d.navTrack->state();
+        elapsed = state.elapsed;
+        if (state.duration > 0.) duration = state.duration;
+        buffering = d.playing && state.waiting;
+    }
+#endif
     const bool radio = bool(d.radio);
     return {{"inputSource", radio ? "radio" : "local"},
             {"status", QJsonObject{{"state", d.playing ? "play" : d.paused ? "pause" : "stop"},
-                                  {"elapsed", elapsed}, {"duration", d.seconds}, {"playlistlength", d.queue.size()},
+                                  {"elapsed", elapsed}, {"duration", duration}, {"buffering", buffering}, {"playlistlength", d.queue.size()},
                                   {"volume", d.mixer == "none" ? -1 : d.volume}, {"repeat", d.repeatMode != "off"}, {"single", d.repeatMode == "song"},
                                   {"random", d.shuffle}, {"playbackError", d.radioError.isEmpty() ? d.problem : d.radioError}}},
             {"song", d.track}};
@@ -2892,6 +2950,9 @@ void Backend::stop() {
     if (d.haveDecoder) { ma_decoder_uninit(&d.decoder); d.haveDecoder = false; }
 #ifdef Q_OS_MACOS
     if (d.appleDecoder) { ExtAudioFileDispose(d.appleDecoder); d.appleDecoder = nullptr; }
+    d.navTrack.reset();
+    d.navStreamUrl.clear();
+    d.navStarted = false;
 #endif
     if (d.radio) {
         d.radio->cancelled.store(true, std::memory_order_release);
@@ -2902,6 +2963,7 @@ void Backend::stop() {
     d.mfBuffer.clear();
     d.mfOffset = 0;
 #endif
+    m_navTempAudio.reset();
     d.sampleRate = 0;
     d.channels = 0;
     d.playing = d.paused = false;
@@ -2938,50 +3000,23 @@ void Backend::play(int position, bool startPaused) {
         const QString songId = file.mid(10);
         const QString codec = d.track["codec"].toString().toLower();
         const QString ext = codec.isEmpty() ? QString("mp3") : codec;
-        const quint64 gen = ++m_navPlayGen;
         const QUrl streamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream", {{"id", songId}});
-        const QString tempFile = QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-            .filePath(QString("pitunes-nav-%1.%2").arg(gen).arg(ext));
-        d.playing = !startPaused;
-        d.paused = startPaused;
-        d.loadingTrack = true;
-        auto *watcher = new QFutureWatcher<QString>(this);
-        QPointer<Backend> guard(this);
-        connect(watcher, &QFutureWatcher<QString>::finished, this,
-                [this, guard, watcher, gen, tempFile, fallbackDuration] {
-            const auto err = watcher->result();
-            watcher->deleteLater();
-            if (!guard || gen != m_navPlayGen.load()) {
-                QFile::remove(tempFile);
-                return;
+#ifdef Q_OS_MACOS
+        if (ext == "m4a" || ext == "mp3") {
+            d.navStreamUrl = streamUrl;
+            d.navTrack = std::make_unique<MacTrackPlayer>(streamUrl, d.volume, d.silent);
+            d.seconds = fallbackDuration;
+            d.playing = !startPaused;
+            d.paused = startPaused;
+            d.navStartup.start();
+            if (!startPaused) {
+                d.navTrack->play();
+                m_finishPlayback.start();
             }
-            m_data->loadingTrack = false;
-            if (!err.isEmpty()) {
-                QFile::remove(tempFile);
-                m_data->playing = false;
-                m_data->paused = false;
-                m_data->problem = err;
-                return;
-            }
-            if (!m_navTempAudioFile.isEmpty() && m_navTempAudioFile != tempFile) {
-                QFile::remove(m_navTempAudioFile);
-            }
-            m_navTempAudioFile = tempFile;
-            playLocalFile(tempFile, fallbackDuration, m_data->paused);
-        });
-        watcher->setFuture(QtConcurrent::run([streamUrl, tempFile]() -> QString {
-            QString err;
-            const auto bytes = httpGetBytes(streamUrl, 128 * 1024 * 1024, err);
-            if (!err.isEmpty() || bytes.isEmpty()) {
-                return err.isEmpty() ? QString("Navidrome stream returned no audio data.") : err;
-            }
-            QFile out(tempFile);
-            if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size()) {
-                return "Could not buffer Navidrome audio stream.";
-            }
-            out.close();
-            return {};
-        }));
+            return;
+        }
+#endif
+        downloadNavidromeTrack(streamUrl, ext, fallbackDuration, startPaused);
         return;
     }
     if (!QFileInfo(file).isFile()) {
@@ -2989,6 +3024,48 @@ void Backend::play(int position, bool startPaused) {
         return;
     }
     playLocalFile(file, fallbackDuration, startPaused);
+}
+
+void Backend::downloadNavidromeTrack(const QUrl &streamUrl, const QString &extension, double duration, bool startPaused) {
+    const auto temp = std::make_shared<QTemporaryDir>();
+    if (!temp->isValid()) {
+        stop();
+        m_data->problem = "Could not create temporary storage for Navidrome audio.";
+        return;
+    }
+    const auto safeExtension = audioExtensions.contains(extension) ? extension : QString("mp3");
+    const auto tempFile = temp->filePath("track." + safeExtension);
+    const auto generation = ++m_navPlayGen;
+    m_data->playing = !startPaused;
+    m_data->paused = startPaused;
+    m_data->loadingTrack = true;
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this,
+            [this, watcher, generation, temp, tempFile, duration] {
+        const auto error = watcher->result();
+        watcher->deleteLater();
+        if (generation != m_navPlayGen.load()) return;
+        m_data->loadingTrack = false;
+        if (!error.isEmpty()) {
+            stop();
+            m_data->problem = error;
+            return;
+        }
+        m_navTempAudio = temp;
+        const bool paused = m_data->paused;
+        m_data->playing = m_data->paused = false;
+        playLocalFile(tempFile, duration, paused);
+    });
+    watcher->setFuture(QtConcurrent::run([streamUrl, temp, safeExtension]() -> QString {
+        QString error;
+        const auto bytes = httpGetBytes(streamUrl, 128 * 1024 * 1024, error);
+        if (!error.isEmpty()) return error;
+        if (bytes.isEmpty()) return "Navidrome stream returned no audio data.";
+        QFile out(temp->filePath("track." + safeExtension));
+        if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size())
+            return "Could not buffer Navidrome audio stream.";
+        return {};
+    }));
 }
 
 void Backend::playLocalFile(const QString &file, double decodedSeconds, bool startPaused) {

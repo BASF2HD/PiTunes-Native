@@ -31,6 +31,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QScrollBar>
 #include <QSlider>
@@ -54,7 +55,14 @@ using namespace PiTunes;
 
 class HttpFixture : public QTcpServer {
 public:
-    struct Response { QByteArray body; int delay = 0; int status = 200; };
+    struct Response {
+        QByteArray body;
+        int delay = 0;
+        int status = 200;
+        QByteArray headers;
+        int firstChunk = 0;
+        int tailDelay = 0;
+    };
     std::function<Response(QByteArray)> respond;
     QList<QByteArray> requests;
     HttpFixture() {
@@ -75,11 +83,21 @@ public:
                     socket->setProperty("responded", true); requests.append(*data);
                     const auto response = respond ? respond(*data) : Response{"{}"};
                     QPointer<QTcpSocket> guard(socket);
-                    QTimer::singleShot(response.delay, this, [guard, response] {
+                    QTimer::singleShot(response.delay, this, [this, guard, response] {
                         if (!guard) return;
                         guard->write("HTTP/1.1 " + QByteArray::number(response.status) + " OK\r\nContent-Length: "
-                            + QByteArray::number(response.body.size()) + "\r\nConnection: close\r\n\r\n" + response.body);
-                        guard->disconnectFromHost();
+                            + QByteArray::number(response.body.size()) + "\r\nConnection: close\r\n" + response.headers + "\r\n");
+                        if (response.firstChunk > 0 && response.firstChunk < response.body.size()) {
+                            guard->write(response.body.left(response.firstChunk));
+                            QTimer::singleShot(response.tailDelay, this, [guard, tail = response.body.mid(response.firstChunk)] {
+                                if (!guard) return;
+                                guard->write(tail);
+                                guard->disconnectFromHost();
+                            });
+                        } else {
+                            guard->write(response.body);
+                            guard->disconnectFromHost();
+                        }
                     });
                 });
             }
@@ -359,6 +377,107 @@ private slots:
         QCOMPARE(status()["albumCount"].toInt(), 2);
         QCOMPARE(status()["trackCount"].toInt(), 2);
     }
+#ifdef Q_OS_MACOS
+    void standaloneMacStartsNavidromeBeforeTheDownloadFinishes() {
+        if (QGuiApplication::platformName() != "cocoa") QSKIP("AVFoundation playback requires the Cocoa event loop.");
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QFile pcm(temp.filePath("input.wav"));
+        QVERIFY(pcm.open(QIODevice::WriteOnly));
+        QDataStream wav(&pcm);
+        wav.setByteOrder(QDataStream::LittleEndian);
+        const quint32 dataBytes = 18 * 48000 * 4;
+        wav.writeRawData("RIFF", 4); wav << quint32(dataBytes + 36); wav.writeRawData("WAVEfmt ", 8);
+        wav << quint32(16) << quint16(1) << quint16(2) << quint32(48000) << quint32(192000) << quint16(4) << quint16(16);
+        wav.writeRawData("data", 4); wav << dataBytes;
+        QByteArray noise(dataBytes, '\0');
+        QRandomGenerator generator(42);
+        for (auto &sample : noise) sample = char(generator.generate() & 0xff);
+        QCOMPARE(pcm.write(noise), qint64(dataBytes));
+        pcm.close();
+        QFile m4a(temp.filePath("test.m4a"));
+        QCOMPARE(QProcess::execute("/usr/bin/afconvert", {"-f", "m4af", "-d", "aac", "-b", "128000", pcm.fileName(), m4a.fileName()}), 0);
+        QVERIFY(m4a.open(QIODevice::ReadOnly));
+        const auto audio = m4a.readAll();
+        const int firstChunk = 96 * 1024;
+        QVERIFY(audio.size() > firstChunk);
+
+        HttpFixture server;
+        const int slowTailMs = 4500;
+        server.respond = [&](const QByteArray &request) -> HttpFixture::Response {
+            const auto url = QUrl::fromEncoded(request.split(' ').value(1));
+            if (url.path() == "/rest/getAlbumList2") {
+                return {R"({"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"sample"}]}}})"};
+            }
+            if (url.path() == "/rest/getAlbum") {
+                return {R"({"subsonic-response":{"status":"ok","album":{"name":"Sample","song":[
+                    {"id":"first","title":"First","suffix":"m4a","duration":18},
+                    {"id":"second","title":"Second","suffix":"m4a","duration":18},
+                    {"id":"third","title":"Third","suffix":"m4a","duration":18}]}}})"};
+            }
+            if (url.path() != "/rest/stream") return {R"({"subsonic-response":{"status":"ok"}})"};
+
+            int start = 0;
+            int last = audio.size() - 1;
+            QByteArray headers = "Content-Type: audio/mp4\r\nAccept-Ranges: bytes\r\n";
+            int status = 200;
+            for (const auto &line : request.split('\n')) {
+                if (!line.toLower().startsWith("range: bytes=")) continue;
+                const auto bounds = line.mid(sizeof("range: bytes=") - 1).trimmed().split('-');
+                start = bounds.value(0).toInt();
+                if (!bounds.value(1).isEmpty()) last = qMin(last, bounds.value(1).toInt());
+                status = 206;
+                headers += "Content-Range: bytes " + QByteArray::number(start) + '-' + QByteArray::number(last)
+                    + '/' + QByteArray::number(audio.size()) + "\r\n";
+                break;
+            }
+            return {audio.mid(start, last - start + 1), 0, status, headers, firstChunk, slowTailMs};
+        };
+        Backend backend(temp.path(), nullptr, temp.filePath("index.sqlite"), true);
+        ApiClient api(server.url());
+        api.setLocalDispatch(backend.transport());
+        const auto request = [&](const QString &path, const QJsonObject *body = nullptr) {
+            QJsonObject result;
+            backend.transport()(server.url().resolved(QUrl(path)), body != nullptr,
+                body ? QJsonDocument(*body).toJson() : QByteArray(),
+                [&](QByteArray bytes, QString) { result = QJsonDocument::fromJson(bytes).object(); });
+            return result;
+        };
+        const auto status = [&] { return request("/api/player/state")["status"].toObject(); };
+        bool connected = false;
+        api.post("/api/navidrome/connect", {{"url", server.url().toString()}, {"username", "test"}, {"password", "test"}},
+            [&](QJsonObject result, QString error) {
+                QVERIFY2(error.isEmpty(), qPrintable(error));
+                connected = result["connected"].toBool();
+            });
+        QTRY_VERIFY(connected);
+        QTRY_COMPARE(request("/api/navidrome/status")["trackCount"].toInt(), 3);
+        const QJsonObject play{{"file", "navidrome:first"},
+            {"queue", QJsonArray{"navidrome:first", "navidrome:second", "navidrome:third"}}};
+        QCOMPARE(request("/api/player/play", &play)["status"].toObject()["state"].toString(), QString("play"));
+        QElapsedTimer startup;
+        startup.start();
+        QTRY_VERIFY_WITH_TIMEOUT(status()["elapsed"].toDouble() > 0.1, 3500);
+        QVERIFY(startup.elapsed() < slowTailMs);
+        qInfo() << "Navidrome M4A playback reached 100 ms after" << startup.elapsed() << "ms";
+        QVERIFY(!status()["buffering"].toBool());
+
+        const QJsonObject empty;
+        QCOMPARE(request("/api/player/pause", &empty)["status"].toObject()["state"].toString(), QString("pause"));
+        const QJsonObject seek{{"seconds", 2.0}};
+        QVERIFY(request("/api/player/seek", &seek)["status"].isObject());
+        QTRY_VERIFY(status()["elapsed"].toDouble() > 1.9);
+        QCOMPARE(request("/api/player/play", &empty)["status"].toObject()["state"].toString(), QString("play"));
+        QTRY_VERIFY(status()["elapsed"].toDouble() > 2.1);
+        QCOMPARE(request("/api/player/next", &empty)["song"].toObject()["file"].toString(), QString("navidrome:second"));
+        QTRY_VERIFY_WITH_TIMEOUT(status()["elapsed"].toDouble() > 0.1, 3500);
+        const QJsonObject seekNearEnd{{"seconds", 17.4}};
+        QVERIFY(request("/api/player/seek", &seekNearEnd)["status"].isObject());
+        QTRY_COMPARE_WITH_TIMEOUT(request("/api/player/state")["song"].toObject()["file"].toString(),
+                                  QString("navidrome:third"), 7000);
+        QCOMPARE(request("/api/player/stop", &empty)["status"].toObject()["state"].toString(), QString("stop"));
+    }
+#endif
 #endif
     void callbackCanDestroyItsApiClient() {
         HttpFixture server; auto *api = new ApiClient(server.url()); QPointer<ApiClient> guard(api);
