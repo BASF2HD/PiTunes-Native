@@ -91,24 +91,36 @@ number, use `speaker-test -D plughw:CARD=Intel,DEV=0 -c 2 -t sine -l 1`.
 If it reports that the device is busy, stop the playback service deliberately
 before retrying and start it again afterward. No test sound runs automatically.
 
-## Internal SSD installer design
+## Internal SSD / hard disk installer
 
-Continue using the persistent USB while the physical audio, wireless, input and
-performance fixes are verified. A future installer should boot from USB and
-require a deliberate selection of an internal SATA/NVMe disk. Show its model,
-capacity, current partitions and firmware boot mode. Exclude the live boot
-disk, mounted disks and removable music media. Recheck target identity after
-the confirmation prompt and immediately before committing an expanded
-partition plan. Confirm destructive partitioning by typing the selected target
-identifier. Abort on open holders, partition changes or EFI mismatch.
+Both PC images (`i386` and `amd64`) include an interactive internal-disk
+installer (`image/pc/boot/install-to-disk.py`, installed at
+`/usr/local/libexec/pitunes-pc/install-to-disk` and gated by
+`ConditionKernelCommandLine=pitunes.install=1`).
 
-Validate installation on disposable disks with extra attached data drives.
-Cover legacy BIOS and the applicable IA32 or x64 UEFI path, including cold boot
-with the installer USB removed. Test cancellation, target hot-unplug, write
-failure and power loss. The original USB is the recovery environment, and
-recovery must support inspecting and repairing the selected disk without
-modifying the others. Release remains gated on those tests and the physical
-hardware acceptance checks. There is no internal-disk write path in this build.
+To install PiTunes-Native from the boot USB to an internal SATA, NVMe, or eMMC
+disk:
+
+1. Boot the USB first in normal mode to verify audio, display, and Wi-Fi
+   (any Wi-Fi firmware imported via `INSTALL-B43` / `INSTALL-WL` and saved
+   Wi-Fi connections on the USB are copied onto the internal disk during install).
+2. Reboot from the USB and select **`PiTunes (install to internal disk)`** in
+   the GRUB menu (3-second timeout).
+3. The interactive TTY1 installer lists only eligible unmounted internal disks
+   (automatically excluding the live boot USB, removable USB drives, mounted
+   disks, read-only disks, and disks under 4 GiB), displays each disk's model,
+   size, transport, firmware mode, and existing partitions, and requires typing
+   `INSTALL <disk>` (for example `INSTALL sda`) verbatim to proceed.
+4. It re-verifies target eligibility before wiping, creates a 128 MiB FAT32
+   `PITUNES_EFI` partition and full-disk ext4 `PITUNES_ROOT`, copies the system
+   with `rsync`, writes UUID-based `/etc/fstab`, and installs both Legacy BIOS
+   (`i386-pc`) and UEFI (`i386-efi` / `x86_64-efi`) GRUB bootloaders.
+5. Remove the USB drive when prompted and reboot into the internal disk.
+
+Unit tests in `tests/test_disk_installer.py` verify target filtering,
+confirmation matching, and SATA/NVMe/MMC partition naming. Physical Atom
+cold-boot acceptance after internal-disk installation remains to be recorded
+after hardware testing.
 
 ## Updated on-device workflow
 
