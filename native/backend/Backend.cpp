@@ -630,7 +630,13 @@ QByteArray winHttpGet(QUrl current, int maxBytes, bool sameOriginRedirect, QStri
 #endif
 
 #ifndef Q_OS_WIN
+std::atomic<bool> g_backendShuttingDown{false};
+
 QByteArray qtHttpGetBytes(QNetworkAccessManager &mgr, const QUrl &url, int maxBytes, QString &outError) {
+    if (g_backendShuttingDown.load(std::memory_order_acquire)) {
+        outError = "Cancelled.";
+        return {};
+    }
     QNetworkRequest req(url);
     req.setRawHeader("User-Agent", "PiTunes-Native/1.0");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -642,14 +648,21 @@ QByteArray qtHttpGetBytes(QNetworkAccessManager &mgr, const QUrl &url, int maxBy
     QTimer timeout;
     timeout.setSingleShot(true);
     timeout.setInterval(15000);
+    QTimer cancelPoll;
+    cancelPoll.setInterval(100);
     QObject::connect(&timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+    QObject::connect(&cancelPoll, &QTimer::timeout, reply, [reply] {
+        if (g_backendShuttingDown.load(std::memory_order_acquire)) reply->abort();
+    });
     QObject::connect(reply, &QNetworkReply::readyRead, reply, [&] {
         data.append(reply->read(maxBytes + 1 - data.size()));
         if (data.size() > maxBytes) reply->abort();
     });
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     timeout.start();
+    cancelPoll.start();
     if (!reply->isFinished()) loop.exec();
+    cancelPoll.stop();
     timeout.stop();
     if (data.size() <= maxBytes) data.append(reply->read(maxBytes + 1 - data.size()));
     if (reply->error() != QNetworkReply::NoError) {
@@ -2016,6 +2029,9 @@ struct Backend::Data {
 
 Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool silentOutput)
     : QObject(parent), m_data(std::make_unique<Data>()) {
+#ifndef Q_OS_WIN
+    g_backendShuttingDown.store(false, std::memory_order_release);
+#endif
     m_data->silent = silentOutput;
     QSettings preferences;
     if (!silentOutput) {
@@ -2121,10 +2137,15 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
 }
 
 Backend::~Backend() {
+#ifndef Q_OS_WIN
+    g_backendShuttingDown.store(true, std::memory_order_release);
+#endif
     if (m_artWarmCancel) m_artWarmCancel->store(true, std::memory_order_release);
     if (m_radioEnrichCancel) m_radioEnrichCancel->store(true, std::memory_order_release);
     if (m_navSync) m_navSync->cancelled.store(true);
+    m_artWarmer.clear();
     stop();
+    m_artWarmer.waitForDone(2000);
 #ifdef Q_OS_WIN
     if (m_data->mfStarted && mf().shutdown) mf().shutdown();
 #endif

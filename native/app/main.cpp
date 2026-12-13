@@ -11,12 +11,58 @@
 #include <QScreen>
 #include <QSaveFile>
 #include <QJsonDocument>
+#include <QPointer>
+#ifdef Q_OS_MACOS
+#include <objc/message.h>
+#include <objc/objc.h>
+#include <objc/runtime.h>
+#endif
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <QToolButton>
 #include <QMenu>
 #include <QListView>
 #include "ui/TrackDrawer.h"
+#endif
+
+#ifdef Q_OS_MACOS
+namespace {
+QPointer<QMainWindow> g_macMainWindow;
+using MacReopenFn = BOOL (*)(id, SEL, id, BOOL);
+MacReopenFn g_origMacReopen = nullptr;
+
+BOOL macDockReopenHandler(id self, SEL cmd, id sender, BOOL hasVisibleWindows) {
+    if (g_macMainWindow && (!hasVisibleWindows || !g_macMainWindow->isVisible() || g_macMainWindow->isMinimized())) {
+        if (g_macMainWindow->isMinimized()) g_macMainWindow->showNormal();
+        else g_macMainWindow->show();
+        g_macMainWindow->raise();
+        g_macMainWindow->activateWindow();
+    }
+    if (g_origMacReopen) return g_origMacReopen(self, cmd, sender, hasVisibleWindows);
+    return YES;
+}
+
+void installMacDockReopenHandler(QMainWindow *window) {
+    g_macMainWindow = window;
+    Class nsAppClass = objc_getClass("NSApplication");
+    if (!nsAppClass) return;
+    const auto sendId = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend);
+    id nsApp = sendId(reinterpret_cast<id>(nsAppClass), sel_registerName("sharedApplication"));
+    if (!nsApp) return;
+    id delegate = sendId(nsApp, sel_registerName("delegate"));
+    if (!delegate) return;
+    Class delClass = object_getClass(delegate);
+    if (!delClass) return;
+    SEL sel = sel_registerName("applicationShouldHandleReopen:hasVisibleWindows:");
+    if (Method existing = class_getInstanceMethod(delClass, sel)) {
+        IMP prev = method_setImplementation(existing, reinterpret_cast<IMP>(macDockReopenHandler));
+        if (prev != reinterpret_cast<IMP>(macDockReopenHandler))
+            g_origMacReopen = reinterpret_cast<MacReopenFn>(prev);
+    } else {
+        class_addMethod(delClass, sel, reinterpret_cast<IMP>(macDockReopenHandler), "B@:@B");
+    }
+}
+} // namespace
 #endif
 
 int main(int argc, char **argv) {
@@ -131,6 +177,13 @@ int main(int argc, char **argv) {
     if (parser.isSet("fullscreen")) window.showFullScreen();
     else if (restoredMaximized) window.showMaximized();
     else window.show();
+#ifdef Q_OS_MACOS
+    if (!parser.isSet("screenshot") && !parser.isSet("render-report") &&
+        QGuiApplication::platformName() == "cocoa") {
+        app.setQuitOnLastWindowClosed(false);
+        installMacDockReopenHandler(&window);
+    }
+#endif
     if (parser.isSet("screenshot")) {
         const auto path = QFileInfo(parser.value("screenshot")).absoluteFilePath();
         QTimer::singleShot(qBound(0, parser.value("screenshot-delay").toInt(), 30000), &window, [&window, path, &app] {

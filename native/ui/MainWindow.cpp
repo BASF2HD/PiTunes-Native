@@ -788,6 +788,14 @@ void MainWindow::changeEvent(QEvent *event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
+#ifdef Q_OS_MACOS
+    if (event->spontaneous() && !QApplication::quitOnLastWindowClosed()) {
+        event->ignore();
+        if (isFullScreen()) showNormal();
+        hide();
+        return;
+    }
+#endif
 #ifdef Q_OS_WIN
     if (!m_demo) saveWindowsSession();
 #endif
