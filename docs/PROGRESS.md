@@ -1165,6 +1165,9 @@ decoding for `.ico`/size-less logos while retaining the pixel ceiling, and added
 radio icon disk caching, HTTP fallback and background Radio Browser favicon
 enrichment (verifying candidate logo URLs and falling back to station homepages)
 to the standalone backend, and disabled `QScroller::TouchGesture` on macOS lists
-so native trackpad scrolling does not stutter against `WheelList`. Both Debug
-and Release built cleanly on macOS with Qt 5.15.19, and all standalone native
-tests passed.
+so native trackpad scrolling does not stutter against `WheelList`. Replaced the
+bottom error bar with a centred dismissible frosted feedback popup that closes
+automatically on navigation or playback recovery, and added a safe
+`MA_NOT_IMPLEMENTED` seek callback to the miniaudio radio decoder probe. Both
+Debug and Release built cleanly on macOS with Qt 5.15.19, and all standalone
+native tests passed.

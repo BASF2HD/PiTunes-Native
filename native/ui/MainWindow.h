@@ -89,7 +89,7 @@ private:
     QHash<QToolButton *, QMenu *> m_browseMenus;
     QPointer<QNetworkReply> m_browseCountReply;
     QPointer<QToolButton> m_pressedBrowseTab;
-    QString m_drawerAlbumId;
+    QString m_drawerAlbumId, m_lastPlaybackError;
     QLabel *m_message, *m_time;
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     QWidget *m_desktopBrand;
@@ -100,7 +100,7 @@ private:
     QToolButton *m_captionHeart;
     QToolButton *m_fullView;
     QToolButton *m_searchToggle;
-    QFrame *m_searchPanel, *m_transportPanel;
+    QFrame *m_searchPanel, *m_transportPanel, *m_messagePopup;
     PerformanceMonitor *m_monitor;
     bool m_forceReducedMotion = false;
     QSlider *m_seek, *m_volume, *m_albumStrip;

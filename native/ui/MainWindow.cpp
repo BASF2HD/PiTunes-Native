@@ -563,11 +563,33 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     connect(m_fullView, &QToolButton::clicked, this, [this] {
         isFullScreen() ? showNormal() : showFullScreen();
     });
-    m_message = new QLabel(root);
+    auto *messagePopup = new FrostedPanel(m_flow, QColor(14, 16, 26, 215), 14);
+    m_messagePopup = messagePopup;
+    messagePopup->setObjectName("feedbackPopup");
+    messagePopup->setStyleSheet(
+        "QFrame#feedbackPopup { background: transparent; border: 0; }"
+        "QLabel#feedbackText { background: transparent; color: #f4f5fa; font-size: 13px; }"
+        "QToolButton#closeFeedback { background: rgba(10,12,20,94);"
+        "border: 1px solid rgba(225,232,245,58); border-radius: 13px; }"
+        "QToolButton#closeFeedback:hover, QToolButton#closeFeedback:focus { background: rgba(225,232,245,49); }");
+    auto *messageLayout = new QHBoxLayout(messagePopup);
+    messageLayout->setContentsMargins(16, 12, 10, 12);
+    messageLayout->setSpacing(12);
+    m_message = new QLabel(messagePopup);
+    m_message->setObjectName("feedbackText");
     m_message->setWordWrap(true);
-    m_message->setAlignment(Qt::AlignCenter);
-    layout->addWidget(m_message);
-    m_message->hide();
+    m_message->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+    auto *closeMessage = new QToolButton(messagePopup);
+    closeMessage->setObjectName("closeFeedback");
+    closeMessage->setAccessibleName("Close message");
+    closeMessage->setToolTip("Close");
+    closeMessage->setFixedSize(26, 26);
+    closeMessage->setIconSize(QSize(14, 14));
+    closeMessage->setIcon(playerIcon(PlayerIcon::Close));
+    connect(closeMessage, &QToolButton::clicked, this, [this] { setMessage({}); });
+    messageLayout->addWidget(m_message, 1);
+    messageLayout->addWidget(closeMessage, 0, Qt::AlignTop);
+    messagePopup->hide();
     connect(m_flow, &CoverFlowWidget::captionLayoutChanged, this, &MainWindow::placeOverlays);
     m_searchPanel->installEventFilter(this);
     m_snapBack.setSingleShot(true);
@@ -625,6 +647,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     });
     connect(m_flow, &CoverFlowWidget::activated, this, [this](int row) { showAlbum(row); });
     connect(m_flow, &CoverFlowWidget::selectionChanged, this, [this](int row) {
+        if (m_messagePopup->isVisible()) setMessage({});
         ++m_drawerGeneration;
         m_initialAlbumFocused = true;
         closeTrackDrawer();
@@ -822,7 +845,13 @@ void MainWindow::refreshNavidromeStatus() {
 
 void MainWindow::setMessage(const QString &message) {
     m_message->setText(message);
-    m_message->setVisible(!message.isEmpty());
+    if (message.isEmpty()) {
+        m_messagePopup->hide();
+        return;
+    }
+    placeOverlays();
+    m_messagePopup->show();
+    m_messagePopup->raise();
 }
 void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
     const auto heading = [](QMenu *menu, const QString &title) {
@@ -1253,6 +1282,16 @@ void MainWindow::placeOverlays() {
         m_infoPanel->setGeometry((m_flow->width() - width) / 2, cover.top(), width, height);
         m_infoPanel->raise();
     }
+    if (m_messagePopup && !m_message->text().isEmpty()) {
+        const int maxWidth = qBound(220, qMin(460, m_flow->width() - 32), qMax(220, m_flow->width() - 16));
+        m_message->setMaximumWidth(maxWidth - 68);
+        const QSize hint = m_messagePopup->sizeHint();
+        const int width = qBound(220, hint.width(), maxWidth);
+        const int height = qBound(48, hint.height(), qMax(48, m_flow->height() - footerHeight - 32));
+        const int y = qMax(12, (m_flow->height() - footerHeight - height) / 2);
+        m_messagePopup->setGeometry((m_flow->width() - width) / 2, y, width, height);
+        m_messagePopup->raise();
+    }
 }
 
 void MainWindow::watchBrowsePopup(QMenu *menu) {
@@ -1263,6 +1302,11 @@ void MainWindow::watchBrowsePopup(QMenu *menu) {
 void MainWindow::command(const QString &path, const QJsonObject &body) {
     if (m_demo) { setMessage("Demo mode · no audio or system changes"); return; }
     if (m_commands.size() >= 8) { setMessage("Waiting for the previous controls to finish…"); return; }
+    if (path == "/api/player/play" || path == "/api/player/radio/play" ||
+        path == "/api/player/next" || path == "/api/player/previous") {
+        m_lastPlaybackError.clear();
+        if (m_messagePopup->isVisible()) setMessage({});
+    }
     ++m_playerGeneration;
     m_commands.enqueue({path, body});
     sendNextCommand();
@@ -1309,8 +1353,15 @@ void MainWindow::applyPlayerState(const QJsonObject &object) {
     m_player = PlayerState::fromJson(object);
     const int interval = m_player.buffering && m_api->isStandalone() ? 250 : 1500;
     if (m_poll.interval() != interval) m_poll.setInterval(interval);
-    if (m_player.state == "stop" && !m_player.playbackError.isEmpty())
-        setMessage(m_player.playbackError);
+    if (m_player.state == "stop" && !m_player.playbackError.isEmpty()) {
+        if (m_player.playbackError != m_lastPlaybackError) {
+            m_lastPlaybackError = m_player.playbackError;
+            setMessage(m_player.playbackError);
+        }
+    } else if (m_player.playbackError.isEmpty()) {
+        if (!m_lastPlaybackError.isEmpty() && m_message->text() == m_lastPlaybackError) setMessage({});
+        m_lastPlaybackError.clear();
+    }
     const bool playing = m_player.state == "play";
     if (playing != m_play->property("playing").toBool()) {
         m_play->setProperty("playing", playing);
