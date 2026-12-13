@@ -424,7 +424,7 @@ void CoverFlowWidget::updateCaptionLayout() {
         return lineHeight(m_captionPixels[0], true) + lineHeight(m_captionPixels[1], false)
             + lineHeight(m_captionPixels[2], false);
     };
-    const int budget = qMax(35, (height() - m_transportInset) * 3 / 10);
+    const int budget = qMax(35, (height() - m_transportInset) * (fullscreen && m_captionFontSizes.autoScale ? 34 : 30) / 100);
     const int requestedHeight = totalHeight();
     if (requestedHeight > budget) {
         for (auto &pixels : m_captionPixels) pixels = qMax(8, pixels * budget / requestedHeight);
@@ -753,12 +753,13 @@ void CoverFlowWidget::prefetch() {
 }
 void CoverFlowWidget::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
+    updateCaptionLayout();
     if (m_glViewport) m_glViewport->setGeometry(rect());
 #ifdef Q_OS_WIN
     if (m_d3dViewport) m_d3dViewport->setGeometry(rect());
 #endif
-    updateCaptionLayout();
     prefetch();
+    requestRepaint();
     emit captionLayoutChanged();
 }
 void CoverFlowWidget::paintEvent(QPaintEvent *) {

@@ -343,7 +343,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         "QToolButton#trackStep:hover, QToolButton#trackStep:focus { border-radius: 16px;"
           "border: 1px solid rgba(225,232,245,48); background: rgba(225,232,245,34); }"
         "QToolButton#mainPlay { border: 0; background: transparent; }"
-        "QToolButton#browseTab { border-radius: 0; border: 1px solid transparent; font-size: 10px; font-weight: 400; }"
+        "QToolButton#browseTab { border-radius: 0; border: 1px solid transparent; font-size: 8px; font-weight: 400; }"
         "QToolButton#browseTab:hover, QToolButton#browseTab:focus { background: transparent; border-color: transparent; }");
     const auto iconButton = [root](PlayerIcon icon, const QString &label, int side = 32) {
         auto *button = new QToolButton(root);
@@ -482,7 +482,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     m_transportPanel->setObjectName("transportPanel");
     m_transportPanel->setStyleSheet("QFrame#transportPanel { background: transparent; }");
     auto *footer = new QVBoxLayout(m_transportPanel);
-    footer->setContentsMargins(0, 0, 0, 0);
+    footer->setContentsMargins(4, 0, 4, 0);
     footer->setSpacing(0);
 #ifdef Q_OS_MACOS
     if (m_api->isStandalone()) {
@@ -506,7 +506,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         inner->setContentsMargins(0, 0, 0, 0);
         inner->setSpacing(spacing);
         outer->addStretch(1);
-        outer->addWidget(row, 12);
+        outer->addWidget(row, 1000);
         outer->addStretch(1);
         footer->addLayout(outer);
         return inner;
@@ -779,6 +779,14 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     }
     m_flow->setFocus();
 }
+void MainWindow::changeEvent(QEvent *event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange && m_flow) {
+        m_flow->setCaptionFontSizes(m_flow->captionFontSizes());
+        placeOverlays();
+    }
+}
+
 void MainWindow::closeEvent(QCloseEvent *event) {
 #ifdef Q_OS_WIN
     if (!m_demo) saveWindowsSession();
@@ -966,47 +974,12 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         m_albumScope = scope;
         browseAlbums(scope, m_albumSort);
     });
-    auto *sourceSep = albums->addSeparator();
-    auto *sourceLabel = new QLabel("Source", albums);
-    sourceLabel->setObjectName("menuHeading");
-    auto *sourceHeading = new QWidgetAction(albums);
-    sourceHeading->setDefaultWidget(sourceLabel);
-    albums->addAction(sourceHeading);
-    auto *sourceGroup = new QActionGroup(albums);
-    QVector<QPair<QString, QAction *>> sourceActions;
-    for (const auto &item : QVector<QPair<QString, QString>>{
-             {"All sources", "all"}, {"Local library", "local"}, {"Navidrome", "navidrome"}}) {
-        auto *act = albums->addAction(item.first);
-        sourceGroup->addAction(act);
-        act->setCheckable(true);
-        act->setChecked(item.second == m_librarySource);
-        connect(act, &QAction::triggered, this, [this, mode = item.second] {
-            if (m_demo || mode == m_librarySource) return;
-            m_librarySource = mode;
-            QPointer<MainWindow> guard(this);
-            m_api->post("/api/navidrome/source", {{"sourceMode", mode}}, [this, guard](QJsonObject, QString err) {
-                if (!guard) return;
-                if (!err.isEmpty()) { setMessage(err); return; }
-                reloadCurrentShelf();
-            });
-        });
-        sourceActions.append({item.second, act});
-    }
     heading(albums, "Sort by");
     auto albumSorts = sorts;
     albumSorts.append(QPair<QString, QString>{"Artist (A–Z)", "artist"});
     options(albums, albumSorts, m_albumSort, [this](const QString &sort) {
         m_albumSort = sort;
         browseAlbums(m_albumScope, sort);
-    });
-    connect(albums, &QMenu::aboutToShow, this, [this, sourceSep, sourceHeading, sourceActions] {
-        const bool showSource = !m_demo && m_navidromeConfigured;
-        sourceSep->setVisible(showSource);
-        sourceHeading->setVisible(showSource);
-        for (const auto &entry : sourceActions) {
-            entry.second->setVisible(showSource);
-            if (showSource) entry.second->setChecked(entry.first == m_librarySource);
-        }
     });
 
     auto *songs = tab(PlayerIcon::Songs, "Songs");
@@ -1092,7 +1065,8 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
             reloadCurrentShelf();
         });
         connect(dialog, &QDialog::finished, this, [this] { QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback); });
-        dialog->open();
+        dialog->setWindowModality(Qt::ApplicationModal);
+        dialog->show();
     });
 }
 
@@ -1297,6 +1271,8 @@ void MainWindow::placeOverlays() {
     if (brandRoom >= 24) m_desktopBrand->raise();
 #endif
     m_transportPanel->setGeometry(0, m_flow->height() - footerHeight, m_flow->width(), footerHeight);
+    const bool showFullViewBtn = isFullScreen() || (m_flow->width() >= m_flow->height() && m_transportPanel->width() >= 510);
+    m_fullView->setVisible(showFullViewBtn);
     m_fullView->move(m_transportPanel->width() - m_fullView->width() - 3,
                      m_transportPanel->height() - m_fullView->height() - 3);
     const auto caption = m_flow->captionRect();
@@ -1446,6 +1422,7 @@ void MainWindow::applyPlayerState(const QJsonObject &object) {
     if (m_trackDrawer) m_trackDrawer->setPlayback(m_player);
     if (m_infoPanel) m_infoPanel->setPlayback(m_player);
     if (previousState != m_player.state || previousAlbum != m_player.track.albumId) scheduleReturnToPlayback();
+    else if (!m_snapBack.isActive() && returnAlbumRow() >= 0) m_snapBack.start();
     if (m_message->text().contains("retrying automatically")) setMessage({});
 }
 void MainWindow::syncAlbumStrip() {
@@ -1955,6 +1932,7 @@ void MainWindow::showRadio() {
         if (result != QDialog::Accepted && m_library->isRadioShelf()) browseRadio(m_activeRadioStation);
         QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback);
     });
-    dialog->open();
+    dialog->setWindowModality(Qt::ApplicationModal);
+    dialog->show();
 }
 }

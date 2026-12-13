@@ -3,6 +3,8 @@
 #include "WheelList.h"
 #include "models/Domain.h"
 #include <QEvent>
+#include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QLabel>
@@ -11,13 +13,16 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QScreen>
 #include <QScrollBar>
 #include <QScroller>
 #include <QShortcut>
 #include <QStandardItemModel>
 #include <QStyledItemDelegate>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <functional>
 
 namespace PiTunes {
@@ -115,21 +120,112 @@ private:
     std::function<bool(const QJsonObject &)> m_isSaved;
     const QPoint &m_hoverPos;
 };
+
+class RadioTitleBar : public QWidget {
+public:
+    explicit RadioTitleBar(QDialog *dialog) : QWidget(dialog), m_dialog(dialog) {
+        setObjectName("radioTitleBar");
+        setCursor(Qt::SizeAllCursor);
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() != Qt::LeftButton || !m_dialog) { QWidget::mousePressEvent(event); return; }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        m_offset = event->globalPosition().toPoint() - m_dialog->pos();
+#else
+        m_offset = event->globalPos() - m_dialog->pos();
+#endif
+#ifdef Q_OS_MACOS
+        m_manualMove = true;
+#else
+        auto *window = m_dialog->windowHandle();
+        m_manualMove = !window || QGuiApplication::platformName() == "offscreen" || !window->startSystemMove();
+#endif
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (!m_manualMove || !m_dialog || !(event->buttons() & Qt::LeftButton)) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        m_dialog->move(event->globalPosition().toPoint() - m_offset);
+#else
+        m_dialog->move(event->globalPos() - m_offset);
+#endif
+        event->accept();
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) m_manualMove = false;
+        QWidget::mouseReleaseEvent(event);
+    }
+
+private:
+    QDialog *m_dialog;
+    QPoint m_offset;
+    bool m_manualMove = false;
+};
 }
 
 RadioDialog::RadioDialog(ApiClient *api, QWidget *parent)
     : QDialog(parent), m_api(api), m_artwork(api, 4, this, 64) {
     setWindowTitle("Internet radio");
     setObjectName("radioDialog");
-    resize(560, 430);
+    constexpr QSize defaultSize(560, 440);
+    constexpr QSize minDialogSize(320, 300);
+    const auto *screen = parent ? parent->screen() : QGuiApplication::primaryScreen();
+    if (screen) {
+        const auto available = screen->availableGeometry();
+        const auto bounds = parent && parent->isVisible() ? available.intersected(parent->frameGeometry()) : available;
+        const auto maxFit = (bounds.size() - QSize(16, 16)).expandedTo(QSize(280, 260));
+        const auto size = defaultSize.boundedTo(maxFit);
+        setMinimumSize(minDialogSize.boundedTo(size));
+        setMaximumSize(maxFit);
+        resize(size);
+        move(bounds.center() - QPoint(size.width() / 2, size.height() / 2));
+    } else {
+        setMinimumSize(minDialogSize);
+        resize(defaultSize);
+    }
+    setWindowFlags(windowFlags() | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
+    setAttribute(Qt::WA_TranslucentBackground);
     setStyleSheet(
-        "QDialog#radioDialog { color: #f4f5fa; background: #12151d; }"
-        "QLabel { background: transparent; color: #bac3d3; }"
-        "QListView { background: #191e28; border: 1px solid #333d4f; outline: 0; }"
-        "QLineEdit, QPushButton { background: #202631; border: 1px solid #404a5c; border-radius: 4px; padding: 6px 8px; }"
+        "QDialog#radioDialog { background: transparent; color: #f4f5fa; }"
+        "QFrame#radioSurface { background: #12151d; border: 1px solid #343b49; border-radius: 6px; font-size: 13px; }"
+        "QWidget#radioTitleBar, QLabel { background: transparent; color: #bac3d3; font-size: 13px; }"
+        "QLabel#radioHeading { color: #f2f4fb; font-size: 14px; font-weight: 600; }"
+        "QToolButton#radioClose { background: #212734; border: 0; border-radius: 12px; }"
+        "QToolButton#radioClose:hover, QToolButton#radioClose:focus { background: #414a5c; }"
+        "QListView { background: #191e28; border: 1px solid #333d4f; border-radius: 4px; outline: 0; }"
+        "QLineEdit, QPushButton { color: white; background: #202631; border: 1px solid #404a5c; border-radius: 5px; padding: 5px 8px; font-size: 13px; }"
         "QPushButton:hover, QPushButton:focus { border-color: #8393b0; }"
         "QPushButton:disabled { color: #8993a5; }");
-    auto *layout = new QVBoxLayout(this);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    auto *surface = new QFrame(this);
+    surface->setObjectName("radioSurface");
+    outer->addWidget(surface);
+    auto *layout = new QVBoxLayout(surface);
+    layout->setContentsMargins(12, 9, 12, 10);
+    layout->setSpacing(8);
+    auto *titleBar = new RadioTitleBar(this);
+    auto *titleLayout = new QHBoxLayout(titleBar);
+    titleLayout->setContentsMargins(2, 0, 0, 2);
+    auto *titleText = new QLabel(windowTitle(), titleBar);
+    titleText->setObjectName("radioHeading");
+    titleText->setAttribute(Qt::WA_TransparentForMouseEvents);
+    titleLayout->addWidget(titleText, 1);
+    auto *headerClose = new QToolButton(titleBar);
+    headerClose->setObjectName("radioClose");
+    headerClose->setAccessibleName("Close radio");
+    headerClose->setToolTip("Close");
+    headerClose->setIcon(playerIcon(PlayerIcon::Close));
+    headerClose->setIconSize(QSize(12, 12));
+    headerClose->setFixedSize(24, 24);
+    headerClose->setCursor(Qt::ArrowCursor);
+    titleLayout->addWidget(headerClose);
+    connect(headerClose, &QToolButton::clicked, this, &QDialog::reject);
+    layout->addWidget(titleBar);
     auto *search = new QHBoxLayout;
     m_query = new QLineEdit(this);
     m_query->setPlaceholderText("Search radio stations");

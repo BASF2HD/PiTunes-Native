@@ -27,6 +27,7 @@ public:
     CoverFlowWidget *coverFlow() const { return m_flow; }
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void changeEvent(QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 private:
     void refreshPlayer();

@@ -53,6 +53,7 @@ public:
     quint64 paintCount() const { return m_paints; }
     QRect centreCoverRect() const;
     QRect captionRect() const;
+    int captionBandHeight() const { return m_captionHeight; }
     int captionAlbumIndex() const { return m_captionRow; }
     bool captionShowsPlayback() const { return m_captionShowsPlayback; }
     void setTransportInset(int pixels);

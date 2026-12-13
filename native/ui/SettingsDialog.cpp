@@ -126,6 +126,10 @@ public:
     }
 
     void showPopup() override {
+        QFont f = font();
+        f.setPixelSize(13);
+        f.setWeight(QFont::Normal);
+        view()->setFont(f);
         auto *popup = view()->window();
         popup->installEventFilter(this);
         m_pressedTab = -1;
@@ -299,8 +303,12 @@ protected:
 #else
         m_offset = event->globalPos() - m_dialog->pos();
 #endif
+#ifdef Q_OS_MACOS
+        m_manualMove = true;
+#else
         auto *window = m_dialog->windowHandle();
         m_manualMove = !window || QGuiApplication::platformName() == "offscreen" || !window->startSystemMove();
+#endif
         event->accept();
     }
     void mouseMoveEvent(QMouseEvent *event) override {
@@ -312,6 +320,10 @@ protected:
 #endif
         m_dialog->move(next);
         event->accept();
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) m_manualMove = false;
+        QWidget::mouseReleaseEvent(event);
     }
 
 private:
@@ -382,9 +394,10 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     if (screen) {
         const auto available = screen->availableGeometry();
         const auto bounds = parent && parent->isVisible() ? available.intersected(parent->frameGeometry()) : available;
-        const auto maxFit = (bounds.size() - QSize(16, 16)).expandedTo(QSize(300, 240));
+        const auto maxFit = (bounds.size() - QSize(16, 16)).expandedTo(QSize(280, 240));
         const auto size = defaultSize.boundedTo(maxFit);
         setMinimumSize(minDialogSize.boundedTo(size));
+        setMaximumSize(maxFit);
         resize(size);
         move(bounds.center() - QPoint(size.width() / 2, size.height() / 2));
     } else {
@@ -415,7 +428,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         "QTabBar::tab:hover:!selected { color: white; }"
         "QToolButton#settingsClose { background: #212734; border: 0; border-radius: 12px; }"
         "QToolButton#settingsClose:hover, QToolButton#settingsClose:focus { background: #414a5c; }"
-        "QLineEdit, QSpinBox, QComboBox, QPushButton { color: white; background: #202631; padding: 3px 6px; font-size: 13px; "
+        "QLineEdit, QSpinBox, QComboBox, QPushButton { color: white; background: #202631; padding: 3px 6px; font-size: 13px; font-weight: 400; "
         "border: 1px solid #404a5c; border-radius: 5px; }"
         "QSpinBox { padding-right: 24px; }"
         "QSpinBox::up-button, QSpinBox::down-button { subcontrol-origin: padding; width: 21px; border: 0; }"
@@ -424,7 +437,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         "QSpinBox::up-button:hover, QSpinBox::down-button:hover { background: #3a4559; }"
         "QSpinBox::up-arrow, QSpinBox::down-arrow { image: none; }"
         "QComboBox { combobox-popup: 0; }"
-        "QComboBox QAbstractItemView { color: #f4f5fa; background: #202631; border: 1px solid #404a5c; font-size: 13px;"
+        "QComboBox QAbstractItemView { color: #f4f5fa; background: #202631; border: 1px solid #404a5c; font-size: 13px; font-weight: 400;"
         "selection-color: white; selection-background-color: #343d50; outline: 0; padding: 0; show-decoration-selected: 1; }"
         "QComboBox QAbstractItemView::item { min-height: 24px; padding: 0 8px; margin: 0; border: 0; }"
         "QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected { "
@@ -465,6 +478,8 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     connect(close, &QToolButton::clicked, this, &QDialog::reject);
     layout->addWidget(titleBar);
     auto *tabs = new QTabWidget(surface);
+    tabs->setUsesScrollButtons(true);
+    tabs->setElideMode(Qt::ElideNone);
     tabs->setDocumentMode(true);
     tabs->tabBar()->setDrawBase(false);
     tabs->tabBar()->setUsesScrollButtons(true);

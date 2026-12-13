@@ -409,6 +409,21 @@ void TrackDrawer::hideEvent(QHideEvent *event) {
 
 void TrackDrawer::place() {
     const auto cover = m_stage->centreCoverRect();
+    if (m_stage->height() > m_stage->width()) {
+        m_stage->setCaptionClearance(0);
+        const auto captionArea = m_stage->captionRect();
+        const int top = captionArea.top() + m_stage->captionBandHeight() + 6;
+        const int bottom = captionArea.bottom() - 6;
+        const int available = bottom - top + 1;
+        if (available >= 150) {
+            const int drawerWidth = qMax(240, m_stage->width() - 8);
+            setGeometry((m_stage->width() - drawerWidth) / 2, top, drawerWidth, available);
+            layout()->activate();
+            m_title->setText(m_title->fontMetrics().elidedText(m_heading, Qt::ElideMiddle, m_title->width()));
+            syncPulse();
+            return;
+        }
+    }
     const int drawerWidth = qMin(m_stage->width(), qMax(348, cover.width()));
     const int drawerHeight = qMin(m_stage->height() - cover.top() - 58, qMax(140, cover.height()));
     setGeometry((m_stage->width() - drawerWidth) / 2, cover.top(), drawerWidth, drawerHeight);

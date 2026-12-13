@@ -22,23 +22,23 @@ CaptionFontSizes CaptionFontSizes::autoForViewport(int width, int height, bool f
         title = 20.0 + t * 8.0;
         artist = 14.0 + t * 5.0;
         album = 13.0 + t * 5.0;
-    } else if (w < 1180.0 || h < 720.0) {
-        const double tW = clamp01((w - 700.0) / 480.0);
-        const double tH = clamp01((h - 500.0) / 220.0);
+    } else if (w < 1100.0 || h < 680.0) {
+        const double tW = clamp01((w - 700.0) / 400.0);
+        const double tH = clamp01((h - 500.0) / 180.0);
         const double t = portrait ? tW * 0.65 : qMin(tW, tH);
         title = 28.0 + t * (base.title - 28.0);
         artist = 19.0 + t * (base.artist - 19.0);
         album = 18.0 + t * (base.album - 18.0);
     } else {
-        // Scale smoothly upward on large / fullscreen displays above 1180x720.
-        const double tW = clamp01((w - 1180.0) / 1380.0);
-        const double tH = clamp01((h - 720.0) / 720.0);
+        // Scale smoothly upward on large / fullscreen displays above 1100x680.
+        const double tW = clamp01((w - 1100.0) / 640.0);
+        const double tH = clamp01((h - 680.0) / 360.0);
         const double t = qMin(tW, tH);
-        title = base.title + t * 14.0;
-        artist = base.artist + t * 9.0;
-        album = base.album + t * 8.0;
+        title = base.title + t * 18.0;
+        artist = base.artist + t * 11.0;
+        album = base.album + t * 9.0;
     }
-    const double fsScale = fullscreen && h >= 600.0 ? 1.06 : 1.0;
+    const double fsScale = fullscreen && h >= 600.0 ? 1.08 : 1.0;
     return {
         qBound(minimum, qRound(title * fsScale), maximum),
         qBound(minimum, qRound(artist * fsScale), maximum),
