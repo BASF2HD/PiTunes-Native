@@ -262,7 +262,7 @@ private slots:
         const QJsonObject empty;
         const auto albums = request("/api/library/albums?sort=title")["albums"].toArray();
         QCOMPARE(albums.size(), 3);
-        const auto albumId = albums.first().toObject()["id"];
+        const auto albumId = albums.first().toObject().value("id");
         const auto current = [&] { return request("/api/player/state")["song"].toObject()["file"].toString(); };
         const auto playFromEnd = [&](const QString &filter) {
             const QJsonObject body{{"file", last}, {"albumId", albumId}, {"queue", QJsonArray{prefix, last}},

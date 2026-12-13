@@ -1062,3 +1062,17 @@ cover continuing past a missing cover and reusing a Navidrome download. With
 the rebuilt player idle, its persistent 600 px cache grew from 189 to 485
 entries. A newly cached JPEG measured 600 × 600. Windows and appliance
 hardware were not used for this run.
+
+## Desktop preview packaging and project page
+
+13 December 2026 (Europe/London). Added the PiTunes Native logo to the
+standalone Windows and macOS stage and retained it in the Windows composited
+controls. The public project page and README use a screenshot captured from
+the macOS arm64 standalone player with a synthetic library. The project page
+includes installers and portable ZIPs for both Windows architectures and app
+ZIPs for Intel and Apple silicon Macs.
+
+The initial Windows x86 package passed its hosted workflow on `677f8d1`.
+Windows x64 and macOS arm64 exposed a dangling Qt 6 JSON reference in the
+playback scope test. The test now takes an owning JSON value from the album
+object. Desktop packaging uses separate hosted jobs for each architecture.

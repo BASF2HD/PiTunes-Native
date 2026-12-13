@@ -1,0 +1,30 @@
+name: PiTunes Native project page
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pi-tunes-native-pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Stage the static project page
+        run: |
+          mkdir -p site/assets
+          cp docs/index.html docs/site.css site/
+          cp docs/assets/pitunes-native-desktop.png docs/assets/favicon.ico frontend/assets/pitunes-icon-192.png site/assets/
+          touch site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: publish

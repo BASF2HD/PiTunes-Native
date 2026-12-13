@@ -13,6 +13,17 @@ acceptance are in progress. All four development images have built; both PC
 images passed BIOS/UEFI QEMU smoke tests. Physical hardware acceptance and native OTA remain unavailable.
 Original PiTunes releases are not native images.
 
+## Desktop preview
+
+[PiTunes Native project page](https://basf2hd.github.io/PiTunes-Native/) ·
+[Desktop downloads, release notes and SHA-256 checksums](https://github.com/BASF2HD/PiTunes-Native/releases/tag/desktop-v0.1.0)
+
+![PiTunes Native Cover Flow with a sample music library](docs/assets/pitunes-native-desktop.png)
+
+The standalone preview is available for Windows x86 and x64, and for Intel and
+Apple silicon Macs. Add a music folder in **Settings → Library** or connect
+your server in **Settings → Navidrome**.
+
 ## Run on macOS
 
 ```sh
