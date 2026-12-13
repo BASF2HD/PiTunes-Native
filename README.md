@@ -82,6 +82,20 @@ Qt interface and uses the local API. A remote browser runs the JavaScript only
 when someone opens the web interface. GitHub's language bar measures repository
 source bytes, including the web interface and maintenance code.
 
+## Remote web interface (appliance OS)
+
+When running one of the dedicated Linux appliance OS images (`i386`, `amd64`,
+`armhf`, or `arm64`), `nginx` serves the optional remote web controller on port
+80 for phones, tablets, and laptops on the same local network:
+
+- Open **`http://pitunes.local`** in a browser on the same Wi-Fi/LAN, or
+- Open **`http://<device-ip>`** using the appliance's local IP address (shown in
+  **Settings → System** / network status on the device).
+
+The remote web interface is intended for a trusted local network only — do not
+expose it directly to the public Internet. The standalone Windows and macOS
+desktop apps do not start a web server.
+
 The client includes album paging/search, QPainter CoverFlow with perspective and
 cached reflections, mouse/wheel/keyboard/touch navigation, track lists, basic
 transport/seek/volume/repeat/shuffle, browse filters, favourites, playlist creation,
