@@ -1407,9 +1407,13 @@ struct RadioStream {
             return got > 0 ? MA_SUCCESS : MA_AT_END;
         };
 
+        const auto seekCb = [](ma_decoder *, ma_int64, ma_seek_origin) -> ma_result {
+            return MA_NOT_IMPLEMENTED;
+        };
+
         ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 0, 0);
         ma_decoder dec{};
-        if (ma_decoder_init(readCb, nullptr, &ctx, &cfg, &dec) != MA_SUCCESS) return;
+        if (ma_decoder_init(readCb, seekCb, &ctx, &cfg, &dec) != MA_SUCCESS) return;
         if (initRingBuffer(dec.outputChannels, dec.outputSampleRate)) {
             std::vector<float> buf(2048 * dec.outputChannels);
             while (!cancelled.load(std::memory_order_acquire)) {
