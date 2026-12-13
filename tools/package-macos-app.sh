@@ -66,7 +66,7 @@ test -f "$app/Contents/PlugIns/sqldrivers/libqsqlite.dylib"
 find "$app/Contents/PlugIns/sqldrivers" -type f ! -name libqsqlite.dylib -delete
 while IFS= read -r -d '' item; do
     if file "$item" | grep -q 'Mach-O'; then
-        lipo -verify_arch "$arch" "$item"
+        lipo "$item" -verify_arch "$arch"
         if otool -L "$item" | tail -n +2 | grep -E '^[[:space:]]+/(opt|usr/local|Users)/'; then
             echo "External dependency in $item" >&2
             exit 1
