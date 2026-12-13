@@ -563,7 +563,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     connect(m_fullView, &QToolButton::clicked, this, [this] {
         isFullScreen() ? showNormal() : showFullScreen();
     });
-    auto *messagePopup = new FrostedPanel(m_flow, QColor(14, 16, 26, 215), 14);
+    auto *messagePopup = new FrostedPanel(m_flow, QColor(14, 16, 26, 215), 24, 4);
     m_messagePopup = messagePopup;
     messagePopup->setObjectName("feedbackPopup");
     messagePopup->setStyleSheet(
