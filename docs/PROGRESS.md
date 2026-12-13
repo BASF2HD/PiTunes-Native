@@ -1174,3 +1174,31 @@ Auto (Dynamic) viewport-responsive caption font sizing in Settings → Font
 responsive by reporting the target time while seeking and resuming immediately
 with `playImmediatelyAtRate:1.f`. Both Debug and Release built cleanly on macOS
 with Qt 5.15.19, and all standalone native tests passed.
+
+## Portrait layout, draggable dialogs, and v0.1.0-preview.1 preparation
+
+13 December 2026 (Europe/London). Polished portrait and desktop UX ahead of the
+first unified public preview pre-release (`v0.1.0-preview.1`):
+
+- Reduced footer browse tab text to 8 px, widened the portrait transport row
+  (`1:1000:1` stretch with 4 px footer margins), hid the full-view toggle on
+  narrow/portrait windows so it does not overlap Settings, and opened the song
+  drawer in the bottom space below the caption in portrait mode.
+- Tuned `CaptionFontSizes::autoForViewport()` for large and fullscreen viewports,
+  refreshed caption layout on `QEvent::WindowStateChange` and `CoverFlowWidget::resizeEvent()`.
+- Removed the duplicate Source selector from the Albums menu and restored
+  5-second idle snap-back to the playing album when navigating away during playback.
+- Converted `RadioDialog` to the same frameless 6 px rounded shell and draggable
+  header as `SettingsDialog`, clamped both modals to the parent window, matched
+  `QComboBox` dropdown popup typography to the field text, and switched macOS
+  modals to `Qt::ApplicationModal` + `show()` with direct 1:1 `move()` dragging
+  (avoiding immovable macOS AppKit sheets and `startSystemMove()` stutter).
+- Updated `docs/index.html` (GitHub Pages) and `README.md` with download links
+  for `v0.1.0-preview.1` (all 4 desktop targets + all 4 appliance OS preview
+  images), clearly marked as a public testing pre-release with native OTA
+  disabled and physical Pi/hardware validation still open.
+- Local validation (macOS arm64, Qt 5.15.19): `build/standalone`, `build/debug`,
+  and `build/release` compiled cleanly; `build/standalone/native-tests` passed
+  62/62 offscreen (1 Cocoa-only skipped); Cocoa AVFoundation playback test
+  (`standaloneMacStartsNavidromeBeforeTheDownloadFinishes`) passed 3/3 (100 ms
+  playback in 306 ms); `build/release/native-tests` passed 59/59 offscreen.

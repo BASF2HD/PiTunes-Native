@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="PiTunes Native is a desktop music player for local music and Navidrome. Download the Windows or macOS desktop preview.">
+  <meta name="description" content="PiTunes Native is a music player for local music, Navidrome, and Internet radio. Download the Windows, macOS, or appliance OS public preview.">
   <meta name="theme-color" content="#11121b">
   <meta property="og:title" content="PiTunes Native">
-  <meta property="og:description" content="Browse local music and Navidrome albums in Cover Flow on Windows and macOS.">
+  <meta property="og:description" content="Browse local music, Navidrome albums, and Internet radio in Cover Flow on Windows, macOS, PC, and Raspberry Pi.">
   <meta property="og:image" content="https://basf2hd.github.io/PiTunes-Native/assets/pitunes-native-desktop.png">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="stylesheet" href="site.css">
-  <title>PiTunes Native · Windows and macOS music player</title>
+  <title>PiTunes Native · Desktop &amp; appliance music player</title>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -18,7 +18,8 @@
     <div class="wrap header-inner">
       <a class="brand" href="./"><img src="assets/pitunes-icon-192.png" width="28" height="28" alt="">PiTunes Native</a>
       <nav aria-label="Main navigation">
-        <a href="#downloads">Downloads</a>
+        <a href="#downloads">Desktop</a>
+        <a href="#os-images">OS images</a>
         <a href="#quick-start">Quick start</a>
         <a href="https://github.com/BASF2HD/PiTunes-Native">GitHub</a>
       </nav>
@@ -27,12 +28,12 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="release-label">Desktop Preview 0.1.0</p>
+        <p class="release-label">Public Preview · v0.1.0-preview.1</p>
         <h1 id="hero-title">PiTunes Native</h1>
-        <p class="intro">A desktop music player for local files and Navidrome, with Cover Flow for browsing your albums.</p>
+        <p class="intro">A native Cover Flow music player for local files, Navidrome, and Internet radio — available for Windows, macOS, PC appliances, and Raspberry Pi.</p>
         <div class="actions">
-          <a class="button primary" href="#downloads">Download</a>
-          <a class="button secondary" href="#quick-start">Set up your library</a>
+          <a class="button primary" href="#downloads">Desktop downloads</a>
+          <a class="button secondary" href="#os-images">Appliance OS images</a>
         </div>
       </div>
       <figure>
@@ -45,48 +46,87 @@
       <div class="wrap">
         <div class="section-heading">
           <h2 id="downloads-title">Desktop downloads</h2>
-          <a href="https://github.com/BASF2HD/PiTunes-Native/releases/tag/desktop-v0.1.0">Release notes and checksums</a>
+          <a href="https://github.com/BASF2HD/PiTunes-Native/releases/tag/v0.1.0-preview.1">Release notes and SHA-256 checksums</a>
         </div>
         <div class="packages">
           <article>
             <p class="platform">Windows</p>
             <h3>64-bit <span>x64</span></h3>
             <p>Windows 10 and 11 on Intel or AMD.</p>
-            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/desktop-v0.1.0/PiTunes-Setup-x64.exe">Windows x64 installer</a>
-            <a class="text-link" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/desktop-v0.1.0/PiTunes-Windows-x64.zip">Portable x64 ZIP</a>
+            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/PiTunes-Setup-x64.exe">Windows x64 installer</a>
+            <a class="text-link" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/PiTunes-Windows-x64.zip">Portable x64 ZIP</a>
           </article>
           <article>
             <p class="platform">Windows</p>
             <h3>32-bit <span>x86</span></h3>
-            <p>For 32-bit PCs. Legacy Windows hardware testing is pending.</p>
-            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/desktop-v0.1.0/PiTunes-Setup-x86.exe">Windows x86 installer</a>
-            <a class="text-link" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/desktop-v0.1.0/PiTunes-Windows-x86.zip">Portable x86 ZIP</a>
+            <p>For 32-bit and legacy Windows PCs (Qt 5.15.2 / Direct3D 9).</p>
+            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/PiTunes-Setup-x86.exe">Windows x86 installer</a>
+            <a class="text-link" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/PiTunes-Windows-x86.zip">Portable x86 ZIP</a>
           </article>
           <article>
             <p class="platform">macOS</p>
             <h3>Apple silicon <span>arm64</span></h3>
             <p>For Macs with Apple M-series chips. macOS 13 or later.</p>
-            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/desktop-v0.1.0/PiTunes-macOS-arm64.zip">Apple silicon app ZIP</a>
+            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/PiTunes-macOS-arm64.zip">Apple silicon app ZIP</a>
           </article>
           <article>
             <p class="platform">macOS</p>
             <h3>Intel Mac <span>x86_64</span></h3>
             <p>For Macs with Intel processors. macOS 13 or later.</p>
-            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/desktop-v0.1.0/PiTunes-macOS-x86_64.zip">Intel Mac app ZIP</a>
+            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/PiTunes-macOS-x86_64.zip">Intel Mac app ZIP</a>
           </article>
         </div>
-        <p class="package-note">This public preview uses ad hoc signing on macOS. See the release notes for first-launch instructions.</p>
+        <p class="package-note">Public testing preview (pre-release). macOS builds use ad hoc signing — see the release notes for first-launch instructions.</p>
+      </div>
+    </section>
+    <section class="downloads os-images" id="os-images" aria-labelledby="os-images-title">
+      <div class="wrap">
+        <div class="section-heading">
+          <h2 id="os-images-title">Appliance OS preview images</h2>
+          <a href="https://github.com/BASF2HD/PiTunes-Native/releases/tag/v0.1.0-preview.1">Checksums &amp; flashing notes</a>
+        </div>
+        <div class="packages">
+          <article>
+            <p class="platform">PC · 32-bit</p>
+            <h3>Intel Atom / x86 <span>i386</span></h3>
+            <p>Debian 12 minimal (PAE kernel), BIOS &amp; IA32 UEFI. Built for 1 GB low-power PCs.</p>
+            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/pitunes-native-i386.img.xz">Download i386 .img.xz</a>
+            <a class="text-link" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/pitunes-native-i386.img.xz.sha256">SHA-256 checksum</a>
+          </article>
+          <article>
+            <p class="platform">PC · 64-bit</p>
+            <h3>64-bit PC <span>amd64</span></h3>
+            <p>Debian 13 minimal, BIOS &amp; x64 UEFI. Dedicated bootable USB/SSD appliance.</p>
+            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/pitunes-native-amd64.img.xz">Download amd64 .img.xz</a>
+            <a class="text-link" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/pitunes-native-amd64.img.xz.sha256">SHA-256 checksum</a>
+          </article>
+          <article>
+            <p class="platform">Raspberry Pi · 32-bit</p>
+            <h3>Pi Zero 2 W / Pi 3 <span>armhf</span></h3>
+            <p>Raspberry Pi OS Lite Bookworm (32-bit). Low-memory MPD/ALSA appliance.</p>
+            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/pitunes-native-armhf.img.xz">Download armhf .img.xz</a>
+            <a class="text-link" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/pitunes-native-armhf.img.xz.sha256">SHA-256 checksum</a>
+          </article>
+          <article>
+            <p class="platform">Raspberry Pi · 64-bit</p>
+            <h3>Pi 4 / Pi 5 <span>arm64</span></h3>
+            <p>Raspberry Pi OS Lite Bookworm (64-bit). Native Qt 5 + MPD/ALSA appliance.</p>
+            <a class="button primary" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/pitunes-native-arm64.img.xz">Download arm64 .img.xz</a>
+            <a class="text-link" href="https://github.com/BASF2HD/PiTunes-Native/releases/download/v0.1.0-preview.1/pitunes-native-arm64.img.xz.sha256">SHA-256 checksum</a>
+          </article>
+        </div>
+        <p class="package-note">Development testing images only (not a stable production release; OTA updates remain disabled). Flash to a USB drive or SD card with Raspberry Pi Imager or balenaEtcher. Physical hardware validation on Raspberry Pi and diverse DAC/display setups is ongoing — please report feedback on GitHub.</p>
       </div>
     </section>
     <section class="quick-start wrap" id="quick-start" aria-labelledby="quick-title">
       <div>
         <h2 id="quick-title">Set up your library</h2>
-        <p class="section-copy">The standalone player can open a folder of music or sync albums from your Navidrome server.</p>
+        <p class="section-copy">Run the standalone desktop player directly, or flash an appliance OS image to a USB stick or microSD card.</p>
       </div>
       <ol>
-        <li><strong>Open PiTunes Native.</strong> Run the Windows installer or extract the ZIP for your platform.</li>
-        <li><strong>Choose a source.</strong> Open Settings → Library for a music folder or Settings → Navidrome for your server.</li>
-        <li><strong>Browse and play.</strong> Choose Albums, Songs, Artists or Playlists. Use F11 to switch full-screen mode.</li>
+        <li><strong>Install or flash.</strong> On Windows or macOS, run the installer or extract the ZIP. For a dedicated appliance, flash the matching <code>.img.xz</code> image to a USB drive or SD card.</li>
+        <li><strong>Choose a source.</strong> Open <strong>Settings → Library</strong> for a local music folder, <strong>Settings → Navidrome</strong> for your server, or <strong>More → Radio</strong> to search and save Internet radio stations.</li>
+        <li><strong>Browse and play.</strong> Switch between Albums, Songs, Artists, Playlists, and Saved stations. Use F11 for full-screen mode and <strong>Settings → Font</strong> for Auto dynamic or custom caption sizing.</li>
       </ol>
     </section>
   </main>

@@ -10,19 +10,32 @@ Python API, SQLite library, remote web interface and classic CoverFlow identity.
 The local application uses QPainter raster graphics. No embedded browser or
 mandatory OpenGL renderer is used.
 
-**Development status:** first native client; full feature parity and hardware
-acceptance are in progress. All four development images have built; both PC
-images passed BIOS/UEFI QEMU smoke tests. Physical hardware acceptance and native OTA remain unavailable.
-Original PiTunes releases are not native images.
+**Development status:** Public Preview (`v0.1.0-preview.1`, pre-release). Full
+feature parity and broad physical-hardware acceptance are still in progress, and
+native OTA updates remain disabled. Both PC OS images (`i386` and `amd64`) passed
+BIOS/UEFI QEMU smoke tests, and earlier `i386` builds were booted on a physical
+1 GB Intel Atom N280; Raspberry Pi (`armhf`/`arm64`) physical boot and DAC
+validation remain open. Original PiTunes releases are not native images.
 
-## Desktop preview
+## Public preview downloads
 
-[PiTunes Native project page](https://basf2hd.github.io/PiTunes-Native/) ·
-[Desktop downloads, release notes and SHA-256 checksums](https://github.com/BASF2HD/PiTunes-Native/releases/tag/desktop-v0.1.0)
+[PiTunes Native download page](https://basf2hd.github.io/PiTunes-Native/) ·
+[v0.1.0-preview.1 release notes, packages, OS images & SHA-256 checksums](https://github.com/BASF2HD/PiTunes-Native/releases/tag/v0.1.0-preview.1)
 
-The standalone preview is available for Windows x86 and x64, and for Intel and
-Apple silicon Macs. Add a music folder in **Settings → Library** or connect
-your server in **Settings → Navidrome**.
+The **v0.1.0-preview.1** public testing pre-release includes:
+
+- **Desktop apps:** Windows 64-bit (`x64`) and 32-bit (`x86`) installers and portable ZIPs, plus macOS Apple silicon (`arm64`) and Intel (`x86_64`) app ZIPs.
+- **Appliance OS preview images (`.img.xz`):** `i386` (Debian 12 minimal, 32-bit PAE PC / Intel Atom), `amd64` (Debian 13 minimal, 64-bit PC), `armhf` (Raspberry Pi OS Lite Bookworm, Pi Zero 2 W / Pi 3), and `arm64` (Raspberry Pi OS Lite Bookworm, Pi 4 / Pi 5).
+
+Add a local music folder in **Settings → Library**, connect a server in
+**Settings → Navidrome**, or search and save Internet radio stations under
+**More → Radio**.
+
+## Highlights
+
+- **Cover Flow stage:** Native QPainter raster projection with reflections, hardware-adaptive artwork tiers (1 GB Atom / 512 MB Pi Zero 2 W up to desktop displays), Direct3D 9 acceleration on Windows, and optional OpenGL viewport on supported desktops.
+- **Responsive layout:** Auto (Dynamic) viewport-scaled caption typography (plus custom overrides in **Settings → Font**), bottom song drawer in portrait mode, and full-screen view (`F11`).
+- **Playback & browsing:** Local folder scanning, Navidrome streaming and sync, Internet radio search with cached station logos and saved-station management, album/artist/song/year/playlist shelves, favourites, search, and backend-preserved album continuation.
 
 ## Run on macOS
 
