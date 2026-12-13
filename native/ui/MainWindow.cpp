@@ -1742,13 +1742,18 @@ void MainWindow::showCaptionActions() {
             const int stayRow = row + 1 < m_library->rowCount() ? row + 1 : row - 1;
             const auto *stayEntry = stayRow >= 0 ? m_library->entry(stayRow) : nullptr;
             const QJsonObject stayStation = stayEntry && stayEntry->kind == CoverEntry::StationCover ? stayEntry->station : QJsonObject{};
-            menu->addAction(playerIcon(PlayerIcon::Close), "Remove saved station", this, [this, stationId, streamUrl, stayStation] {
+            menu->addAction(playerIcon(PlayerIcon::Close), "Remove saved station", this, [this, row, stationId, streamUrl, stayStation] {
                 QJsonObject body;
                 if (!stationId.isEmpty()) body["stationId"] = stationId;
                 if (!streamUrl.isEmpty()) body["url"] = streamUrl;
-                m_api->post("/api/library/radio/remove", body, [this, stayStation](QJsonObject, QString error) {
+                m_api->post("/api/library/radio/remove", body, [this, row, streamUrl, stayStation](QJsonObject, QString error) {
                     if (!error.isEmpty()) { setMessage(error); return; }
-                    if (m_library->isRadioShelf()) browseRadio(stayStation);
+                    if (radioStreamUrl(m_activeRadioStation) == streamUrl) m_activeRadioStation = stayStation;
+                    if (m_library->isRadioShelf()) {
+                        m_restoreAlbumId.clear();
+                        m_restoreRow = qMax(0, qMin(row, m_library->rowCount() - 2));
+                        browseRadio(stayStation);
+                    }
                 });
             });
         }
