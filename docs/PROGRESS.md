@@ -1123,3 +1123,10 @@ fixture withholding the tail of the M4A file for 4.5 seconds. The test also
 covers pause, exact seek, resume, manual Next, automatic continuation and
 stop. Both Qt versions passed the offscreen suite and the separate Cocoa
 test. The timings are from a loopback fixture with muted output.
+
+The arm64 job in [macOS run 49086699454](https://github.com/BASF2HD/PiTunes-Native/actions/runs/49086699454)
+passed the Cocoa playback test and extracted-app smoke checks at `f9eec10`.
+Verified the downloaded app's source commit, arm64 executable, bundle
+signature, checksum and Cocoa launch on the development Mac. Both
+[Windows builds](https://github.com/BASF2HD/PiTunes-Native/actions/runs/49086699433)
+also passed regression and packaging checks for the shared backend changes.
