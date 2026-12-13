@@ -977,8 +977,8 @@ private slots:
         QVERIFY(buttons.contains("Save station") && buttons.contains("Play station") && buttons.contains("Saved stations"));
         auto *save = buttons.value("Save station");
         QTest::mouseClick(save, Qt::LeftButton);
-        QTRY_COMPARE(save->text(), QString("Saved"));
-        QVERIFY(!save->isEnabled());
+        QTRY_COMPARE(save->text(), QString("Remove station"));
+        QVERIFY(save->isEnabled());
         QVERIFY(played.isEmpty());
         QCOMPARE(stored["artUrl"], station["artUrl"]);
         QCOMPARE(stored["externalUuid"], station["externalUuid"]);

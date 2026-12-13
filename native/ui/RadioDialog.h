@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QMap>
 #include <QPointer>
 #include <QSet>
 #include "artwork/ArtworkCache.h"
@@ -32,6 +33,8 @@ private:
     void syncActions();
     void prefetchVisible();
     void rememberSaved(const QJsonObject &station);
+    void forgetSaved(const QJsonObject &station);
+    QString savedStationId(const QJsonObject &station) const;
     bool isSaved(const QJsonObject &station) const;
 
     ApiClient *m_api;
@@ -43,6 +46,7 @@ private:
     QPushButton *m_play, *m_save, *m_more;
     QPointer<QNetworkReply> m_listReply;
     QSet<QString> m_savedUrls, m_savedUuids;
+    QMap<QString, QString> m_savedIdsByUrl, m_savedIdsByUuid;
     QString m_search;
     QStringList m_lastPrefetch;
     QPoint m_hoverPos{-1, -1};

@@ -226,6 +226,8 @@ void RadioDialog::loadStations(const QString &query, int offset) {
         if (saved) {
             guard->m_savedUuids.clear();
             guard->m_savedUrls.clear();
+            guard->m_savedIdsByUuid.clear();
+            guard->m_savedIdsByUrl.clear();
         }
         for (const auto &value : stations) {
             const auto station = value.toObject();
@@ -249,10 +251,40 @@ void RadioDialog::loadStations(const QString &query, int offset) {
 }
 
 void RadioDialog::rememberSaved(const QJsonObject &station) {
-    const auto id = textValue(station["externalUuid"]);
-    if (!id.isEmpty()) m_savedUuids.insert(id);
+    const auto stationId = textValue(station["id"]);
+    const auto uuid = textValue(station["externalUuid"]);
     const auto url = radioStreamUrl(station);
-    if (!url.isEmpty()) m_savedUrls.insert(url);
+    if (!uuid.isEmpty()) {
+        m_savedUuids.insert(uuid);
+        if (!stationId.isEmpty()) m_savedIdsByUuid.insert(uuid, stationId);
+    }
+    if (!url.isEmpty()) {
+        m_savedUrls.insert(url);
+        if (!stationId.isEmpty()) m_savedIdsByUrl.insert(url, stationId);
+    }
+}
+
+void RadioDialog::forgetSaved(const QJsonObject &station) {
+    const auto uuid = textValue(station["externalUuid"]);
+    const auto url = radioStreamUrl(station);
+    if (!uuid.isEmpty()) {
+        m_savedUuids.remove(uuid);
+        m_savedIdsByUuid.remove(uuid);
+    }
+    if (!url.isEmpty()) {
+        m_savedUrls.remove(url);
+        m_savedIdsByUrl.remove(url);
+    }
+}
+
+QString RadioDialog::savedStationId(const QJsonObject &station) const {
+    const auto direct = textValue(station["id"]);
+    if (!direct.isEmpty()) return direct;
+    const auto uuid = textValue(station["externalUuid"]);
+    if (!uuid.isEmpty() && m_savedIdsByUuid.contains(uuid)) return m_savedIdsByUuid.value(uuid);
+    const auto url = radioStreamUrl(station);
+    if (!url.isEmpty() && m_savedIdsByUrl.contains(url)) return m_savedIdsByUrl.value(url);
+    return {};
 }
 
 bool RadioDialog::isSaved(const QJsonObject &station) const {
@@ -263,8 +295,8 @@ void RadioDialog::syncActions() {
     const auto index = m_list->currentIndex();
     const bool saved = index.isValid() && isSaved(index.data(stationRole).toJsonObject());
     m_play->setEnabled(index.isValid());
-    m_save->setText(saved ? "Saved" : "Save station");
-    m_save->setEnabled(index.isValid() && !saved && !m_saving);
+    m_save->setText(saved ? "Remove station" : "Save station");
+    m_save->setEnabled(index.isValid() && !m_saving);
 }
 
 void RadioDialog::playRow(const QModelIndex &index) {
@@ -285,7 +317,40 @@ void RadioDialog::playSelected() {
 
 void RadioDialog::saveRow(const QModelIndex &index) {
     const auto station = index.data(stationRole).toJsonObject();
-    if (station.isEmpty() || isSaved(station) || m_saving) return;
+    if (station.isEmpty() || m_saving) return;
+    if (isSaved(station)) {
+        QJsonObject payload;
+        const auto id = savedStationId(station);
+        const auto url = radioStreamUrl(station);
+        if (!id.isEmpty()) payload["stationId"] = id;
+        if (!url.isEmpty()) payload["url"] = url;
+        m_saving = true;
+        m_status->setText("Removing " + textValue(station["name"]) + "…");
+        syncActions();
+        const auto generation = m_generation;
+        const int row = index.row();
+        const QPointer<RadioDialog> guard(this);
+        m_api->post("/api/library/radio/remove", payload, [guard, station, generation, row](QJsonObject, QString error) {
+            if (!guard) return;
+            guard->m_saving = false;
+            if (error.isEmpty()) {
+                guard->forgetSaved(station);
+                if (guard->m_generation == generation) {
+                    if (guard->m_search.isEmpty() && row >= 0 && row < guard->m_model->rowCount()) {
+                        guard->m_model->removeRow(row);
+                        guard->m_lastPrefetch.clear();
+                        guard->prefetchVisible();
+                    }
+                    guard->m_status->setText(textValue(station["name"]) + " removed");
+                }
+                guard->m_list->viewport()->update();
+            } else if (guard->m_generation == generation) {
+                guard->m_status->setText(error);
+            }
+            guard->syncActions();
+        }, 45000);
+        return;
+    }
     auto payload = station;
     payload.remove("id");
     m_saving = true;

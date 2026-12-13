@@ -1736,6 +1736,19 @@ void MainWindow::showCaptionActions() {
         auto *menu = new FrostedMenu(m_flow, this);
         const auto row = m_flow->captionAlbumIndex();
         menu->addAction(playerIcon(PlayerIcon::Play), "Play station", this, [this, row] { showAlbum(row, true); });
+        const auto stationId = textValue(entry->station["id"]);
+        const auto streamUrl = radioStreamUrl(entry->station);
+        if (!m_demo && (!stationId.isEmpty() || !streamUrl.isEmpty())) {
+            menu->addAction(playerIcon(PlayerIcon::Close), "Remove saved station", this, [this, stationId, streamUrl] {
+                QJsonObject body;
+                if (!stationId.isEmpty()) body["stationId"] = stationId;
+                if (!streamUrl.isEmpty()) body["url"] = streamUrl;
+                m_api->post("/api/library/radio/remove", body, [this](QJsonObject, QString error) {
+                    if (!error.isEmpty()) { setMessage(error); return; }
+                    if (m_library->isRadioShelf()) browseRadio();
+                });
+            });
+        }
         menu->addAction(playerIcon(PlayerIcon::Search), "Find internet radio…", this, &MainWindow::showRadio);
         connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
         watchBrowsePopup(menu);

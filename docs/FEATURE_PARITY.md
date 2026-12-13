@@ -28,7 +28,7 @@ with tests; do not mark entire groups complete after a screenshot.
 | Playlist rename/delete/remove/reorder | Absent in original | Requested extension pending |
 | Smart rule builder/evaluation | Browser localStorage, some fields absent | Shared additive definition import + remote export implemented/tested; native builder/evaluation/playback pending |
 | CSV selected lists, dedup, formula escaping | music-export.js exact 23 columns | Remote retained; native export pending |
-| Radio search/pagination/save/favourite/remove | Radio Browser proxy/JSON | More → Radio shows saved station art on the CoverFlow shelf, with double-click or station actions for playback. Find internet radio searches and pages the directory and saves results. Favourite and remove controls remain pending. |
+| Radio search/pagination/save/favourite/remove | Radio Browser proxy/JSON | More → Radio shows saved station art on the CoverFlow shelf, with double-click, Next/Previous stepping, or station actions for playback and removal. Find internet radio searches and pages the directory, and saves or removes stations via the heart icon or button. |
 | Radio MPD playback/errors/metadata | Streams/network dependent | Play by saved station ID or directory stream URL. Richer metadata and reconnect handling remain pending. |
 | USB/internal folder source and remount | mount helper/udev | Native Settings folder picker browses readable directories on the API host, including locally mounted storage. Device lifecycle validation is pending. |
 | SMB/NFS NAS setup/retry/rescan | NetworkManager/storage backend | Retained; native NAS form implemented, mounting/recovery untested |

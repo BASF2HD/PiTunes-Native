@@ -2909,6 +2909,38 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         }
         return {{"ok", true}, {"station", station}};
     }
+    if (path == "/api/library/radio/remove") {
+        const auto reqId = textValue(body["stationId"]).isEmpty() ? textValue(body["id"]) : textValue(body["stationId"]);
+        const auto reqUrl = radioStreamUrl(body).trimmed();
+        if (reqId.isEmpty() && reqUrl.isEmpty()) return error("Station ID or stream URL is required.");
+        Database db(m_index);
+        QSqlQuery find(db.connection);
+        QString matchedId;
+        if (!reqId.isEmpty()) {
+            find.prepare("SELECT id FROM radio_stations WHERE id=?");
+            find.addBindValue(reqId);
+            if (find.exec() && find.next()) matchedId = find.value(0).toString();
+        }
+        if (matchedId.isEmpty() && !reqUrl.isEmpty()) {
+            find.prepare("SELECT id FROM radio_stations WHERE url=?");
+            find.addBindValue(reqUrl);
+            if (find.exec() && find.next()) matchedId = find.value(0).toString();
+        }
+        if (matchedId.isEmpty()) return error("Station not found.");
+        QSqlQuery del(db.connection);
+        del.prepare("DELETE FROM radio_stations WHERE id=?");
+        del.addBindValue(matchedId);
+        if (!del.exec()) return error("Could not remove the station.");
+        if (matchedId.startsWith("navidrome:") && !m_navUrl.isEmpty() && !m_navUser.isEmpty() && !m_navPass.isEmpty()) {
+            const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
+            const auto navId = matchedId.mid(10);
+            QtConcurrent::run([navUrl, navUser, navPass, navId] {
+                QString err;
+                subsonicJson(navUrl, navUser, navPass, "deleteInternetRadioStation", {{"id", navId}}, err);
+            });
+        }
+        return {{"ok", true}, {"stationId", matchedId}};
+    }
     if (path == "/api/audio/output") {
         if (m_data->playing || m_data->paused) return error("Stop playback before switching output.");
         auto output = body["alsa"].toString();
