@@ -99,7 +99,7 @@ FrostedMenu::FrostedMenu(CoverFlowWidget *stage, QWidget *parent) : QMenu(parent
     setAttribute(Qt::WA_TranslucentBackground);
     setAutoFillBackground(false);
     setStyleSheet(
-        "QMenu { background: transparent; color: #f0f2fa; border: 0; padding: 4px; font-size: 12px; }"
+        "QMenu { background: transparent; color: #f0f2fa; border: 0; padding: 4px; font-size: 12px; icon-size: 15px; }"
         "QMenu::item { padding: 4px 16px 4px 28px; border-radius: 4px; font-size: 12px; }"
         "QMenu::icon { padding-left: 6px; }"
         "QMenu::item:selected { background: rgba(206,219,248,46); }"
@@ -116,7 +116,7 @@ FrostedMenu::FrostedMenu(CoverFlowWidget *stage, QWidget *parent) : QMenu(parent
 }
 
 void FrostedMenu::actionEvent(QActionEvent *event) {
-    if (event->type() == QEvent::ActionAdded && event->action() && !event->action()->icon().isNull())
+    if (event->type() == QEvent::ActionAdded && event->action())
         event->action()->setIconVisibleInMenu(true);
     QMenu::actionEvent(event);
 }

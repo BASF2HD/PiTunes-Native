@@ -633,11 +633,30 @@ private slots:
             QVERIFY(menu);
             QCOMPARE(menu->accessibleName(), button->accessibleName() + " menu");
             bool present = false;
-            for (const auto *action : menu->actions()) {
+            QAction *iconAction = nullptr;
+            for (auto *action : menu->actions()) {
                 present |= action->text() == expected;
-                if (!action->icon().isNull()) QVERIFY(action->isIconVisibleInMenu());
+                if (!action->icon().isNull()) {
+                    QVERIFY(action->isIconVisibleInMenu());
+                    if (!iconAction && !action->text().isEmpty()) iconAction = action;
+                }
             }
             QVERIFY(present);
+            if (button->accessibleName() == "More") {
+                QVERIFY(iconAction != nullptr);
+                const QRect rowRect = menu->actionGeometry(iconAction);
+                const QImage rendered = menu->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+                const qreal dpr = rendered.devicePixelRatio();
+                int brightIconPixels = 0;
+                const int x0 = qMax(0, qRound((rowRect.left() + 2) * dpr));
+                const int x1 = qMin(rendered.width(), qRound((rowRect.left() + 24) * dpr));
+                const int y0 = qMax(0, qRound(rowRect.top() * dpr));
+                const int y1 = qMin(rendered.height(), qRound(rowRect.bottom() * dpr));
+                for (int y = y0; y < y1; ++y)
+                    for (int x = x0; x < x1; ++x)
+                        if (qGray(rendered.pixel(x, y)) > 140) ++brightIconPixels;
+                QVERIFY2(brightIconPixels >= 10, "More menu action icon must render visibly");
+            }
             menu->hide();
         }
         QCOMPARE(found, items.size());

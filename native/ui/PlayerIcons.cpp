@@ -196,6 +196,27 @@ public:
         paint(&painter, QRect(QPoint(0, 0), size), mode, state);
         return pm;
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QPixmap scaledPixmap(const QSize &size, QIcon::Mode mode, QIcon::State state, qreal scale) override {
+        const qreal dpr = scale > 0.0 ? scale : (qApp ? qApp->devicePixelRatio() : 1.0);
+        const QSize physical(qMax(1, size.width()), qMax(1, size.height()));
+        QPixmap pm(physical);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter painter(&pm);
+        paint(&painter, QRect(QPoint(0, 0), QSize(qMax(1, qRound(physical.width() / dpr)),
+                                                  qMax(1, qRound(physical.height() / dpr)))),
+              mode, state);
+        return pm;
+    }
+#endif
+    void virtual_hook(int id, void *data) override {
+        if (id == QIconEngine::IsNullHook) {
+            *static_cast<bool *>(data) = false;
+            return;
+        }
+        QIconEngine::virtual_hook(id, data);
+    }
     QIconEngine *clone() const override { return new PlayerIconEngine(m_icon, m_active); }
 private:
     QColor colorFor(QIcon::Mode mode) const {

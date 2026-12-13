@@ -32,6 +32,7 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_WIN
     QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 #endif
+    QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
     QApplication app(argc, argv);
     QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
     QCoreApplication::setOrganizationName("PiTunes"); QCoreApplication::setApplicationName("PiTunes Native");
