@@ -651,6 +651,7 @@ QByteArray qtHttpGetBytes(QNetworkAccessManager &mgr, const QUrl &url, int maxBy
     timeout.start();
     if (!reply->isFinished()) loop.exec();
     timeout.stop();
+    if (data.size() <= maxBytes) data.append(reply->read(maxBytes + 1 - data.size()));
     if (reply->error() != QNetworkReply::NoError) {
         outError = reply->errorString().isEmpty() ? QString("Network request failed.") : reply->errorString();
         reply->deleteLater();
@@ -1195,8 +1196,8 @@ QString sanitizeRadioFavicon(const QString &raw) {
     return trimmed;
 }
 
-QString lookupRadioFavicon(const QJsonObject &station, QNetworkAccessManager *session,
-                           const std::atomic<bool> &cancelled) {
+QString lookupRadioFavicon(const QJsonObject &station, const QString &artCache,
+                           QNetworkAccessManager *session, const std::atomic<bool> &cancelled) {
     static const QStringList mirrors{
         "https://de1.api.radio-browser.info",
         "https://fi1.api.radio-browser.info",
@@ -1215,40 +1216,64 @@ QString lookupRadioFavicon(const QJsonObject &station, QNetworkAccessManager *se
         }
         return {};
     };
+    QStringList candidates;
+    const auto addCandidate = [&](const QString &raw) {
+        const auto fav = sanitizeRadioFavicon(raw);
+        if (!fav.isEmpty() && !candidates.contains(fav)) candidates.append(fav);
+    };
     const auto uuid = textValue(station["externalUuid"]).trimmed();
     if (!uuid.isEmpty()) {
-        for (const auto &v : fetchArray("/json/stations/byuuid/" + QString::fromUtf8(QUrl::toPercentEncoding(uuid)))) {
-            const auto fav = sanitizeRadioFavicon(textValue(v.toObject()["favicon"]));
-            if (!fav.isEmpty()) return fav;
-        }
+        for (const auto &v : fetchArray("/json/stations/byuuid/" + QString::fromUtf8(QUrl::toPercentEncoding(uuid))))
+            addCandidate(textValue(v.toObject()["favicon"]));
     }
     const auto streamUrl = radioStreamUrl(station).trimmed();
     if (!streamUrl.isEmpty()) {
-        for (const auto &v : fetchArray("/json/stations/byurl/" + QString::fromUtf8(QUrl::toPercentEncoding(streamUrl)))) {
-            const auto fav = sanitizeRadioFavicon(textValue(v.toObject()["favicon"]));
-            if (!fav.isEmpty()) return fav;
-        }
+        for (const auto &v : fetchArray("/json/stations/byurl/" + QString::fromUtf8(QUrl::toPercentEncoding(streamUrl))))
+            addCandidate(textValue(v.toObject()["favicon"]));
     }
     const auto name = textValue(station["name"]).trimmed();
-    if (name.isEmpty()) return {};
-    const auto hits = fetchArray(
-        "/json/stations/search?name=" + QString::fromUtf8(QUrl::toPercentEncoding(name.left(140))) +
-        "&limit=10&hidebroken=true&order=clickcount&reverse=true");
-    QString nameFallback;
-    const auto lowerName = name.toLower();
-    for (const auto &v : hits) {
-        const auto hit = v.toObject();
-        const auto fav = sanitizeRadioFavicon(textValue(hit["favicon"]));
-        if (fav.isEmpty()) continue;
-        const auto resolved = textValue(hit["url_resolved"]);
-        const auto hitUrl = resolved.isEmpty() ? textValue(hit["url"]) : resolved;
-        if (!streamUrl.isEmpty() && hitUrl == streamUrl) return fav;
-        if (nameFallback.isEmpty() && textValue(hit["name"]).toLower().contains(lowerName)) nameFallback = fav;
+    if (!name.isEmpty()) {
+        const auto hits = fetchArray(
+            "/json/stations/search?name=" + QString::fromUtf8(QUrl::toPercentEncoding(name.left(140))) +
+            "&limit=10&hidebroken=true&order=clickcount&reverse=true");
+        const auto lowerName = name.toLower();
+        for (const auto &v : hits) {
+            const auto hit = v.toObject();
+            const auto resolved = textValue(hit["url_resolved"]);
+            const auto hitUrl = resolved.isEmpty() ? textValue(hit["url"]) : resolved;
+            if (!streamUrl.isEmpty() && hitUrl == streamUrl) addCandidate(textValue(hit["favicon"]));
+        }
+        for (const auto &v : hits) {
+            const auto hit = v.toObject();
+            if (textValue(hit["name"]).toLower().contains(lowerName)) addCandidate(textValue(hit["favicon"]));
+        }
+        for (const auto &v : hits) addCandidate(textValue(v.toObject()["favicon"]));
     }
-    if (!nameFallback.isEmpty()) return nameFallback;
-    for (const auto &v : hits) {
-        const auto fav = sanitizeRadioFavicon(textValue(v.toObject()["favicon"]));
-        if (!fav.isEmpty()) return fav;
+    const QUrl homepage(textValue(station["homepage"]).trimmed());
+    if ((homepage.scheme() == "http" || homepage.scheme() == "https") && !homepage.host().isEmpty()) {
+        QUrl root = homepage;
+        root.setPath("/favicon.ico");
+        root.setQuery(QString());
+        root.setFragment({});
+        addCandidate(root.toString());
+    }
+    for (const auto &fav : candidates) {
+        if (cancelled.load(std::memory_order_acquire)) return {};
+        if (!readRadioIconCache(artCache, fav).isEmpty()) return fav;
+        QString iconErr;
+        auto bytes = httpGetBytes(QUrl(fav), 512 * 1024, iconErr, session);
+        if ((!iconErr.isEmpty() || bytes.isEmpty()) && fav.startsWith("https://")) {
+            QUrl httpUrl(fav);
+            httpUrl.setScheme("http");
+            iconErr.clear();
+            bytes = httpGetBytes(httpUrl, 512 * 1024, iconErr, session);
+        }
+        if (iconErr.isEmpty() && !bytes.isEmpty()) {
+            const auto head = bytes.left(32).trimmed().toLower();
+            if (head.startsWith("<!doctype") || head.startsWith("<html")) continue;
+            writeRadioIconCache(artCache, fav, bytes);
+            return fav;
+        }
     }
     return {};
 }
@@ -2309,21 +2334,14 @@ void Backend::enrichRadioFavicons() {
         updateQ.prepare("UPDATE radio_stations SET info=? WHERE id=?");
         for (const auto &item : pending) {
             if (cancel->load(std::memory_order_acquire)) break;
-            const auto fav = lookupRadioFavicon(item.info, sessionPtr, *cancel);
+            const auto fav = lookupRadioFavicon(item.info, artCache, sessionPtr, *cancel);
             if (fav.isEmpty()) continue;
             auto next = item.info;
             next["favicon"] = fav;
             next["artUrl"] = fav;
             updateQ.bindValue(0, QJsonDocument(next).toJson(QJsonDocument::Compact));
             updateQ.bindValue(1, item.id);
-            if (updateQ.exec()) {
-                ++updated;
-                if (readRadioIconCache(artCache, fav).isEmpty()) {
-                    QString iconErr;
-                    const auto bytes = httpGetBytes(QUrl(fav), 512 * 1024, iconErr, sessionPtr);
-                    if (iconErr.isEmpty() && !bytes.isEmpty()) writeRadioIconCache(artCache, fav, bytes);
-                }
-            }
+            if (updateQ.exec()) ++updated;
         }
         return updated;
     }));

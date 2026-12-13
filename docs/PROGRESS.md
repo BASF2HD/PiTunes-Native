@@ -1163,5 +1163,8 @@ to the next album from the currently centred album. Updated the More menu icons
 (`SaveDisk` for Saved stations and `Calendar` for Years), relaxed `ArtworkCache`
 decoding for `.ico`/size-less logos while retaining the pixel ceiling, and added
 radio icon disk caching, HTTP fallback and background Radio Browser favicon
-enrichment to the standalone backend. Both Debug and Release built cleanly on
-macOS with Qt 5.15.19, and all 59 offscreen native tests passed.
+enrichment (verifying candidate logo URLs and falling back to station homepages)
+to the standalone backend, and disabled `QScroller::TouchGesture` on macOS lists
+so native trackpad scrolling does not stutter against `WheelList`. Both Debug
+and Release built cleanly on macOS with Qt 5.15.19, and all standalone native
+tests passed.

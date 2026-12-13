@@ -154,7 +154,9 @@ RadioDialog::RadioDialog(ApiClient *api, QWidget *parent)
     m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_list->viewport()->installEventFilter(this);
+#ifndef Q_OS_MACOS
     QScroller::grabGesture(m_list->viewport(), QScroller::TouchGesture);
+#endif
     m_model = new QStandardItemModel(m_list);
     m_list->setModel(m_model);
     m_list->setItemDelegate(new StationDelegate(m_artwork, [this](const QJsonObject &s) { return isSaved(s); }, m_hoverPos, m_list));
@@ -203,6 +205,7 @@ void RadioDialog::loadStations(const QString &query, int offset) {
     m_more->setVisible(false);
     if (offset == 0) {
         m_model->clear();
+        m_lastPrefetch.clear();
         m_artwork.prefetch({});
     }
     const bool saved = query.isEmpty();
@@ -314,8 +317,13 @@ void RadioDialog::prefetchVisible() {
     const int start = qMax(0, m_list->indexAt(QPoint(4, 0)).row());
     const int end = qMin(m_model->rowCount(), start + m_list->viewport()->height() / stationHeight + 2);
     QStringList keys;
-    for (int row = start; row < end; ++row) keys.append(m_model->index(row, 0).data(logoRole).toString());
+    for (int row = start; row < end; ++row) {
+        const auto key = m_model->index(row, 0).data(logoRole).toString();
+        if (!key.isEmpty()) keys.append(key);
+    }
     keys.removeDuplicates();
+    if (keys == m_lastPrefetch) return;
+    m_lastPrefetch = keys;
     m_artwork.prefetch(keys);
 }
 

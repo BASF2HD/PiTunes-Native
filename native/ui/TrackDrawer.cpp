@@ -339,7 +339,9 @@ TrackDrawer::TrackDrawer(CoverFlowWidget *stage, const QString &title, const QSt
     m_list->setMouseTracking(true);
     m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+#ifndef Q_OS_MACOS
     QScroller::grabGesture(m_list->viewport(), QScroller::TouchGesture);
+#endif
     auto *model = new QStandardItemModel(m_list);
     for (int i = 0; i < tracks.size(); ++i) {
         const auto &track = tracks[i];

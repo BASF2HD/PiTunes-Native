@@ -44,6 +44,7 @@ private:
     QPointer<QNetworkReply> m_listReply;
     QSet<QString> m_savedUrls, m_savedUuids;
     QString m_search;
+    QStringList m_lastPrefetch;
     QPoint m_hoverPos{-1, -1};
     quint64 m_generation = 0;
     int m_nextOffset = 0;

@@ -78,7 +78,9 @@ MediaInfoPanel::MediaInfoPanel(CoverFlowWidget *stage, const QString &eyebrow, c
     scroll->setWidgetResizable(true);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->viewport()->setAutoFillBackground(false);
+#ifndef Q_OS_MACOS
     QScroller::grabGesture(scroll->viewport(), QScroller::TouchGesture);
+#endif
     auto *fields = new QWidget;
     fields->setObjectName("mediaInfoRows");
     m_fields = new QGridLayout(fields);
