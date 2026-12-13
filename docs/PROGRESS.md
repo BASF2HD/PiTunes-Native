@@ -1151,3 +1151,9 @@ live HTTP fixture verifies early bytes and preservation of the Range response.
 Qt 5 and Qt 6 native suites, including Cocoa prepare/reuse and pause, seek and
 advance, passed on the development Mac. Physical Pi and Atom timings remain
 to be measured.
+
+Replaced the QSS rounded borders on the album transport seek strip and its
+dragging thumb (`AlbumRailFrame` and `AlbumStrip::paintEvent`) with antialiased
+`QPainter::drawRoundedRect` geometry matching `RoundPlayButton`. Both Debug and
+Release built cleanly on macOS with Qt 5.15.19, and all 59 offscreen native
+tests passed.

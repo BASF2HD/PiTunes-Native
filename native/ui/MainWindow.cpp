@@ -190,6 +190,30 @@ protected:
     }
 };
 
+class AlbumRailFrame : public QFrame {
+public:
+    explicit AlbumRailFrame(QWidget *parent = nullptr) : QFrame(parent) {
+        setFrameShape(QFrame::NoFrame);
+        setContentsMargins(1, 1, 1, 1);
+        setStyleSheet("QFrame#albumRail { background: transparent; border: 0; }");
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF pill = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        const qreal radius = qMin(pill.width(), pill.height()) * 0.5;
+        QLinearGradient fill(pill.topLeft(), pill.bottomLeft());
+        fill.setColorAt(0.0, QColor(255, 255, 255, 44));
+        fill.setColorAt(0.48, QColor(255, 255, 255, 13));
+        fill.setColorAt(1.0, QColor(255, 255, 255, 28));
+        painter.setBrush(fill);
+        painter.setPen(QPen(QColor(225, 232, 245, 68), 1.0));
+        painter.drawRoundedRect(pill, radius, radius);
+    }
+};
+
 class AlbumStrip : public PositionSlider {
 public:
     using PositionSlider::PositionSlider;
@@ -203,10 +227,35 @@ protected:
         setStyleSheet(QString(
             "QSlider { background: transparent; }"
             "QSlider::groove:horizontal { height: 12px; background: transparent; "
-            "border-left: 1px solid rgba(210,218,235,52); border-right: 1px solid rgba(210,218,235,52); }"
-            "QSlider::handle:horizontal { width: %1px; margin: 0; border: 1px solid rgba(225,232,245,145); "
-            "border-radius: 6px; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-            "stop:0 #5b5f65,stop:0.23 #222429,stop:0.56 #07080a,stop:1 #181a1f); }").arg(width));
+            "border-left: 1px solid transparent; border-right: 1px solid transparent; }"
+            "QSlider::handle:horizontal { width: %1px; margin: 0; border: 1px solid transparent; "
+            "background: transparent; }").arg(width));
+    }
+
+    void paintEvent(QPaintEvent *) override {
+        QStyleOptionSlider option;
+        initStyleOption(&option);
+        const QRect groove = style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderGroove, this);
+        const QRect handle = style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, this);
+        QPainter painter(this);
+        if (groove.isValid()) {
+            const QColor guide(210, 218, 235, 52);
+            painter.fillRect(groove.left(), groove.top(), 1, groove.height(), guide);
+            painter.fillRect(groove.right(), groove.top(), 1, groove.height(), guide);
+        }
+        if (handle.isValid()) {
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            const QRectF thumb = QRectF(handle).adjusted(0.5, 0.5, -0.5, -0.5);
+            const qreal radius = qMin(thumb.width(), thumb.height()) * 0.5;
+            QLinearGradient fill(thumb.topLeft(), thumb.bottomLeft());
+            fill.setColorAt(0.0, QColor("#5b5f65"));
+            fill.setColorAt(0.23, QColor("#222429"));
+            fill.setColorAt(0.56, QColor("#07080a"));
+            fill.setColorAt(1.0, QColor("#181a1f"));
+            painter.setBrush(fill);
+            painter.setPen(QPen(QColor(225, 232, 245, 145), 1.0));
+            painter.drawRoundedRect(thumb, radius, radius);
+        }
     }
 
 private:
@@ -480,12 +529,8 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     });
     transport->addWidget(next);
 
-    auto *albumRail = new QFrame(m_transportPanel);
+    auto *albumRail = new AlbumRailFrame(m_transportPanel);
     albumRail->setObjectName("albumRail");
-    albumRail->setStyleSheet(
-        "QFrame#albumRail { border: 1px solid rgba(225, 232, 245, 68); border-radius: 8px; background:"
-        "qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(255,255,255,44),"
-        "stop:0.48 rgba(255,255,255,13),stop:1 rgba(255,255,255,28)); }");
     albumRail->setFixedHeight(16);
     auto *rail = new QHBoxLayout(albumRail);
     rail->setContentsMargins(0, 0, 0, 0);
