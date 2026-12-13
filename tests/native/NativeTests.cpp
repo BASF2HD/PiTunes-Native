@@ -633,7 +633,10 @@ private slots:
             QVERIFY(menu);
             QCOMPARE(menu->accessibleName(), button->accessibleName() + " menu");
             bool present = false;
-            for (const auto *action : menu->actions()) present |= action->text() == expected;
+            for (const auto *action : menu->actions()) {
+                present |= action->text() == expected;
+                if (!action->icon().isNull()) QVERIFY(action->isIconVisibleInMenu());
+            }
             QVERIFY(present);
             menu->hide();
         }

@@ -33,6 +33,7 @@ int main(int argc, char **argv) {
     QApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
 #endif
     QApplication app(argc, argv);
+    QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus, false);
     QCoreApplication::setOrganizationName("PiTunes"); QCoreApplication::setApplicationName("PiTunes Native");
     QCoreApplication::setApplicationVersion("0.1.0");
     QCommandLineParser parser; parser.setApplicationDescription("PiTunes native Qt Widgets music appliance");

@@ -1,5 +1,6 @@
 #include "FrostedSurface.h"
 #include "coverflow/CoverFlowWidget.h"
+#include <QActionEvent>
 #include <QEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -99,7 +100,8 @@ FrostedMenu::FrostedMenu(CoverFlowWidget *stage, QWidget *parent) : QMenu(parent
     setAutoFillBackground(false);
     setStyleSheet(
         "QMenu { background: transparent; color: #f0f2fa; border: 0; padding: 4px; font-size: 12px; }"
-        "QMenu::item { padding: 4px 16px 4px 20px; border-radius: 4px; font-size: 12px; }"
+        "QMenu::item { padding: 4px 16px 4px 28px; border-radius: 4px; font-size: 12px; }"
+        "QMenu::icon { padding-left: 6px; }"
         "QMenu::item:selected { background: rgba(206,219,248,46); }"
         "QMenu::separator { height: 1px; margin: 3px 8px; background: rgba(240,245,255,30); }");
     m_refresh.setSingleShot(true);
@@ -111,6 +113,12 @@ FrostedMenu::FrostedMenu(CoverFlowWidget *stage, QWidget *parent) : QMenu(parent
     connect(stage, &CoverFlowWidget::artworkBackdropChanged, this, [this] {
         if (isVisible() && !m_refresh.isActive()) m_refresh.start();
     });
+}
+
+void FrostedMenu::actionEvent(QActionEvent *event) {
+    if (event->type() == QEvent::ActionAdded && event->action() && !event->action()->icon().isNull())
+        event->action()->setIconVisibleInMenu(true);
+    QMenu::actionEvent(event);
 }
 
 bool FrostedMenu::event(QEvent *event) {

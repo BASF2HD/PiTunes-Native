@@ -32,6 +32,7 @@ public:
     FrostedMenu(CoverFlowWidget *stage, QWidget *parent);
 
 protected:
+    void actionEvent(QActionEvent *event) override;
     bool event(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
