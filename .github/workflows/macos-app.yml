@@ -1,0 +1,52 @@
+name: macOS app
+on:
+  push:
+    branches: [main]
+    paths: ["native/**", "CMakeLists.txt", "tests/native/**", "tools/package-macos-app.sh", "tools/smoke-desktop-preview.py", ".github/workflows/macos-app.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      PACKAGE_ARCH: ${{ matrix.arch }}
+      QT_VERSION: 6.7.3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install universal Qt SDK
+        run: |
+          test "$(uname -m)" = "$PACKAGE_ARCH"
+          python -m pip install aqtinstall==3.3.0
+          python -m aqt install-qt mac desktop "$QT_VERSION" clang_64 -O sdk
+          echo "QT_ROOT=$PWD/sdk/$QT_VERSION/macos" >> "$GITHUB_ENV"
+      - name: Build native executable and test
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$PACKAGE_ARCH" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_PREFIX_PATH="$QT_ROOT" \
+            -DPITUNES_LOCAL_BACKEND=ON -DPITUNES_USE_QT6=ON -DBUILD_TESTING=ON
+          cmake --build build --parallel 3
+          ctest --test-dir build --output-on-failure
+      - name: Package and verify extracted app
+        run: |
+          bash tools/package-macos-app.sh build/pitunes-native "$QT_ROOT" "$PACKAGE_ARCH" build dist
+          python tools/smoke-desktop-preview.py "dist/smoke/PiTunes Native.app/Contents/MacOS/pitunes-native" dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PiTunes-macOS-${{ matrix.arch }}
+          path: |
+            dist/PiTunes-macOS-${{ matrix.arch }}.zip*
+            dist/desktop-preview.png
+          if-no-files-found: error

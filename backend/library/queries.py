@@ -207,6 +207,31 @@ def list_albums(
     return {"albums": albums, "total": int(total), "offset": int(offset), "limit": int(limit)}
 
 
+def _track_browse_order(sort):
+    priority = {
+        "year-asc": "a.year ASC, t.title COLLATE NOCASE,",
+        "year-desc": "a.year DESC, t.title COLLATE NOCASE,",
+        "title": "t.title COLLATE NOCASE,",
+    }.get(sort, "")
+    return (f"{priority} ar.name COLLATE NOCASE, a.title COLLATE NOCASE, "
+            "t.disc_number, COALESCE(t.track_number, 9999), t.title COLLATE NOCASE, t.id")
+
+
+def list_all_track_files(sort="", source=None):
+    init_db()
+    src = _active_source_filter(source)
+    where = "WHERE a.source = ?" if src else ""
+    return [
+        row["file_path"] for row in get_connection().execute(
+            f"""SELECT t.file_path FROM tracks t
+                JOIN albums a ON a.id = t.album_id
+                LEFT JOIN artists ar ON ar.id = a.artist_id
+                {where} ORDER BY {_track_browse_order(sort)}""",
+            (src,) if src else (),
+        )
+    ]
+
+
 def list_all_tracks(offset=0, limit=10000, sort="", source=None):
     init_db()
     conn = get_connection()
@@ -217,11 +242,6 @@ def list_all_tracks(offset=0, limit=10000, sort="", source=None):
         f"SELECT COUNT(*) AS c FROM tracks t JOIN albums a ON a.id = t.album_id {where}",
         src_params,
     ).fetchone()["c"]
-    priority = {
-        "year-asc": "a.year ASC, t.title COLLATE NOCASE,",
-        "year-desc": "a.year DESC, t.title COLLATE NOCASE,",
-        "title": "t.title COLLATE NOCASE,",
-    }.get(sort, "")
     rows = conn.execute(
         f"""
         SELECT t.file_path, t.title, t.artist AS track_artist, t.track_number, t.duration_sec, t.rating,
@@ -232,8 +252,7 @@ def list_all_tracks(offset=0, limit=10000, sort="", source=None):
         LEFT JOIN artists ar ON ar.id = a.artist_id
         LEFT JOIN artists aa ON aa.id = a.album_artist_id
         {where}
-        ORDER BY {priority} ar.name COLLATE NOCASE, a.title COLLATE NOCASE,
-                 t.disc_number, COALESCE(t.track_number, 9999), t.title COLLATE NOCASE, t.id
+        ORDER BY {_track_browse_order(sort)}
         LIMIT ? OFFSET ?
         """,
         (*src_params, int(limit), int(offset)),
@@ -268,16 +287,24 @@ def list_all_tracks(offset=0, limit=10000, sort="", source=None):
     return {"tracks": tracks, "total": int(total), "offset": int(offset), "limit": int(limit)}
 
 
-def list_starred_tracks(file_paths):
+def list_starred_tracks(file_paths, *, count_only=False):
     init_db()
     if not file_paths:
-        return {"tracks": []}
+        return {"total": 0} if count_only else {"tracks": []}
     conn = get_connection()
     paths = list(dict.fromkeys(file_paths))
     rows = []
+    total = 0
     for start in range(0, len(paths), 500):
         chunk = paths[start:start + 500]
         placeholders = ",".join("?" for _ in chunk)
+        if count_only:
+            total += conn.execute(
+                f"""SELECT COUNT(*) FROM tracks t JOIN albums a ON a.id = t.album_id
+                    WHERE t.file_path IN ({placeholders})""",
+                chunk,
+            ).fetchone()[0]
+            continue
         rows.extend(conn.execute(
             f"""
             SELECT t.file_path, t.title, t.artist AS track_artist, t.composer, t.track_number, t.duration_sec, t.rating,
@@ -291,6 +318,8 @@ def list_starred_tracks(file_paths):
             """,
             chunk,
         ).fetchall())
+    if count_only:
+        return {"total": total}
     rows.sort(key=lambda row: (row["title"] or "").casefold())
     tracks = []
     art_revision = library_art_revision(conn)

@@ -7,6 +7,8 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <cpuid.h>
+#elif defined(Q_OS_MACOS)
+#include <sys/sysctl.h>
 #endif
 
 namespace PiTunes {
@@ -26,7 +28,7 @@ int recommendedArtworkTierPx(const QJsonObject &capabilities, bool hardwareGpu) 
 }
 
 int recommendedMicroThumbnailPx(const QJsonObject &capabilities, bool hardwareGpu) {
-    return recommendedArtworkTierPx(capabilities, hardwareGpu) >= 600 ? 128 : 64;
+    return recommendedArtworkTierPx(capabilities, hardwareGpu) >= 600 ? 256 : 64;
 }
 
 int recommendedArtworkBudgetMiB(const QJsonObject &capabilities) {
@@ -67,6 +69,11 @@ QJsonObject systemCapabilities() {
             __cpuid(0x80000002 + i, name[i * 4], name[i * 4 + 1], name[i * 4 + 2], name[i * 4 + 3]);
         result["cpuModel"] = QString::fromLatin1(reinterpret_cast<const char *>(name)).trimmed();
     }
+#elif defined(Q_OS_MACOS)
+    uint64_t memory = 0;
+    size_t size = sizeof(memory);
+    if (sysctlbyname("hw.memsize", &memory, &size, nullptr, 0) == 0)
+        result["physicalMemoryBytes"] = double(memory);
 #elif defined(Q_OS_LINUX)
     QFile memory("/proc/meminfo");
     if (memory.open(QIODevice::ReadOnly)) {

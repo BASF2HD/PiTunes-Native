@@ -18,6 +18,7 @@
 #include <QLabel>
 #include <QListView>
 #include <QListWidget>
+#include <QLocale>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
@@ -712,7 +713,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     navActions->addWidget(navDisconnectBtn);
     navActions->addStretch();
 
-    const auto applyNavStatus = [guard, navUrl, navUser, navPass, navSource, navStatus, navSyncBtn, navDisconnectBtn, navSyncPoll, this](const QJsonObject &o, bool populateFields) {
+    const auto applyNavStatus = [guard, navUrl, navUser, navPass, navSource, navStatus, navConnectBtn, navSyncBtn, navDisconnectBtn, navSyncPoll, this](const QJsonObject &o, bool populateFields) {
         if (!guard) return;
         const bool configured = boolValue(o["configured"]);
         const bool connected = boolValue(o["connected"]);
@@ -730,11 +731,21 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             const int idx = navSource->findData(textValue(o["sourceMode"]).isEmpty() ? QString("all") : textValue(o["sourceMode"]));
             if (idx >= 0) navSource->setCurrentIndex(idx);
         }
+        navConnectBtn->setEnabled(!syncing);
         navSyncBtn->setEnabled(configured && !syncing);
         navDisconnectBtn->setEnabled(configured);
         QString text;
         if (syncing) {
-            text = QString("Syncing Navidrome library… (%1 albums, %2 tracks so far)").arg(albums).arg(tracks);
+            if (o.contains("albumsToFetch")) {
+                const int total = int(numberValue(o["albumsToFetch"], -1));
+                const int fetched = int(numberValue(o["albumsFetched"]));
+                if (total < 0) text = "Reading the Navidrome album list…";
+                else if (fetched < total) text = QString("Fetching Navidrome albums… (%1 of %2)")
+                    .arg(QLocale().toString(fetched), QLocale().toString(total));
+                else text = "Saving the Navidrome library…";
+            } else {
+                text = QString("Syncing Navidrome library… (%1 albums, %2 tracks so far)").arg(albums).arg(tracks);
+            }
             if (!navSyncPoll->isActive()) navSyncPoll->start();
         } else {
             if (navSyncPoll->isActive()) {
@@ -1063,8 +1074,28 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         readOutputs();
     };
 #ifdef Q_OS_MACOS
+    const auto setupMacAudio = [=] {
+        auto *outputs = comboBox(audio);
+        outputs->setObjectName("systemSoundOutput");
+        audio->addRow("System sound output", outputs);
+        auto *description = new QLabel("Playback on this computer follows the system sound output.");
+        description->setWordWrap(true);
+        audio->addRow(description);
+        populateMacOutputs(outputs);
+        auto *apply = button(audio, "Set system output", [=] {
+            const auto device = AudioDeviceID(outputs->currentData().toUInt());
+            const auto error = AudioObjectSetPropertyData(kAudioObjectSystemObject, &defaultOutput, 0, nullptr,
+                                                           sizeof(device), &device);
+            populateMacOutputs(outputs);
+            result({}, error == noErr ? QString() : QString("Could not change the system sound output."));
+        });
+        apply->setEnabled(outputs->currentIndex() >= 0);
+        connect(outputs, QOverload<int>::of(&QComboBox::currentIndexChanged), apply, [apply](int row) { apply->setEnabled(row >= 0); });
+    };
     const auto host = api->baseUrl().host();
-    if (!api->isStandalone() && (host == "localhost" || QHostAddress(host).isLoopback())) {
+    if (api->isStandalone()) {
+        setupMacAudio();
+    } else if (host == "localhost" || QHostAddress(host).isLoopback()) {
         auto *checking = new QLabel("Checking sound output…");
         audio->addRow(checking);
         api->get("/api/system/info", [=](QJsonObject info, QString error) {
@@ -1074,22 +1105,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
                 setupApplianceAudio(false);
                 return;
             }
-            auto *outputs = comboBox(audio);
-            outputs->setObjectName("systemSoundOutput");
-            audio->addRow("System sound output", outputs);
-            auto *description = new QLabel("Playback on this computer follows the system sound output.");
-            description->setWordWrap(true);
-            audio->addRow(description);
-            populateMacOutputs(outputs);
-            auto *apply = button(audio, "Set system output", [=] {
-                const auto device = AudioDeviceID(outputs->currentData().toUInt());
-                const auto error = AudioObjectSetPropertyData(kAudioObjectSystemObject, &defaultOutput, 0, nullptr,
-                                                               sizeof(device), &device);
-                populateMacOutputs(outputs);
-                result({}, error == noErr ? QString() : QString("Could not change the system sound output."));
-            });
-            apply->setEnabled(outputs->currentIndex() >= 0);
-            connect(outputs, QOverload<int>::of(&QComboBox::currentIndexChanged), apply, [apply](int row) { apply->setEnabled(row >= 0); });
+            setupMacAudio();
             setupApplianceAudio(true);
         });
     } else

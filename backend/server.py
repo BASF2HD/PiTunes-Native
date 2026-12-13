@@ -6,8 +6,10 @@ import json
 import mimetypes
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,7 +37,7 @@ from shared import (
 )
 
 from library import art_resolver
-from library.db import album_count, init_db, load_app_settings, save_app_settings
+from library.db import album_count, get_connection, init_db, load_app_settings, save_app_settings
 from library.scanner import mark_interrupted_scans, note_playback_activity, scan_status, start_scan
 from library import queries as lib_queries
 from library import userdata as lib_userdata
@@ -485,10 +487,11 @@ def compat_favourites():
     }
 
 
-def compat_starred_tracks():
+def compat_starred_tracks(query):
+    count_only = first_value(query.get("limit")) == "0"
     if not use_library():
-        return {"tracks": []}
-    return lib_queries.list_starred_tracks(sorted(lib_userdata.favourite_tracks()))
+        return {"total": 0} if count_only else {"tracks": []}
+    return lib_queries.list_starred_tracks(sorted(lib_userdata.favourite_tracks()), count_only=count_only)
 
 
 def _is_radio_stream_uri(uri: str) -> bool:
@@ -641,6 +644,9 @@ def play_radio(body):
         raise ApiError(400, "stationId or url required")
     if not _is_radio_stream_uri(url):
         raise ApiError(400, "Invalid stream URL")
+    if clear_continuous_playback:
+        clear_continuous_playback()
+    _cancel_mpd_append_queue()
     mpd.command("clear")
     mpd.command("add " + mpd_quote(url))
     mpd.command("play")
@@ -1326,9 +1332,22 @@ def thumb_max_px(query):
     size = int(query.get("size", ["420"])[0])
     if size <= 160:
         return 128
+    if size == 256:
+        return 256
     if size >= 512:
         return 600
     return 420
+
+
+def _write_art_file(output, write):
+    with tempfile.NamedTemporaryFile(dir=output.parent, prefix=".art-", delete=False) as temp:
+        staging = Path(temp.name)
+    try:
+        write(staging)
+        staging.replace(output)
+    finally:
+        staging.unlink(missing_ok=True)
+    return output
 
 
 def thumb_from_file(path, key, max_px=420):
@@ -1341,12 +1360,11 @@ def thumb_from_file(path, key, max_px=420):
             with Image.open(path) as image:
                 image.thumbnail((max_px, max_px))
                 rgb = image.convert("RGB")
-                rgb.save(output, "JPEG", quality=80 if max_px <= 160 else 82, optimize=True)
-                return output
+                return _write_art_file(output, lambda dest: rgb.save(
+                    dest, "JPEG", quality=90 if max_px >= 600 else 80 if max_px <= 160 else 82, optimize=True))
         except Exception:
             pass
-    shutil.copyfile(path, output)
-    return output
+    return _write_art_file(output, lambda dest: shutil.copyfile(path, dest))
 
 
 def thumb_from_bytes(data, key, max_px=420):
@@ -1359,12 +1377,12 @@ def thumb_from_bytes(data, key, max_px=420):
 
             with Image.open(BytesIO(data)) as image:
                 image.thumbnail((max_px, max_px))
-                image.convert("RGB").save(output, "JPEG", quality=80 if max_px <= 160 else 82, optimize=True)
-                return output
+                rgb = image.convert("RGB")
+                return _write_art_file(output, lambda dest: rgb.save(
+                    dest, "JPEG", quality=90 if max_px >= 600 else 80 if max_px <= 160 else 82, optimize=True))
         except Exception:
             pass
-    output.write_bytes(data)
-    return output
+    return _write_art_file(output, lambda dest: dest.write_bytes(data))
 
 
 def cached_thumb_from_key(key, max_px=420):
@@ -1390,7 +1408,7 @@ def embedded_thumb_from_track(uri, max_px, preferred_key=None):
             if preferred_key:
                 preferred_output = ART_CACHE_DIR / (preferred_key + f"_{max_px}.jpg")
                 if not preferred_output.exists():
-                    shutil.copyfile(cached, preferred_output)
+                    _write_art_file(preferred_output, lambda dest: shutil.copyfile(cached, dest))
                 return preferred_output
             return cached
         embedded = art_resolver.embedded_art_bytes(path)
@@ -1401,7 +1419,7 @@ def embedded_thumb_from_track(uri, max_px, preferred_key=None):
             return thumb_from_bytes(data, key, max_px)
     try:
         data, _metadata = mpd.binary("readpicture " + mpd_quote(uri) + " 0")
-        return thumb_from_bytes(data, cache_key("embedded-mpd:" + uri), max_px)
+        return thumb_from_bytes(data, preferred_key or cache_key("embedded-mpd:" + uri), max_px)
     except ApiError:
         return None
 
@@ -1444,10 +1462,10 @@ def virtual_renderer_cover(renderer, max_px=420):
     return output
 
 
-def virtual_cover_file(album_title, artist, max_px):
+def virtual_cover_file(album_title, artist, max_px, preferred_key=""):
     title = album_title or "Unknown Album"
     subtitle = artist or "Unknown Artist"
-    key = cache_key(f"virtual:{title}:{subtitle}:{max_px}")
+    key = preferred_key or cache_key(f"virtual:{title}:{subtitle}:{max_px}")
     output = ART_CACHE_DIR / (key + f"_{max_px}.svg")
     if output.exists():
         return output
@@ -1474,8 +1492,7 @@ def virtual_cover_file(album_title, artist, max_px):
   <text x="48" y="354" font-family="Arial, sans-serif" font-size="22" fill="#333">{artist_text}</text>
   <text x="48" y="84" font-family="Arial, sans-serif" font-size="18" font-weight="700" fill="rgba(255,255,255,.74)">PiTunes STEREO</text>
 </svg>"""
-    output.write_text(svg, encoding="utf-8")
-    return output
+    return _write_art_file(output, lambda dest: dest.write_text(svg, encoding="utf-8"))
 
 
 def get_radio_icon_file(query):
@@ -1512,7 +1529,74 @@ def virtual_radio_cover(title, max_px=420):
     return output
 
 
-def get_art_file(query):
+def _cached_album_art(key, size):
+    # The hyphenated names are from older Navidrome builds. Keep using them
+    # until the corresponding library revision changes.
+    for name in (f"{key}_{size}.jpg", f"{key}-{size}.jpg", f"{key}-{size}.png", f"{key}_{size}.svg"):
+        path = ART_CACHE_DIR / name
+        if path.is_file():
+            return path
+    return None
+
+
+_art_warm_lock = threading.Lock()
+_art_warm_running = False
+_art_warmed_revision = None
+_art_warm_next = 0.0
+
+
+def _warm_album_art(revision=None):
+    global _art_warm_running, _art_warmed_revision
+    complete = False
+    try:
+        db = get_connection()
+        if revision is None:
+            revision = lib_queries.library_art_revision(db)
+        if _art_warmed_revision == revision:
+            return
+        last = 0
+        consecutive_misses = 0
+        while lib_queries.library_art_revision(db) == revision:
+            if shutil.disk_usage(ART_CACHE_DIR).free < 256 * 1024 * 1024:
+                break
+            rows = db.execute("SELECT id FROM albums WHERE id > ? ORDER BY id LIMIT 32", (last,)).fetchall()
+            if not rows:
+                complete = True
+                break
+            for row in rows:
+                last = row["id"]
+                try:
+                    result = get_art_file({"album_id": [str(last)], "size": ["600"], "rev": [revision]}, warming=True)
+                    consecutive_misses = (consecutive_misses + 1) if result is None else 0
+                    if consecutive_misses >= 8:
+                        return  # Let a later warm request retry after an upstream outage.
+                except (ApiError, OSError):
+                    return
+                time.sleep(0.02)
+    except (OSError, sqlite3.Error):
+        pass
+    finally:
+        with _art_warm_lock:
+            if complete:
+                _art_warmed_revision = revision
+            _art_warm_running = False
+
+
+def _schedule_album_art_warm():
+    global _art_warm_running, _art_warm_next
+    now = time.monotonic()
+    with _art_warm_lock:
+        if _art_warm_running or now < _art_warm_next:
+            return
+        _art_warm_running = True
+        _art_warm_next = now + 30
+        try:
+            threading.Thread(target=_warm_album_art, daemon=True, name="album-art-cache").start()
+        except RuntimeError:
+            _art_warm_running = False
+
+
+def get_art_file(query, *, warming=False):
     max_px = thumb_max_px(query)
     renderer = first_value(query.get("renderer"))
     if renderer in ("airplay", "bluetooth"):
@@ -1523,29 +1607,31 @@ def get_art_file(query):
     album_title = album or ""
     album_artist = ""
     album_cache_key = ""
+    remote_art = False
 
     folder_art_path = None
     if album_id and str(album_id).isdigit():
         revision = query.get("rev", [""])[0] or "current"
         album_cache_key = cache_key(f"album-art:{album_id}:rev:{revision}")
-        cached = cached_thumb_from_key(album_cache_key, max_px)
+        cached = _cached_album_art(album_cache_key, max_px)
         if cached:
             return cached
+        if first_value(query.get("cached")) == "1":
+            return None
         item = lib_queries.album_by_id(int(album_id))
         if item:
             album_title = item.get("title", "") or album_title
             album_artist = item.get("albumArtist") or item.get("artist") or ""
         art_source = lib_queries.album_art_source(int(album_id))
         if art_source and str(art_source).startswith("navidrome:") and lib_navidrome:
+            remote_art = True
             cover_id = str(art_source)[len("navidrome:"):].strip()
             fetched = lib_navidrome.fetch_cover_art(cover_id, size=max_px)
             if fetched:
-                raw_bytes, ctype = fetched
-                ext = ".png" if "png" in ctype else ".jpg"
-                ART_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                target = ART_CACHE_DIR / f"{album_cache_key or cache_key('nav:' + cover_id)}-{max_px}{ext}"
-                target.write_bytes(raw_bytes)
-                return target
+                raw_bytes, _ = fetched
+                return thumb_from_bytes(raw_bytes, album_cache_key, max_px)
+            if warming:
+                return None
         if art_source:
             candidate = Path(art_source)
             if candidate.is_absolute() and candidate.is_file():
@@ -1555,6 +1641,8 @@ def get_art_file(query):
         if not uri:
             uri = lib_queries.album_first_track_path(int(album_id)) or uri
 
+    if first_value(query.get("cached")) == "1":
+        return None
     if album and not uri:
         if use_library():
             item = lib_queries.album_by_title(album)
@@ -1569,18 +1657,18 @@ def get_art_file(query):
     if embedded:
         return embedded
     if folder_art_path and folder_art_path.is_file():
-        return thumb_from_file(folder_art_path, cache_key(f"folder-art:{folder_art_path}"), max_px)
+        return thumb_from_file(folder_art_path, album_cache_key or cache_key(f"folder-art:{folder_art_path}"), max_px)
     if uri:
         try:
             track_path = safe_music_path(uri)
             folder_art = art_resolver.resolve_album_art_file(track_path, music_root(), prefer_folder=True)
             if folder_art and folder_art.is_file():
-                return thumb_from_file(folder_art, cache_key(f"folder-art:{folder_art}"), max_px)
+                return thumb_from_file(folder_art, album_cache_key or cache_key(f"folder-art:{folder_art}"), max_px)
         except ApiError:
             pass
     if not album_title and uri:
         album_title = Path(uri).parent.name or Path(uri).stem
-    return virtual_cover_file(album_title, album_artist, max_px)
+    return virtual_cover_file(album_title, album_artist, max_px, "" if remote_art else album_cache_key)
 
 
 def rebuild_art_cache():
@@ -1809,6 +1897,7 @@ def play_track(body):
                 "albumId": album_id,
                 "entryId": str(body.get("entryId") or album_id or album or ""),
                 "continuous": body.get("continuous", True),
+                "browseContext": body.get("browseContext"),
             })
         album_name = resolve_album_title(album)
         mpd.command("clear")
@@ -1925,6 +2014,7 @@ def compat_player_post(path, body):
                 "queue": body.get("queue") or [],
                 "entryId": body.get("entryId"),
                 "continuous": body.get("continuous", True),
+                "browseContext": body.get("browseContext"),
             })
         state = mpd.single_map("status")
         if state.get("state") == "stop":
@@ -1935,8 +2025,6 @@ def compat_player_post(path, body):
             mpd.command("pause 0")
         return compat_player_state()
     if path == "/api/player/pause":
-        if clear_continuous_playback:
-            clear_continuous_playback()
         mpd.command("pause 1")
         return compat_player_state()
     if path == "/api/player/stop":
@@ -1949,6 +2037,8 @@ def compat_player_post(path, body):
         mpd.command("previous")
         return compat_player_state()
     if path == "/api/player/next":
+        if _is_radio_stream_uri(mpd.single_map("currentsong").get("file", "")):
+            raise ApiError(409, "Live radio does not have a next song.")
         if next_track_or_album:
             next_track_or_album(listen_port=LISTEN_PORT)
         else:
@@ -2143,7 +2233,7 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/library/favourites":
                 self.send_json(compat_favourites())
             elif parsed.path == "/api/library/starred/tracks":
-                self.send_json(compat_starred_tracks())
+                self.send_json(compat_starred_tracks(query))
             elif parsed.path == "/api/library/radio":
                 self.send_json(compat_radio(query))
             elif parsed.path == "/api/library/radio/search":
@@ -2206,7 +2296,13 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/settings":
                 self.send_json(compat_settings())
             elif parsed.path == "/api/art":
+                if (first_value(query.get("warm")) == "1"
+                        and first_value(query.get("cached")) != "1"
+                        and str(first_value(query.get("album_id"))).isdigit() and thumb_max_px(query) == 600):
+                    _schedule_album_art_warm()
                 art_path = get_art_file(query)
+                if art_path is None:
+                    raise ApiError(404, "Artwork is not cached")
                 renderer = first_value(query.get("renderer"))
                 cache_control = "no-cache, must-revalidate" if renderer in ("airplay", "bluetooth") else "max-age=86400"
                 self.send_file(art_path, cache_control=cache_control)

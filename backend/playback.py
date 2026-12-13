@@ -112,6 +112,7 @@ def set_play_context(
 def clear_continuous_playback() -> None:
     with _play_lock:
         _play_context["continuous"] = False
+    _cancel_mpd_append_queue()
 
 
 def _cancel_mpd_append_queue() -> int:
@@ -179,6 +180,8 @@ def _browse_sort_key(sort: str) -> str:
 def _browse_filters_from_context(ctx: dict[str, Any]) -> dict[str, Any]:
     mode = str(ctx.get("mode") or "album").strip().lower()
     filters: dict[str, Any] = {"sort": _browse_sort_key(str(ctx.get("albumBrowseSort") or "title"))}
+    if ctx.get("librarySource") in ("all", "local", "navidrome"):
+        filters["source"] = ctx["librarySource"]
 
     if mode == "artist":
         artist = str(ctx.get("selectedArtist") or "").strip()
@@ -203,8 +206,7 @@ def _browse_filters_from_context(ctx: dict[str, Any]) -> dict[str, Any]:
         scope = str(ctx.get("albumBrowseScope") or "all").strip().lower()
         if scope == "favourite":
             album_ids = [int(value) for value in lib_userdata.favourite_albums() if str(value).isdigit()]
-            if album_ids:
-                filters["album_ids"] = album_ids
+            filters["album_ids"] = album_ids
     return filters
 
 
@@ -214,10 +216,15 @@ def next_album_id_after(current_album_id: str, ctx: dict[str, Any] | None = None
     if not current.isdigit():
         return ""
 
-    filters = _browse_filters_from_context(ctx)
-    sort = filters.pop("sort", "title")
-    result = lib_queries.list_albums(limit=50000, offset=0, sort=sort, **filters)
-    album_ids = [str(item.get("id") or "") for item in result.get("albums") or []]
+    if isinstance(ctx.get("albumIds"), list):
+        album_ids = [str(item) for item in ctx["albumIds"]]
+    else:
+        filters = _browse_filters_from_context(ctx)
+        if filters.get("album_ids") == []:
+            return ""
+        sort = filters.pop("sort", "title")
+        result = lib_queries.list_albums(limit=50000, offset=0, sort=sort, **filters)
+        album_ids = [str(item.get("id") or "") for item in result.get("albums") or []]
     album_ids = [item for item in album_ids if item.isdigit()]
     if current not in album_ids:
         return ""
@@ -277,6 +284,13 @@ def play_queue_fast(
     uris = [_normalize_uri(item) for item in queue if _normalize_uri(item)]
     if not target:
         raise ApiError(400, "file is required")
+    if browse_context and browse_context.get("trackShelf") == "library":
+        shelf = lib_queries.list_all_track_files(
+            sort=str(browse_context.get("songBrowseSort") or ""),
+            source=browse_context.get("librarySource"),
+        )
+        if target in shelf:
+            uris = shelf
     if not uris:
         uris = album_track_uris(str(album_id or entry_id or ""))
     if not uris:
@@ -412,9 +426,9 @@ def next_track_or_album(*, listen_port: int = 8080) -> None:
         if length <= 0:
             raise ApiError(409, "The playback queue is empty. Choose a song or album to play.")
         at_end = position == length - 1
+        if at_end and appending:
+            return
         if album_id and at_end and status.get("repeat") != "1" and status.get("random") != "1":
-            if appending:
-                return  # The in-progress append has not exposed the next song yet.
             next_album = next_album_id_after(album_id, browse_context)
             if next_album and not append_album_and_play(next_album, listen_port=listen_port, browse_context=browse_context):
                 raise ApiError(502, "The next album has no playable tracks")

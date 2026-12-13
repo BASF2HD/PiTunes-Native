@@ -76,6 +76,8 @@ class PlaybackModesTest(unittest.TestCase):
         with self.assertRaises(ApiError) as error:
             context["compat_player_post"]("/api/player/options", {"shuffle": False})
         self.assertEqual(error.exception.status, 409)
+        with self.assertRaisesRegex(ApiError, "next song"):
+            context["compat_player_post"]("/api/player/next", {})
         self.assertEqual(len(mpd.commands), 1)
 
     def test_status_exposes_native_modes_to_all_clients(self):
@@ -93,6 +95,18 @@ class PlaybackModesTest(unittest.TestCase):
         self.assertEqual(status["bitrate"], 920)
         mpd.status["songid"] = "13"
         self.assertEqual(context["compat_player_state"]()["status"]["bitrate"], 0)
+
+    def test_native_play_forwards_browse_context_and_pause_preserves_it(self):
+        mpd = FakeMPD()
+        play_track = Mock()
+        context = {"mpd": mpd, "play_track": play_track, "_external_transport_action": lambda *args: None,
+                   "note_playback_activity": lambda: None, "compat_player_state": lambda: {}}
+        load_functions("backend/server.py", {"compat_player_post"}, context)
+        browse = {"mode": "artist", "selectedArtist": "Artist", "albumBrowseSort": "title"}
+        context["compat_player_post"]("/api/player/play", {"file": "one.flac", "browseContext": browse})
+        self.assertEqual(play_track.call_args.args[0]["browseContext"], browse)
+        context["compat_player_post"]("/api/player/pause", {})
+        self.assertEqual(mpd.commands, ["pause 1"])
 
     def queue_fixture(self):
         mpd = FakeMPD()
@@ -130,6 +144,19 @@ class PlaybackModesTest(unittest.TestCase):
         workers[0]()
         self.assertEqual(mpd.queue, ["a.wav", "b.wav"])
         self.assertEqual(mpd.playing_file, "b.wav")
+
+    def test_native_song_shelf_queues_more_than_its_loaded_page(self):
+        mpd, workers, context = self.queue_fixture()
+        lookup = Mock(return_value=["a.wav", "b.wav", "c.wav"])
+        context["lib_queries"] = types.SimpleNamespace(list_all_track_files=lookup)
+        context["play_queue_fast"](
+            target_uri="b.wav", queue=["b.wav"], album_id="1", continuous=False,
+            browse_context={"trackShelf": "library", "songBrowseSort": "title", "librarySource": "navidrome"},
+        )
+        lookup.assert_called_once_with(sort="title", source="navidrome")
+        self.assertEqual(mpd.playing_file, "b.wav")
+        workers[0]()
+        self.assertEqual(mpd.queue, ["a.wav", "b.wav", "c.wav"])
 
     def test_cancelled_queue_cannot_append_to_a_new_selection(self):
         mpd, workers, context = self.queue_fixture()

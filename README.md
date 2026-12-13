@@ -31,6 +31,20 @@ no audio. For an explicitly offline visual demo use
 it never silently substitutes demo playback. Use `--fullscreen`, F11, or
 `--reduced-motion`. Python >=3.10 is required; system Python 3.9 is insufficient.
 
+For real local music or Navidrome playback, build the standalone Mac player and
+launch it without a mock API:
+
+```sh
+cmake -S . -B build/standalone -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)" -DPITUNES_LOCAL_BACKEND=ON
+cmake --build build/standalone --target pitunes-native
+build/standalone/pitunes-native
+```
+
+Use **Settings → Navidrome** to connect a server or `--music-folder` to select a
+local folder. The standalone Mac build uses Core Audio for M4A decoding and
+outputs through the Mac's default sound device.
+
 ## Runtime boundary
 
 ```text

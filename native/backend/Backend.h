@@ -2,12 +2,14 @@
 
 #include "networking/ApiClient.h"
 #include <QJsonArray>
+#include <QThreadPool>
 #include <QTimer>
 #include <QElapsedTimer>
 #include <atomic>
 #include <memory>
 
 namespace PiTunes {
+struct NavidromeSyncState;
 class Backend : public QObject {
     Q_OBJECT
 public:
@@ -28,7 +30,8 @@ private:
     int m_artDisplayEdge = 320;
     int m_artMicroEdge = 64;
     std::shared_ptr<std::atomic<bool>> m_artWarmCancel;
-    std::shared_ptr<std::atomic<bool>> m_navSyncCancel;
+    QThreadPool m_artWarmer;
+    std::shared_ptr<NavidromeSyncState> m_navSync;
     std::atomic<quint64> m_navPlayGen{0};
     QString m_navUrl;
     QString m_navUser;
@@ -55,6 +58,7 @@ private:
     QJsonObject mutate(const QString &path, const QJsonObject &body);
     QJsonObject status() const;
     void play(int position, bool startPaused = false);
+    void advanceTrack(bool manual);
     void playLocalFile(const QString &file, double fallbackDuration, bool startPaused);
     void stop();
     void startOutput(double seconds, bool startPaused = false);

@@ -32,6 +32,9 @@ public:
     QString filter() const { return m_filter; }
     QString sortMode() const { return m_sort; }
     bool isRadioShelf() const { return m_kind == CoverEntry::StationCover; }
+    bool isTrackShelf() const { return m_kind == CoverEntry::TrackCover || searching(); }
+    bool isFullSongShelf() const { return m_path == "/api/library/tracks" && !searching(); }
+    bool searching() const { return !m_search.isEmpty(); }
     bool loading() const { return m_loading; }
     void setDemo();
 signals:

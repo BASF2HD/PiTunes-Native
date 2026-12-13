@@ -13,6 +13,7 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QImage>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QPointer>
 #include <QQueue>
@@ -22,6 +23,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QUrlQuery>
 #include <QUuid>
 #include <QtConcurrent>
@@ -61,9 +63,15 @@
 #endif
 
 namespace PiTunes {
+struct NavidromeSyncState {
+    std::atomic_bool cancelled{false};
+    std::atomic<int> albumsToFetch{-1};
+    std::atomic<int> albumsFetched{0};
+};
+
 namespace {
 constexpr int libraryLimit = 50000;
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 const QStringList audioExtensions{"wav", "flac", "mp3", "m4a"};
 #else
 const QStringList audioExtensions{"wav", "flac", "mp3"};
@@ -255,14 +263,29 @@ QByteArray saveJpegTier(const QImage &source, int edge, int quality, const QStri
     return encoded;
 }
 
+QString localArtCacheKey(const QString &trackPath, const QString &folderArt) {
+    QByteArray identity;
+    for (const auto &path : {trackPath, folderArt}) {
+        const QFileInfo file(path);
+        identity += path.toUtf8() + '\0' + QByteArray::number(file.lastModified().toMSecsSinceEpoch())
+            + '\0' + QByteArray::number(file.size()) + '\0';
+    }
+    return "local-" + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+}
+
+QString coverCachePath(const QString &dir, int size, const QString &key) {
+    return QDir(dir).filePath(QString("%1/%2.jpg").arg(size).arg(key));
+}
+
 QByteArray ensureArtCached(const QString &cacheDir, int albumId, const QString &trackPath,
-                           const QString &folderArt, int requestedSize, int displayEdge = 320, int microEdge = 64) {
+                           const QString &folderArt, int requestedSize, int displayEdge, int microEdge, bool cacheOnly = false) {
     const int tierEdge = qBound(320, displayEdge, 600);
-    const int tierMicro = qBound(64, microEdge, 128);
+    const int tierMicro = qBound(64, microEdge, 256);
     const int tierQuality = tierEdge >= 600 ? 92 : 88;
     const bool wantMicro = requestedSize > 0 && requestedSize <= tierMicro;
-    const QString microPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(tierMicro).arg(albumId));
-    const QString displayPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(tierEdge).arg(albumId));
+    const auto key = localArtCacheKey(trackPath, folderArt);
+    const auto microPath = coverCachePath(cacheDir, tierMicro, key);
+    const auto displayPath = coverCachePath(cacheDir, tierEdge, key);
     const QString &preferredPath = wantMicro ? microPath : displayPath;
     if (!cacheDir.isEmpty() && albumId > 0) {
         QFile cached(preferredPath);
@@ -270,6 +293,7 @@ QByteArray ensureArtCached(const QString &cacheDir, int albumId, const QString &
             return cached.readAll();
         }
     }
+    if (cacheOnly) return {};
     QByteArray raw;
     if (!trackPath.isEmpty()) raw = embeddedArt(trackPath);
     if (raw.isEmpty() && !folderArt.isEmpty()) {
@@ -295,6 +319,53 @@ QJsonObject song(const QSqlQuery &q) {
 }
 
 const char joinedTracks[] = "SELECT t.*,a.title,a.year FROM tracks t JOIN albums a ON a.id=t.album_id";
+
+QString sourceClause(const QString &mode) {
+    if (mode == "local") return " AND a.folder NOT LIKE 'navidrome:%'";
+    if (mode == "navidrome") return " AND a.folder LIKE 'navidrome:%'";
+    return {};
+}
+
+QString albumOrder(const QString &sort) {
+    if (sort == "year-desc") return "a.year DESC,a.title COLLATE NOCASE,a.id";
+    if (sort == "year-asc") return "a.year ASC,a.title COLLATE NOCASE,a.id";
+    if (sort == "artist") return "a.artist COLLATE NOCASE,a.title COLLATE NOCASE,a.id";
+    return "a.title COLLATE NOCASE,a.id";
+}
+
+QString songOrder(const QString &sort) {
+    const QString title = "t.title COLLATE NOCASE,t.file";
+    if (sort == "year-desc") return "a.year DESC," + title;
+    if (sort == "year-asc") return "a.year ASC," + title;
+    return title;
+}
+
+bool applyAlbumFilter(const QString &filter, QString &where, QVariantList &bindings) {
+    if (filter.isEmpty() || filter == "all") return true;
+    if (filter.startsWith("artist:")) {
+        where += " AND a.artist=?";
+        bindings.append(filter.mid(7));
+    } else if (filter.startsWith("year:")) {
+        where += " AND a.year=?";
+        bindings.append(filter.mid(5).toInt());
+    } else if (filter.startsWith("favourite")) {
+        where += " AND EXISTS(SELECT 1 FROM favourites f WHERE f.kind='album' AND f.id=CAST(a.id AS TEXT))";
+    } else {
+        return false;
+    }
+    return true;
+}
+
+QStringList orderedFiles(QSqlDatabase &db, const QString &sql, const QVariantList &bindings = {}) {
+    QSqlQuery query(db);
+    query.prepare(sql);
+    for (const auto &value : bindings) query.addBindValue(value);
+    QStringList files;
+    if (query.exec()) {
+        while (query.next()) files.append(query.value(0).toString());
+    }
+    return files;
+}
 
 #ifdef Q_OS_WIN
 const GUID kMfNullGuid{};
@@ -556,11 +627,8 @@ QByteArray winHttpGet(QUrl current, int maxBytes, bool sameOriginRedirect, QStri
 }
 #endif
 
-QByteArray httpGetBytes(const QUrl &url, int maxBytes, QString &outError) {
-#ifdef Q_OS_WIN
-    return winHttpGet(url, maxBytes, false, outError);
-#else
-    QNetworkAccessManager mgr;
+#ifndef Q_OS_WIN
+QByteArray qtHttpGetBytes(QNetworkAccessManager &mgr, const QUrl &url, int maxBytes, QString &outError) {
     QNetworkRequest req(url);
     req.setRawHeader("User-Agent", "PiTunes-Native/1.0");
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -579,7 +647,7 @@ QByteArray httpGetBytes(const QUrl &url, int maxBytes, QString &outError) {
     });
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     timeout.start();
-    loop.exec();
+    if (!reply->isFinished()) loop.exec();
     timeout.stop();
     if (reply->error() != QNetworkReply::NoError) {
         outError = reply->errorString().isEmpty() ? QString("Network request failed.") : reply->errorString();
@@ -598,6 +666,17 @@ QByteArray httpGetBytes(const QUrl &url, int maxBytes, QString &outError) {
     }
     outError.clear();
     return data;
+}
+#endif
+
+QByteArray httpGetBytes(const QUrl &url, int maxBytes, QString &outError, QNetworkAccessManager *session = nullptr) {
+#ifdef Q_OS_WIN
+    Q_UNUSED(session);
+    return winHttpGet(url, maxBytes, false, outError);
+#else
+    if (session) return qtHttpGetBytes(*session, url, maxBytes, outError);
+    QNetworkAccessManager manager;
+    return qtHttpGetBytes(manager, url, maxBytes, outError);
 #endif
 }
 
@@ -638,8 +717,8 @@ QUrl subsonicUrl(const QString &baseUrl, const QString &user, const QString &pas
 
 QJsonObject subsonicJson(const QString &baseUrl, const QString &user, const QString &pass,
                          const QString &endpoint, const QVector<QPair<QString, QString>> &extra,
-                         QString &outError) {
-    const auto bytes = httpGetBytes(subsonicUrl(baseUrl, user, pass, endpoint, extra), 16 * 1024 * 1024, outError);
+                         QString &outError, QNetworkAccessManager *session = nullptr) {
+    const auto bytes = httpGetBytes(subsonicUrl(baseUrl, user, pass, endpoint, extra), 16 * 1024 * 1024, outError, session);
     if (!outError.isEmpty()) return {};
     const auto doc = QJsonDocument::fromJson(bytes);
     const auto sub = doc.object().value("subsonic-response").toObject();
@@ -655,46 +734,64 @@ QJsonObject subsonicJson(const QString &baseUrl, const QString &user, const QStr
     return sub;
 }
 
-QByteArray ensureNavidromeArtCached(const QString &cacheDir, int albumId, const QString &coverId,
+QString navidromeArtCacheKey(const QString &url, const QString &user, const QString &coverId) {
+    const auto identity = url.toUtf8() + '\0' + user.toUtf8() + '\0' + coverId.toUtf8();
+    return "navidrome-" + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+}
+
+QByteArray ensureNavidromeArtCached(const QString &cacheDir, const QString &coverId,
                                     const QString &navUrl, const QString &navUser, const QString &navPass,
-                                    int requestedSize, int displayEdge = 320, int microEdge = 64) {
+                                    int requestedSize, int displayEdge, int microEdge, bool cacheOnly = false,
+                                    QNetworkAccessManager *session = nullptr) {
+    if (coverId.isEmpty() || navUrl.isEmpty() || navUser.isEmpty() || navPass.isEmpty()) return {};
     const int tierEdge = qBound(320, displayEdge, 600);
-    const int tierMicro = qBound(64, microEdge, 128);
+    const int tierMicro = qBound(64, microEdge, 256);
     const int tierQuality = tierEdge >= 600 ? 92 : 88;
     const bool wantMicro = requestedSize > 0 && requestedSize <= tierMicro;
-    const QString microPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(tierMicro).arg(albumId));
-    const QString displayPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(tierEdge).arg(albumId));
+    const auto key = navidromeArtCacheKey(navUrl, navUser, coverId);
+    const auto microPath = coverCachePath(cacheDir, tierMicro, key);
+    const auto displayPath = coverCachePath(cacheDir, tierEdge, key);
     const QString &preferredPath = wantMicro ? microPath : displayPath;
-    if (!cacheDir.isEmpty() && albumId > 0) {
+    if (!cacheDir.isEmpty()) {
         QFile cached(preferredPath);
         if (cached.size() > 0 && cached.size() <= 4 * 1024 * 1024 && cached.open(QIODevice::ReadOnly)) {
             return cached.readAll();
         }
     }
-    if (coverId.isEmpty() || navUrl.isEmpty() || navUser.isEmpty() || navPass.isEmpty()) return {};
+    if (cacheOnly) return {};
     QString err;
     const auto raw = httpGetBytes(
-        subsonicUrl(navUrl, navUser, navPass, "getCoverArt", {{"id", coverId}, {"size", QString::number(tierEdge)}}),
-        4 * 1024 * 1024, err);
-    if (raw.isEmpty() || cacheDir.isEmpty() || albumId <= 0) return raw;
-    QImage decoded;
-    if (!decoded.loadFromData(raw) || decoded.isNull()) return raw;
+        subsonicUrl(navUrl, navUser, navPass, "getCoverArt", {{"id", coverId}, {"size", QString::number(wantMicro ? tierMicro : tierEdge)}}),
+        4 * 1024 * 1024, err, session);
+    if (raw.isEmpty() || cacheDir.isEmpty()) return raw;
+    QBuffer buffer;
+    buffer.setData(raw);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    const auto original = reader.size();
+    if (!original.isValid() || qint64(original.width()) * original.height() > 4096 * 1024) return {};
+    const int edge = wantMicro ? tierMicro : tierEdge;
+    if (qMax(original.width(), original.height()) > edge)
+        reader.setScaledSize(original.scaled(edge, edge, Qt::KeepAspectRatio));
+    const auto decoded = reader.read();
+    if (decoded.isNull()) return {};
     const QByteArray microBytes = saveJpegTier(decoded, tierMicro, tierMicro >= 128 ? 85 : 82, microPath);
+    if (wantMicro) return microBytes.isEmpty() ? raw : microBytes;
     const QByteArray displayBytes = saveJpegTier(decoded, tierEdge, tierQuality, displayPath);
-    return wantMicro ? (microBytes.isEmpty() ? raw : microBytes)
-                     : (displayBytes.isEmpty() ? raw : displayBytes);
+    return displayBytes.isEmpty() ? raw : displayBytes;
 }
 
 QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, const QString &user,
-                             const QString &pass, const std::shared_ptr<std::atomic<bool>> &cancel) {
+                             const QString &pass, NavidromeSyncState &sync) {
     QVector<QJsonObject> remoteAlbums;
+    QNetworkAccessManager session;
     int offset = 0;
     constexpr int pageSize = 500;
     for (;;) {
-        if (cancel && cancel->load(std::memory_order_acquire)) return {};
+        if (sync.cancelled.load()) return {};
         QString err;
         const auto sub = subsonicJson(baseUrl, user, pass, "getAlbumList2",
-            {{"type", "alphabeticalByName"}, {"size", QString::number(pageSize)}, {"offset", QString::number(offset)}}, err);
+            {{"type", "alphabeticalByName"}, {"size", QString::number(pageSize)}, {"offset", QString::number(offset)}}, err, &session);
         if (!err.isEmpty()) return err;
         const auto listVal = sub.value("albumList2").toObject().value("album");
         QJsonArray batch;
@@ -704,6 +801,46 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
         for (const auto &v : batch) remoteAlbums.append(v.toObject());
         if (batch.size() < pageSize) break;
         offset += batch.size();
+    }
+
+    const int albumCount = int(remoteAlbums.size());
+    sync.albumsToFetch.store(albumCount);
+    struct AlbumDetail {
+        QJsonObject album;
+        QString error;
+    };
+    std::vector<AlbumDetail> details(albumCount);
+    if (albumCount > 0) {
+        constexpr int maxConcurrentAlbums = 6;
+        const int workers = qMin(maxConcurrentAlbums, albumCount);
+        std::atomic<int> nextAlbum{0};
+        std::atomic_bool fetchFailed{false};
+        QThreadPool pool;
+        pool.setMaxThreadCount(workers);
+        for (int worker = 0; worker < workers; ++worker) {
+            (void)QtConcurrent::run(&pool, [&] {
+                QNetworkAccessManager workerSession;
+                while (!sync.cancelled.load() && !fetchFailed.load()) {
+                    const int index = nextAlbum.fetch_add(1);
+                    if (index >= albumCount) break;
+                    const auto id = textValue(remoteAlbums.at(index)["id"]);
+                    auto &detail = details[index];
+                    const auto sub = subsonicJson(baseUrl, user, pass, "getAlbum", {{"id", id}}, detail.error, &workerSession);
+                    detail.album = sub.value("album").toObject();
+                    if (detail.album.isEmpty() && detail.error.isEmpty()) detail.error = "Missing album details.";
+                    if (!detail.error.isEmpty()) {
+                        fetchFailed.store(true);
+                        break;
+                    }
+                    ++sync.albumsFetched;
+                }
+            });
+        }
+        pool.waitForDone();
+        if (sync.cancelled.load()) return {};
+        for (const auto &detail : details) {
+            if (!detail.error.isEmpty()) return "Could not fetch Navidrome album details: " + detail.error;
+        }
     }
 
     // Group split soundtrack/compilation albums by (normalizedTitle, year) so multi-singer
@@ -721,14 +858,11 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
     QVector<GroupedAlbum> groups;
     QHash<QString, int> groupIdxByKey;
 
-    for (const auto &summary : remoteAlbums) {
-        if (cancel && cancel->load(std::memory_order_acquire)) return {};
-        const auto navAlbumId = textValue(summary["id"]);
+    for (int index = 0; index < albumCount; ++index) {
+        if (sync.cancelled.load()) return {};
+        const auto navAlbumId = textValue(remoteAlbums.at(index)["id"]);
         if (navAlbumId.isEmpty()) continue;
-        QString detailErr;
-        const auto detailSub = subsonicJson(baseUrl, user, pass, "getAlbum", {{"id", navAlbumId}}, detailErr);
-        const auto albumObj = detailErr.isEmpty() && detailSub.value("album").isObject()
-            ? detailSub.value("album").toObject() : summary;
+        const auto albumObj = std::move(details[index].album);
         const auto songsVal = albumObj.value("song");
         QJsonArray songs;
         if (songsVal.isArray()) songs = songsVal.toArray();
@@ -789,7 +923,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
     }
 
     for (const auto &g : groups) {
-        if (cancel && cancel->load(std::memory_order_acquire)) return {};
+        if (sync.cancelled.load()) return {};
         seenFolders.insert(g.folderKey);
         const QString artRef = "navidrome:" + g.coverId;
         if (!db.connection.transaction()) continue;
@@ -861,7 +995,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
     }
 
     // 1. Sync starred albums & songs from Navidrome (rest/getStarred2)
-    if (!cancel || !cancel->load(std::memory_order_acquire)) {
+    if (!sync.cancelled.load()) {
         QString starErr;
         const auto starSub = subsonicJson(baseUrl, user, pass, "getStarred2", {}, starErr);
         if (starErr.isEmpty() && db.connection.transaction()) {
@@ -897,7 +1031,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
     }
 
     // 2. Sync playlists from Navidrome (rest/getPlaylists + rest/getPlaylist)
-    if (!cancel || !cancel->load(std::memory_order_acquire)) {
+    if (!sync.cancelled.load()) {
         QString plErr;
         const auto plSub = subsonicJson(baseUrl, user, pass, "getPlaylists", {}, plErr);
         if (plErr.isEmpty()) {
@@ -907,7 +1041,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
             else if (plVal.isObject()) playlists.append(plVal.toObject());
             QSet<QString> seenPlaylists;
             for (const auto &pv : playlists) {
-                if (cancel && cancel->load(std::memory_order_acquire)) break;
+                if (sync.cancelled.load()) break;
                 const auto pObj = pv.toObject();
                 const auto pid = textValue(pObj["id"]);
                 const auto pname = textValue(pObj["name"]);
@@ -955,7 +1089,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
     }
 
     // 3. Sync saved internet radio stations from Navidrome (rest/getInternetRadioStations)
-    if (!cancel || !cancel->load(std::memory_order_acquire)) {
+    if (!sync.cancelled.load()) {
         QString rErr;
         const auto rSub = subsonicJson(baseUrl, user, pass, "getInternetRadioStations", {}, rErr);
         if (rErr.isEmpty()) {
@@ -1597,13 +1731,16 @@ struct Backend::Data {
     ma_uint32 sampleRate = 0, channels = 0;
     std::shared_ptr<RadioStream> radio;
     std::weak_ptr<RadioStream> radioWorker;
+#ifdef Q_OS_MACOS
+    ExtAudioFileRef appleDecoder = nullptr;
+#endif
 #ifdef Q_OS_WIN
     bool mfStarted = false;
     IMFSourceReader *mfReader = nullptr;
     std::vector<float> mfBuffer;
     size_t mfOffset = 0;
 #endif
-    bool playing = false, paused = false, silent = false;
+    bool playing = false, paused = false, loadingTrack = false, silent = false;
     int position = -1, volume = 60;
     bool shuffle = false;
     double seconds = 0;
@@ -1613,6 +1750,8 @@ struct Backend::Data {
     QString radioError;
     QString scanError;
     QStringList queue;
+    QStringList albumSequence;
+    int albumPosition = -1;
     QJsonObject track;
     std::atomic<ma_uint64> frames{0};
     std::atomic_bool eof{false};
@@ -1624,6 +1763,9 @@ struct Backend::Data {
         } else if (!haveContext) {
 #ifdef Q_OS_WIN
             const ma_backend backends[]{ma_backend_wasapi};
+            haveContext = ma_context_init(backends, 1, nullptr, &context) == MA_SUCCESS;
+#elif defined(Q_OS_MACOS)
+            const ma_backend backends[]{ma_backend_coreaudio};
             haveContext = ma_context_init(backends, 1, nullptr, &context) == MA_SUCCESS;
 #else
             haveContext = ma_context_init(nullptr, 0, nullptr, &context) == MA_SUCCESS;
@@ -1700,6 +1842,20 @@ struct Backend::Data {
             return;
         }
 #endif
+#ifdef Q_OS_MACOS
+        if (data->appleDecoder) {
+            const UInt32 bytesPerFrame = data->channels * sizeof(float);
+            AudioBufferList buffers{1, {{data->channels, count * bytesPerFrame, output}}};
+            UInt32 frames = count;
+            if (ExtAudioFileRead(data->appleDecoder, &frames, &buffers) != noErr) frames = 0;
+            if (frames < count) {
+                std::memset(static_cast<char *>(output) + frames * bytesPerFrame, 0, (count - frames) * bytesPerFrame);
+                data->eof.store(true, std::memory_order_release);
+            }
+            data->frames.fetch_add(frames, std::memory_order_relaxed);
+            return;
+        }
+#endif
         ma_uint64 read = 0;
         const auto result = ma_decoder_read_pcm_frames(&data->decoder, output, count, &read);
         data->frames.fetch_add(read, std::memory_order_relaxed);
@@ -1731,18 +1887,19 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
         m_artCache = localAppData.isEmpty()
             ? QDir(storage).filePath("art-cache")
             : QDir(localAppData).filePath("PiTunes/art-cache");
+#else
+        const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        if (!cache.isEmpty()) m_artCache = QDir(cache).filePath("art-cache");
 #endif
     } else {
         m_index = std::move(indexPath);
-#ifdef Q_OS_WIN
         m_artCache = QFileInfo(m_index).dir().filePath("art-cache");
-#endif
     }
     const auto caps = systemCapabilities();
     m_artDisplayEdge = recommendedArtworkTierPx(caps);
     m_artMicroEdge = recommendedMicroThumbnailPx(caps);
     m_artWarmCancel = std::make_shared<std::atomic<bool>>(false);
-    m_navSyncCancel = std::make_shared<std::atomic<bool>>(false);
+    m_artWarmer.setMaxThreadCount(1);
     {
         Database db(m_index);
         if (db.connection.isOpen()) schema(db.connection);
@@ -1778,12 +1935,10 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
         }
         if (!m_data->playing || !m_data->eof.load(std::memory_order_acquire)) return;
         if (m_data->radio) { stop(); return; }
-        int following = m_data->repeatMode == "song" ? m_data->position : m_data->position + 1;
-        if (following >= m_data->queue.size() && m_data->repeatMode == "all") following = 0;
-        if (following < m_data->queue.size()) play(following);
-        else stop();
+        advanceTrack(false);
     });
     QTimer::singleShot(0, this, &Backend::scan);
+    QTimer::singleShot(0, this, &Backend::warmArtCache);
     if (!m_navUrl.isEmpty() && !m_navUser.isEmpty() && !m_navPass.isEmpty()) {
         QTimer::singleShot(250, this, &Backend::startNavidromeSync);
     }
@@ -1791,7 +1946,7 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
 
 Backend::~Backend() {
     if (m_artWarmCancel) m_artWarmCancel->store(true, std::memory_order_release);
-    if (m_navSyncCancel) m_navSyncCancel->store(true, std::memory_order_release);
+    if (m_navSync) m_navSync->cancelled.store(true);
     stop();
     if (!m_navTempAudioFile.isEmpty()) QFile::remove(m_navTempAudioFile);
 #ifdef Q_OS_WIN
@@ -1815,9 +1970,7 @@ void Backend::scan() {
         m_data->scanError = watcher->result();
         watcher->deleteLater();
         emit libraryChanged();
-#ifdef Q_OS_WIN
         warmArtCache();
-#endif
     });
     const QString index = m_index, folder = m_folder;
     watcher->setFuture(QtConcurrent::run([index, folder] { return scanLibrary(index, folder); }));
@@ -1830,30 +1983,44 @@ void Backend::warmArtCache() {
     const int displayEdge = m_artDisplayEdge;
     const int microEdge = m_artMicroEdge;
     const QString navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
-    const auto cancel = m_artWarmCancel;
-    QtConcurrent::run([index, cacheDir, displayEdge, microEdge, navUrl, navUser, navPass, cancel] {
+    m_artWarmCancel->store(true, std::memory_order_release);
+    const auto cancel = std::make_shared<std::atomic<bool>>(false);
+    m_artWarmCancel = cancel;
+    m_artWarmer.clear();
+    (void)QtConcurrent::run(&m_artWarmer, [index, cacheDir, displayEdge, microEdge, navUrl, navUser, navPass, cancel] {
+        const int warmEdge = displayEdge >= 600 ? displayEdge : microEdge;
         struct AlbumArtSource { int id; QString trackPath; QString folderArt; };
         QVector<AlbumArtSource> pending;
         {
             Database db(index);
             if (!db.connection.isOpen()) return;
             QSqlQuery q(db.connection);
-            if (!q.exec("SELECT a.id, COALESCE((SELECT t.file FROM tracks t WHERE t.album_id=a.id ORDER BY t.track,t.title LIMIT 1), ''), a.art FROM albums a"))
+            if (!q.exec("SELECT a.id, COALESCE((SELECT t.file FROM tracks t WHERE t.album_id=a.id ORDER BY t.track,t.title LIMIT 1), ''), "
+                        "a.art FROM albums a ORDER BY a.year DESC, a.title COLLATE NOCASE"))
                 return;
             while (q.next()) {
                 const int id = q.value(0).toInt();
-                const QString microPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(microEdge).arg(id));
-                const QString displayPath = QDir(cacheDir).filePath(QString("%1/%2.jpg").arg(displayEdge).arg(id));
-                if (QFileInfo::exists(microPath) && QFileInfo::exists(displayPath)) continue;
-                pending.append({id, q.value(1).toString(), q.value(2).toString()});
+                const auto art = q.value(2).toString();
+                if (art.startsWith("navidrome:") && navUrl.isEmpty()) continue;
+                pending.append({id, q.value(1).toString(), art});
             }
         }
+        if (!QDir().mkpath(cacheDir)) return;
+        QStorageInfo storage(cacheDir);
+        QNetworkAccessManager session;
         for (const auto &item : pending) {
             if (cancel->load(std::memory_order_acquire)) break;
-            if (item.folderArt.startsWith("navidrome:")) {
-                ensureNavidromeArtCached(cacheDir, item.id, item.folderArt.mid(10), navUrl, navUser, navPass, displayEdge, displayEdge, microEdge);
+            const bool remote = item.folderArt.startsWith("navidrome:");
+            const auto key = remote ? navidromeArtCacheKey(navUrl, navUser, item.folderArt.mid(10))
+                                    : localArtCacheKey(item.trackPath, item.folderArt);
+            if (QFileInfo(coverCachePath(cacheDir, warmEdge, key)).size() > 0) continue;
+            storage.refresh();
+            if (storage.isValid() && storage.bytesAvailable() >= 0 && storage.bytesAvailable() < 256LL * 1024 * 1024) break;
+            if (remote) {
+                ensureNavidromeArtCached(cacheDir, item.folderArt.mid(10), navUrl, navUser, navPass, warmEdge,
+                                         displayEdge, microEdge, false, &session);
             } else {
-                ensureArtCached(cacheDir, item.id, item.trackPath, item.folderArt, displayEdge, displayEdge, microEdge);
+                ensureArtCached(cacheDir, item.id, item.trackPath, item.folderArt, warmEdge, displayEdge, microEdge);
             }
         }
     });
@@ -1913,6 +2080,8 @@ QJsonObject Backend::navidromeStatus() const {
         {"sourceMode", m_navSourceMode},
         {"albumCount", albumCount},
         {"trackCount", trackCount},
+        {"albumsToFetch", m_navSync ? m_navSync->albumsToFetch.load() : -1},
+        {"albumsFetched", m_navSync ? m_navSync->albumsFetched.load() : 0},
         {"lastSync", m_navLastSync},
         {"serverVersion", m_navServerVersion},
         {"error", m_navError}
@@ -1923,31 +2092,28 @@ void Backend::startNavidromeSync() {
     if (m_navSyncing || m_navUrl.isEmpty() || m_navUser.isEmpty() || m_navPass.isEmpty()) return;
     m_navSyncing = true;
     m_navError.clear();
-    if (m_navSyncCancel) m_navSyncCancel->store(true, std::memory_order_release);
-    auto cancel = std::make_shared<std::atomic<bool>>(false);
-    m_navSyncCancel = cancel;
+    auto sync = std::make_shared<NavidromeSyncState>();
+    m_navSync = sync;
     const auto index = m_index;
     const auto url = m_navUrl, user = m_navUser, pass = m_navPass;
     auto *watcher = new QFutureWatcher<QString>(this);
-    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, cancel] {
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, sync] {
         const auto err = watcher->result();
         watcher->deleteLater();
-        if (cancel != m_navSyncCancel) return;
+        if (sync != m_navSync || sync->cancelled.load()) return;
         m_navSyncing = false;
         if (err.isEmpty()) {
             m_navConnected = true;
             m_navLastSync = QDateTime::currentSecsSinceEpoch();
             m_navError.clear();
             emit libraryChanged();
-#ifdef Q_OS_WIN
             warmArtCache();
-#endif
         } else {
             m_navError = err;
         }
     });
-    watcher->setFuture(QtConcurrent::run([index, url, user, pass, cancel] {
-        return syncNavidromeLibrary(index, url, user, pass, cancel);
+    watcher->setFuture(QtConcurrent::run([index, url, user, pass, sync] {
+        return syncNavidromeLibrary(index, url, user, pass, *sync);
     }));
 }
 
@@ -2132,22 +2298,10 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
         const QUrlQuery args(url);
         const int albumId = args.queryItemValue("album_id").toInt();
         const int reqSize = args.queryItemValue("size").toInt();
+        const bool cacheOnly = args.queryItemValue("cached") == "1";
         const QString cacheDir = m_artCache;
         const int displayEdge = m_artDisplayEdge;
         const int microEdge = m_artMicroEdge;
-#ifdef Q_OS_WIN
-        if (!cacheDir.isEmpty() && albumId > 0) {
-            const bool wantMicro = reqSize > 0 && reqSize <= microEdge;
-            const QString cachedPath = QDir(cacheDir).filePath(
-                wantMicro ? QString("%1/%2.jpg").arg(microEdge).arg(albumId)
-                          : QString("%1/%2.jpg").arg(displayEdge).arg(albumId));
-            QFile cached(cachedPath);
-            if (cached.size() > 0 && cached.size() <= 4 * 1024 * 1024 && cached.open(QIODevice::ReadOnly)) {
-                callback(cached.readAll(), {});
-                return;
-            }
-        }
-#endif
         QString path;
         QString trackPath;
         {
@@ -2168,11 +2322,11 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
             callback(bytes, bytes.isEmpty() ? QString("No album artwork.") : QString());
         });
         const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
-        watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize, displayEdge, microEdge, navUrl, navUser, navPass] {
+        watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize, displayEdge, microEdge, cacheOnly, navUrl, navUser, navPass] {
             if (path.startsWith("navidrome:")) {
-                return ensureNavidromeArtCached(cacheDir, albumId, path.mid(10), navUrl, navUser, navPass, reqSize, displayEdge, microEdge);
+                return ensureNavidromeArtCached(cacheDir, path.mid(10), navUrl, navUser, navPass, reqSize, displayEdge, microEdge, cacheOnly);
             }
-            return ensureArtCached(cacheDir, albumId, trackPath, path, reqSize, displayEdge, microEdge);
+            return ensureArtCached(cacheDir, albumId, trackPath, path, reqSize, displayEdge, microEdge, cacheOnly);
         }));
         return;
     }
@@ -2187,6 +2341,11 @@ QJsonObject Backend::query(const QUrl &url) {
     if (path == "/api/settings")
         return {{"settings", QJsonObject{{"music_directory", m_folder}, {"storage_source", "local"}}}};
     if (path == "/api/audio/devices") {
+#ifdef Q_OS_MACOS
+        return {{"platform", "macos"},
+                {"current", QJsonObject{{"device", "default"}, {"mixer", m_data->mixer}}},
+                {"routes", QJsonArray{QJsonObject{{"id", "coreaudio"}, {"label", "Core Audio"}}}}};
+#else
         QJsonArray devices;
         QString message;
         bool defaultHardware = false;
@@ -2201,6 +2360,7 @@ QJsonObject Backend::query(const QUrl &url) {
                 {"current", QJsonObject{{"device", m_data->output.isEmpty() ? QString("default") : m_data->output},
                                         {"mixer", m_data->mixer}, {"wasapi_mode", m_data->outputMode}}},
                 {"routes", QJsonArray{QJsonObject{{"id", "wasapi"}, {"label", "WASAPI"}}}}};
+#endif
     }
     Database db(m_index);
     QSqlQuery collections(db.connection);
@@ -2218,9 +2378,7 @@ QJsonObject Backend::query(const QUrl &url) {
             playlists.append(QJsonObject{{"id", collections.value(0).toString()}, {"name", collections.value(1).toString()}});
         return {{"playlists", playlists}, {"tracks", QJsonArray{}}, {"total", 0}};
     }
-    const QString albumSourceClause = m_navSourceMode == "local"
-        ? " AND a.folder NOT LIKE 'navidrome:%'"
-        : m_navSourceMode == "navidrome" ? " AND a.folder LIKE 'navidrome:%'" : QString();
+    const auto albumSourceClause = sourceClause(m_navSourceMode);
     if (path == "/api/library/artists") {
         QJsonArray artists;
         if (!collections.exec("SELECT a.artist,COUNT(*) FROM albums a WHERE EXISTS "
@@ -2236,6 +2394,13 @@ QJsonObject Backend::query(const QUrl &url) {
         if (!collections.exec("SELECT info FROM radio_stations ORDER BY rowid")) return error("Could not read saved stations.");
         while (collections.next()) stations.append(QJsonDocument::fromJson(collections.value(0).toByteArray()).object());
         return {{"stations", stations}, {"total", stations.size()}};
+    }
+    if (path == "/api/library/years") {
+        QJsonArray years;
+        if (!collections.exec("SELECT a.year FROM albums a WHERE a.year > 0" + albumSourceClause + " GROUP BY a.year ORDER BY a.year DESC"))
+            return error("Could not read album years.");
+        while (collections.next()) years.append(QJsonObject{{"year", collections.value(0).toInt()}});
+        return {{"years", years}};
     }
     const bool albums = path == "/api/library/albums" || path == "/api/search";
     const bool search = path == "/api/search";
@@ -2253,20 +2418,14 @@ QJsonObject Backend::query(const QUrl &url) {
     int total = 0;
     if (albums) {
         const auto filter = args.queryItemValue("filter", QUrl::FullyDecoded);
-        const bool artistFilter = filter.startsWith("artist:");
         QString where = " WHERE EXISTS(SELECT 1 FROM tracks t WHERE t.album_id=a.id) AND (a.title LIKE ? OR a.artist LIKE ?)" + albumSourceClause;
-        if (artistFilter) where += " AND a.artist=?";
-        else if (filter.startsWith("favourite")) where +=
-            " AND EXISTS(SELECT 1 FROM favourites f WHERE f.kind='album' AND f.id=CAST(a.id AS TEXT))";
-        else if (!filter.isEmpty() && filter != "all") return {{"albums", QJsonArray{}}, {"total", 0}};
+        QVariantList bindings{text, text};
+        if (!applyAlbumFilter(filter, where, bindings)) return {{"albums", QJsonArray{}}, {"total", 0}};
         QSqlQuery count(db.connection), page(db.connection);
         count.prepare("SELECT COUNT(*) FROM albums a" + where);
-        const QString order = sort == "year-desc" ? "a.year DESC," : sort == "year-asc" ? "a.year ASC,"
-            : sort == "artist" ? "a.artist COLLATE NOCASE," : "";
-        page.prepare("SELECT id,title,artist,year,folder FROM albums a" + where + " ORDER BY " + order + "a.title COLLATE NOCASE,id LIMIT ? OFFSET ?");
+        page.prepare("SELECT id,title,artist,year,folder FROM albums a" + where + " ORDER BY " + albumOrder(sort) + " LIMIT ? OFFSET ?");
         for (auto *q : {&count, &page}) {
-            q->addBindValue(text); q->addBindValue(text);
-            if (artistFilter) q->addBindValue(filter.mid(7));
+            for (const auto &value : bindings) q->addBindValue(value);
         }
         page.addBindValue(limit); page.addBindValue(offset);
         if (!count.exec() || !count.next() || !page.exec()) return error("Could not read the standalone music index.");
@@ -2283,10 +2442,8 @@ QJsonObject Backend::query(const QUrl &url) {
         const QString where = filterTracks ? " WHERE t.album_id=?" : playlistTracks ? " WHERE p.playlist=?" :
             favouriteTracks ? " WHERE EXISTS(SELECT 1 FROM favourites f WHERE f.kind='track' AND f.id=t.file)" :
             " WHERE (t.title LIKE ? OR t.artist LIKE ?)" + trackSourceClause;
-        QString order = playlistTracks ? "p.rowid" : filterTracks ? "t.track,t.title" : "t.title COLLATE NOCASE,t.file";
-        if (sort == "title" || sort == "title-asc") order = "t.title COLLATE NOCASE,t.file";
-        else if (sort == "year-desc" || sort == "year-asc") order =
-            (sort == "year-desc" ? "a.year DESC," : "a.year ASC,") + QString("t.title COLLATE NOCASE,t.file");
+        const QString order = sort.isEmpty() && playlistTracks ? "p.rowid" :
+            sort.isEmpty() && filterTracks ? "t.track,t.title,t.file" : songOrder(sort);
         QSqlQuery count(db.connection), page(db.connection);
         count.prepare(QString("SELECT COUNT(*) FROM tracks t JOIN albums a ON a.id=t.album_id") + playlistJoin + where);
         page.prepare(QString(joinedTracks) + playlistJoin + where + " ORDER BY " + order + " LIMIT ? OFFSET ?");
@@ -2295,7 +2452,9 @@ QJsonObject Backend::query(const QUrl &url) {
             else if (playlistTracks) q->addBindValue(path.section('/', 4, 4));
             else if (!favouriteTracks) { q->addBindValue(text); q->addBindValue(text); }
         }
-        page.addBindValue(filterTracks || playlistTracks || favouriteTracks ? 2000 : limit); page.addBindValue(offset);
+        const bool countOnly = favouriteTracks && args.queryItemValue("limit") == "0";
+        page.addBindValue(countOnly ? 0 : filterTracks || playlistTracks || favouriteTracks ? 2000 : limit);
+        page.addBindValue(offset);
         if (!count.exec() || !count.next() || !page.exec()) return error("Could not read the standalone tracks.");
         total += count.value(0).toInt();
         while (page.next()) trackResults.append(song(page));
@@ -2306,7 +2465,8 @@ QJsonObject Backend::query(const QUrl &url) {
 
 QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
     if (path == "/api/navidrome/disconnect") {
-        if (m_navSyncCancel) m_navSyncCancel->store(true, std::memory_order_release);
+        if (m_navSync) m_navSync->cancelled.store(true);
+        if (m_artWarmCancel) m_artWarmCancel->store(true);
         m_navSyncing = false;
         m_navConnected = false;
         m_navUrl.clear();
@@ -2527,6 +2687,8 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             !stream.userInfo().isEmpty()) return error("Choose an HTTP or HTTPS radio stream.");
         stop();
         m_data->queue.clear();
+        m_data->albumSequence.clear();
+        m_data->albumPosition = -1;
         m_data->position = -1;
         const auto genre = textValue(station["genre"]);
         const auto codec = textValue(station["codec"]);
@@ -2573,6 +2735,8 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         int first = queue.indexOf(file);
         if (first < 0) { queue.prepend(file); first = 0; }
         m_data->queue = std::move(queue);
+        m_data->albumSequence.clear();
+        m_data->albumPosition = -1;
         play(first, true);
         if (m_data->haveDevice && seconds > 0. && m_data->seconds > 0.) {
             mutate("/api/player/seek", {{"seconds", qBound(0., seconds, m_data->seconds)}});
@@ -2584,15 +2748,39 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         if (!file.isEmpty()) {
             QStringList queue;
             for (const auto &value : body["queue"].toArray()) {
-                if (queue.size() >= 2000) break;
+                if (queue.size() >= libraryLimit) break;
                 if (!value.toString().isEmpty()) queue.append(value.toString());
+            }
+            const auto context = body["browseContext"].toObject();
+            m_data->albumSequence.clear();
+            m_data->albumPosition = -1;
+            if (context["trackShelf"] == "library" || body["continuous"].toBool()) {
+                Database db(m_index);
+                if (context["trackShelf"] == "library") {
+                    auto shelf = orderedFiles(db.connection, "SELECT t.file FROM tracks t JOIN albums a ON a.id=t.album_id WHERE 1=1"
+                                              + sourceClause(m_navSourceMode) + " ORDER BY " + songOrder(textValue(context["songBrowseSort"])));
+                    if (shelf.contains(file)) queue = std::move(shelf);
+                } else if (context["albumIds"].isArray()) {
+                    for (const auto &id : context["albumIds"].toArray()) m_data->albumSequence.append(textValue(id));
+                } else {
+                    auto filter = textValue(context["albumFilter"]);
+                    if (filter.isEmpty() && context["mode"] == "artist") filter = "artist:" + textValue(context["selectedArtist"]);
+                    if (filter.isEmpty() && context["albumBrowseScope"] == "favourite") filter = "favourite";
+                    QString where = " WHERE EXISTS(SELECT 1 FROM tracks t WHERE t.album_id=a.id)" + sourceClause(m_navSourceMode);
+                    QVariantList bindings;
+                    if (applyAlbumFilter(filter, where, bindings)) {
+                        m_data->albumSequence = orderedFiles(db.connection, "SELECT a.id FROM albums a" + where
+                                                            + " ORDER BY " + albumOrder(textValue(context["albumBrowseSort"])), bindings);
+                    }
+                }
+                m_data->albumPosition = m_data->albumSequence.indexOf(textValue(body["albumId"]));
             }
             int first = queue.indexOf(file);
             if (first < 0) { queue.prepend(file); first = 0; }
             m_data->queue = std::move(queue);
             play(first);
-        } else if (m_data->paused && m_data->haveDevice) {
-            if (ma_device_start(&m_data->device) != MA_SUCCESS) return error("Could not resume playback.");
+        } else if (m_data->paused && (m_data->haveDevice || m_data->loadingTrack)) {
+            if (m_data->haveDevice && ma_device_start(&m_data->device) != MA_SUCCESS) return error("Could not resume playback.");
             m_data->playing = true;
             m_data->paused = false;
             m_finishPlayback.start();
@@ -2600,7 +2788,7 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         else return error("Choose an album or a song first.");
     } else if (path == "/api/player/pause") {
         if (m_data->playing) {
-            ma_device_stop(&m_data->device);
+            if (m_data->haveDevice) ma_device_stop(&m_data->device);
             m_data->playing = false;
             m_data->paused = true;
             m_finishPlayback.stop();
@@ -2609,13 +2797,8 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         stop();
     } else if (path == "/api/player/previous" || path == "/api/player/next") {
         if (m_data->queue.isEmpty()) return error("The playback queue is empty.");
-        int next = m_data->position + (path.endsWith("next") ? 1 : -1);
-        if (path.endsWith("next") && m_data->shuffle && m_data->queue.size() > 1) {
-            next = (m_data->position + 1 + int(QUuid::createUuid().data4[0] % (m_data->queue.size() - 1))) % m_data->queue.size();
-        }
-        if (next >= m_data->queue.size() && m_data->repeatMode == "all") next = 0;
-        if (next >= m_data->queue.size()) stop();
-        else play(qMax(0, next));
+        if (path.endsWith("next")) advanceTrack(true);
+        else play(qMax(0, m_data->position - 1));
     } else if (path == "/api/player/volume") {
         const int volume = qBound(0, body["volume"].toInt(), 100);
         if (m_data->mixer == "none") return error("Use the Windows or DAC volume control.");
@@ -2640,6 +2823,10 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             pos.vt = VT_I8;
             pos.hVal.QuadPart = LONGLONG(targetSec * 10000000.0);
             seekOk = SUCCEEDED(m_data->mfReader->SetCurrentPosition(kMfNullGuid, pos));
+        } else
+#elif defined(Q_OS_MACOS)
+        if (m_data->appleDecoder) {
+            seekOk = ExtAudioFileSeek(m_data->appleDecoder, SInt64(frame)) == noErr;
         } else
 #endif
         {
@@ -2667,8 +2854,34 @@ QJsonObject Backend::status() const {
             {"status", QJsonObject{{"state", d.playing ? "play" : d.paused ? "pause" : "stop"},
                                   {"elapsed", elapsed}, {"duration", d.seconds}, {"playlistlength", d.queue.size()},
                                   {"volume", d.mixer == "none" ? -1 : d.volume}, {"repeat", d.repeatMode != "off"}, {"single", d.repeatMode == "song"},
-                                  {"random", d.shuffle}, {"playbackError", d.radioError}}},
+                                  {"random", d.shuffle}, {"playbackError", d.radioError.isEmpty() ? d.problem : d.radioError}}},
             {"song", d.track}};
+}
+
+void Backend::advanceTrack(bool manual) {
+    auto &d = *m_data;
+    int next = !manual && d.repeatMode == "song" ? d.position : d.position + 1;
+    if (manual && d.shuffle && d.queue.size() > 1) {
+        next = (d.position + 1 + int(QUuid::createUuid().data4[0] % (d.queue.size() - 1))) % d.queue.size();
+    }
+    if (next >= d.queue.size() && d.repeatMode == "all") next = 0;
+    if (next >= 0 && next < d.queue.size()) {
+        play(next);
+        return;
+    }
+    if (!d.shuffle && d.repeatMode == "off" && d.albumPosition >= 0) {
+        Database db(m_index);
+        while (++d.albumPosition < d.albumSequence.size()) {
+            auto queue = orderedFiles(db.connection, "SELECT file FROM tracks WHERE album_id=? ORDER BY track,title,file",
+                                      {d.albumSequence.at(d.albumPosition).toInt()});
+            if (queue.isEmpty()) continue;
+            d.queue = std::move(queue);
+            play(0);
+            return;
+        }
+        d.albumPosition = -1;
+    }
+    stop();
 }
 
 void Backend::stop() {
@@ -2677,6 +2890,9 @@ void Backend::stop() {
     m_finishPlayback.stop();
     if (d.haveDevice) { ma_device_uninit(&d.device); d.haveDevice = false; }
     if (d.haveDecoder) { ma_decoder_uninit(&d.decoder); d.haveDecoder = false; }
+#ifdef Q_OS_MACOS
+    if (d.appleDecoder) { ExtAudioFileDispose(d.appleDecoder); d.appleDecoder = nullptr; }
+#endif
     if (d.radio) {
         d.radio->cancelled.store(true, std::memory_order_release);
         d.radio.reset();
@@ -2689,6 +2905,7 @@ void Backend::stop() {
     d.sampleRate = 0;
     d.channels = 0;
     d.playing = d.paused = false;
+    d.loadingTrack = false;
     d.frames.store(0);
     d.eof.store(false);
     d.seconds = 0;
@@ -2697,6 +2914,7 @@ void Backend::stop() {
 void Backend::play(int position, bool startPaused) {
     auto &d = *m_data;
     stop();
+    d.problem.clear();
     d.position = position;
     d.track = {};
     const auto file = d.queue.value(position);
@@ -2726,16 +2944,18 @@ void Backend::play(int position, bool startPaused) {
             .filePath(QString("pitunes-nav-%1.%2").arg(gen).arg(ext));
         d.playing = !startPaused;
         d.paused = startPaused;
+        d.loadingTrack = true;
         auto *watcher = new QFutureWatcher<QString>(this);
         QPointer<Backend> guard(this);
         connect(watcher, &QFutureWatcher<QString>::finished, this,
-                [this, guard, watcher, gen, tempFile, fallbackDuration, startPaused] {
+                [this, guard, watcher, gen, tempFile, fallbackDuration] {
             const auto err = watcher->result();
             watcher->deleteLater();
             if (!guard || gen != m_navPlayGen.load()) {
                 QFile::remove(tempFile);
                 return;
             }
+            m_data->loadingTrack = false;
             if (!err.isEmpty()) {
                 QFile::remove(tempFile);
                 m_data->playing = false;
@@ -2747,7 +2967,7 @@ void Backend::play(int position, bool startPaused) {
                 QFile::remove(m_navTempAudioFile);
             }
             m_navTempAudioFile = tempFile;
-            playLocalFile(tempFile, fallbackDuration, startPaused);
+            playLocalFile(tempFile, fallbackDuration, m_data->paused);
         });
         watcher->setFuture(QtConcurrent::run([streamUrl, tempFile]() -> QString {
             QString err;
@@ -2773,6 +2993,43 @@ void Backend::play(int position, bool startPaused) {
 
 void Backend::playLocalFile(const QString &file, double decodedSeconds, bool startPaused) {
     auto &d = *m_data;
+#ifdef Q_OS_MACOS
+    if (QFileInfo(file).suffix().compare("m4a", Qt::CaseInsensitive) == 0) {
+        const auto url = QUrl::fromLocalFile(file).toCFURL();
+        const auto opened = ExtAudioFileOpenURL(url, &d.appleDecoder);
+        CFRelease(url);
+        AudioStreamBasicDescription format{};
+        UInt32 size = sizeof(format);
+        if (opened != noErr ||
+            ExtAudioFileGetProperty(d.appleDecoder, kExtAudioFileProperty_FileDataFormat, &size, &format) != noErr ||
+            format.mSampleRate <= 0 || format.mChannelsPerFrame == 0) {
+            stop();
+            d.problem = "The selected M4A file could not be opened.";
+            return;
+        }
+        d.channels = format.mChannelsPerFrame;
+        d.sampleRate = ma_uint32(format.mSampleRate);
+        AudioStreamBasicDescription pcm{};
+        pcm.mSampleRate = format.mSampleRate;
+        pcm.mFormatID = kAudioFormatLinearPCM;
+        pcm.mFormatFlags = kAudioFormatFlagsNativeFloatPacked;
+        pcm.mBytesPerPacket = pcm.mBytesPerFrame = d.channels * sizeof(float);
+        pcm.mFramesPerPacket = 1;
+        pcm.mChannelsPerFrame = d.channels;
+        pcm.mBitsPerChannel = 8 * sizeof(float);
+        if (ExtAudioFileSetProperty(d.appleDecoder, kExtAudioFileProperty_ClientDataFormat, sizeof(pcm), &pcm) != noErr) {
+            stop();
+            d.problem = "The selected M4A file could not be decoded.";
+            return;
+        }
+        SInt64 frames = 0;
+        size = sizeof(frames);
+        if (ExtAudioFileGetProperty(d.appleDecoder, kExtAudioFileProperty_FileLengthFrames, &size, &frames) == noErr)
+            decodedSeconds = double(frames) / d.sampleRate;
+        startOutput(decodedSeconds, startPaused);
+        return;
+    }
+#endif
 #ifdef Q_OS_WIN
     if (QFileInfo(file).suffix().toLower() == "m4a") {
         if (!d.mfStarted && mf().loaded) d.mfStarted = SUCCEEDED(mf().startup(kMfVersion, kMfStartupLite));

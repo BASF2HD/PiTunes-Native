@@ -263,6 +263,9 @@ QJsonObject CoverFlowWidget::renderingCapabilities() const {
     report["stageLogicalWidth"] = width();
     report["stageLogicalHeight"] = height();
     report["stageDevicePixelRatio"] = devicePixelRatioF();
+    report["displayArtworkPx"] = m_artwork->displayArtworkPx();
+    report["previewArtworkPx"] = m_artwork->previewArtworkPx();
+    report["fullResolutionMotion"] = m_artwork->fullResolutionMotion();
     report["description"] = renderingDescription();
     return report;
 }
@@ -714,17 +717,35 @@ void CoverFlowWidget::setCaptionClearance(int lowerEdge) {
 }
 void CoverFlowWidget::prefetch() {
     QStringList keys;
+    QSet<QString> seen;
+    const auto append = [&](int row) {
+        const auto *album = m_model->album(row);
+        if (album && !album->artUrl.isEmpty() && !seen.contains(album->artUrl)) {
+            seen.insert(album->artUrl);
+            keys.append(album->artUrl);
+        }
+    };
     const int center = qRound(m_visualPosition);
     const auto [first, last] = visibleRows(center);
     const int reach = qMax(center - first, last - center);
-    for (int step = 0; step <= reach; ++step) {
-        for (int sign : {1, -1}) {
-            if (step == 0 && sign == -1) continue;
-            const auto *album = m_model->album(center + step * sign);
-            if (album && !album->artUrl.isEmpty()) keys.append(album->artUrl);
+    if (animating()) {
+        const int direction = m_target >= center ? 1 : -1;
+        append(m_target);
+        append(center);
+        for (int step = 1; step <= qMax(reach, coverSideSlots); ++step) {
+            append(m_target + direction * step);
+            append(center + direction * step);
+            append(m_target - direction * step);
+            append(center - direction * step);
+        }
+    } else {
+        append(center);
+        for (int step = 1; step <= reach; ++step) {
+            append(center + step);
+            append(center - step);
         }
     }
-    m_artwork->prefetch(keys);
+    m_artwork->prefetch(keys, animating());
 }
 void CoverFlowWidget::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
@@ -881,7 +902,7 @@ void CoverFlowWidget::paintDirect3d() {
         const auto *art = m_artwork->find(album->artUrl);
         QImage image;
         if (art && !art->cover.isNull()) image = art->cover;
-        else if (const auto *micro = m_artwork->findMicro(album->artUrl); micro && !micro->isNull()) image = *micro;
+        else if (const auto *preview = m_artwork->findPreview(album->artUrl)) image = preview->cover;
         else {
             const auto key = album->artUrl + album->title;
             if (const auto *cached = gpu.placeholders.object(key)) image = *cached;
@@ -1069,7 +1090,7 @@ void CoverFlowWidget::paintArtworkBackdrop(QPainter &painter) const {
 void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                                   QVector<QPair<int, QPolygonF>> *hits, FrameSample *sample) const {
     const bool normalTarget = hits != nullptr;
-    const bool smooth = !(normalTarget && animating());
+    const bool smooth = !(normalTarget && animating()) || m_artwork->fullResolutionMotion();
     painter.setRenderHint(QPainter::Antialiasing, smooth);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
     if (hits) hits->clear();
@@ -1094,7 +1115,9 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
         auto quads = projectCover(pose, size, origin);
         if (!quads.face.boundingRect().intersects(QRectF(rect())) &&
             !quads.reflection.boundingRect().intersects(QRectF(rect()))) return;
-        cards.append({row, pose, std::move(quads), album, m_artwork->find(album->artUrl), edgeFade});
+        const auto *art = m_artwork->find(album->artUrl);
+        if (!art) art = m_artwork->findPreview(album->artUrl);
+        cards.append({row, pose, std::move(quads), album, art, edgeFade});
     };
     for (int row = first; row <= last; ++row) addCard(row);
     for (auto it = m_poses.cbegin(); it != m_poses.cend(); ++it) {
@@ -1186,7 +1209,7 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                 if (clipped) painter.setClipRegion(effectiveClip, Qt::IntersectClip);
                 if (faded) painter.setOpacity(painter.opacity() * card.edgeFade);
             }
-            const bool useMotionArt = normalTarget && animating() && !m_glViewport;
+            const bool useMotionArt = normalTarget && animating() && !m_glViewport && !m_artwork->fullResolutionMotion();
             const auto *image = card.art
                 ? (useMotionArt
                     ? (reflected ? &card.art->motionReflection : &card.art->motionCover)

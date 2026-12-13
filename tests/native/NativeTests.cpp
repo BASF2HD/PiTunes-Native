@@ -5,6 +5,9 @@
 #include <QDataStream>
 #include <QDir>
 #include <QLayout>
+#include <QProcess>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #endif
 #include "models/LibraryModel.h"
 #include "coverflow/CoverFlowWidget.h"
@@ -24,6 +27,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QListView>
+#include <QLocale>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPointer>
@@ -170,6 +174,9 @@ private slots:
             const auto route = "/api/library/playlists/" + created["id"].toString() + "/tracks";
             QCOMPARE(request(reopened, route)["tracks"].toArray().first().toObject()["file"].toString(), trackId);
             QCOMPARE(request(reopened, "/api/library/starred/tracks")["tracks"].toArray().size(), 1);
+            const auto favouriteCount = request(reopened, "/api/library/starred/tracks?limit=0");
+            QCOMPARE(favouriteCount["total"].toInt(), 1);
+            QVERIFY(favouriteCount["tracks"].toArray().isEmpty());
             QCOMPARE(request(reopened, "/api/library/albums?filter=favourites")["albums"].toArray().size(), 1);
             QCOMPARE(request(reopened, "/api/library/artists")["artists"].toArray().size(), 1);
             const auto saved = request(reopened, "/api/library/radio")["stations"].toArray();
@@ -197,6 +204,160 @@ private slots:
         });
         QTRY_COMPARE(playback["status"].toObject()["state"].toString(), QString("play"));
         QCOMPARE(playback["status"].toObject()["duration"].toDouble(), 2.);
+    }
+
+    void standaloneAdvancesInTheOriginalPlaybackScope() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto music = temp.filePath("music");
+        const auto writeWav = [](const QString &path, int milliseconds) {
+            QFile wav(path);
+            if (!wav.open(QIODevice::WriteOnly)) return false;
+            QDataStream out(&wav);
+            out.setByteOrder(QDataStream::LittleEndian);
+            const quint32 bytes = 48 * milliseconds * 4;
+            out.writeRawData("RIFF", 4); out << quint32(bytes + 36); out.writeRawData("WAVEfmt ", 8);
+            out << quint32(16) << quint16(1) << quint16(2) << quint32(48000) << quint32(192000) << quint16(4) << quint16(16);
+            out.writeRawData("data", 4); out << bytes;
+            return wav.write(QByteArray(bytes, '\0')) == bytes;
+        };
+        for (const QString name : {"A", "B", "C"}) QVERIFY(QDir().mkpath(music + "/" + name));
+        const QString prefix = music + "/A/1.wav";
+        QString last = music + "/A/2.wav";
+        const QString outside = music + "/B/3.wav";
+        const QString following = music + "/C/4.wav";
+        QVERIFY(writeWav(prefix, 1200));
+        QVERIFY(writeWav(outside, 1500));
+        QVERIFY(writeWav(following, 1500));
+#ifdef Q_OS_MACOS
+        const QString pcm = temp.filePath("aac-source.wav");
+        QVERIFY(writeWav(pcm, 550));
+        last = music + "/A/2.m4a";
+        QCOMPARE(QProcess::execute("/usr/bin/afconvert", {"-f", "m4af", "-d", "aac", "-b", "64000", pcm, last}), 0);
+#else
+        QVERIFY(writeWav(last, 550));
+#endif
+        const auto index = temp.filePath("index.sqlite");
+        Backend backend(music, nullptr, index, true);
+        QSignalSpy indexed(&backend, &Backend::libraryChanged);
+        QTRY_COMPARE(indexed.count(), 1);
+        const QString fixture = "album-continuation-fixture";
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", fixture);
+            db.setDatabaseName(index);
+            QVERIFY(db.open());
+            QSqlQuery update(db);
+            QVERIFY(update.exec("UPDATE albums SET artist='Selected artist', year=2024"));
+            QVERIFY(update.exec("UPDATE albums SET artist='Outside artist', year=2025 WHERE title='B'"));
+        }
+        QSqlDatabase::removeDatabase(fixture);
+
+        const auto request = [&backend](const QString &path, const QJsonObject *body = nullptr) {
+            QJsonObject result;
+            backend.transport()(QUrl("http://127.0.0.1" + path), body != nullptr,
+                body ? QJsonDocument(*body).toJson() : QByteArray(),
+                [&](QByteArray bytes, QString) { result = QJsonDocument::fromJson(bytes).object(); });
+            return result;
+        };
+        const QJsonObject empty;
+        const auto albums = request("/api/library/albums?sort=title")["albums"].toArray();
+        QCOMPARE(albums.size(), 3);
+        const auto albumId = albums.first().toObject()["id"];
+        const auto current = [&] { return request("/api/player/state")["song"].toObject()["file"].toString(); };
+        const auto playFromEnd = [&](const QString &filter) {
+            const QJsonObject body{{"file", last}, {"albumId", albumId}, {"queue", QJsonArray{prefix, last}},
+                                   {"continuous", true}, {"browseContext", QJsonObject{
+                                       {"albumFilter", filter}, {"albumBrowseSort", "title"}}}};
+            const auto result = request("/api/player/play", &body);
+            QCOMPARE(result["status"].toObject()["state"].toString(), QString("play"));
+            QCOMPARE(current(), last);
+        };
+        playFromEnd({});
+        request("/api/player/next", &empty);
+        QCOMPARE(current(), outside);
+        playFromEnd("artist:Selected artist");
+        request("/api/player/next", &empty);
+        QCOMPARE(current(), following);
+        playFromEnd("year:2024");
+        QTRY_COMPARE(current(), following);
+
+        const QJsonObject wholeLibrary{{"file", last}, {"queue", QJsonArray{last}}, {"continuous", false},
+            {"browseContext", QJsonObject{{"trackShelf", "library"}, {"songBrowseSort", "title"}}}};
+        QCOMPARE(request("/api/player/play", &wholeLibrary)["status"].toObject()["playlistlength"].toInt(), 4);
+        request("/api/player/next", &empty);
+        QCOMPARE(current(), outside);
+
+        const QJsonObject explicitQueue{{"file", last}, {"queue", QJsonArray{last, following}}, {"continuous", false}};
+        request("/api/player/play", &explicitQueue);
+        request("/api/player/next", &empty);
+        QCOMPARE(current(), following);
+        const auto ended = request("/api/player/next", &empty);
+        QCOMPARE(ended["status"].toObject()["state"].toString(), QString("stop"));
+    }
+
+    void standaloneNavidromeReportsFetchProgressAndKeepsLibraryOnFailure() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        HttpFixture server;
+        bool failDetail = false;
+        QImage cover(640, 640, QImage::Format_RGB32);
+        cover.fill(Qt::darkRed);
+        QByteArray artwork;
+        QBuffer artworkBuffer(&artwork);
+        QVERIFY(artworkBuffer.open(QIODevice::WriteOnly));
+        QVERIFY(cover.save(&artworkBuffer, "JPEG"));
+        server.respond = [&failDetail, &artwork](const QByteArray &request) -> HttpFixture::Response {
+            const auto url = QUrl::fromEncoded(request.split(' ').value(1));
+            if (url.path() == "/rest/getCoverArt") return {artwork};
+            if (url.path() == "/rest/getAlbumList2") {
+                return {R"({"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"slow"},{"id":"fast"}]}}})"};
+            }
+            if (url.path() == "/rest/getAlbum") {
+                if (QUrlQuery(url).queryItemValue("id") == "slow") {
+                    if (failDetail) return {"{}", 0, 503};
+                    return {R"({"subsonic-response":{"status":"ok","album":{"name":"First","song":[{"id":"one"}]}}})", 700};
+                }
+                return {R"({"subsonic-response":{"status":"ok","album":{"name":"Second","song":[{"id":"two"}]}}})"};
+            }
+            return {R"({"subsonic-response":{"status":"ok"}})"};
+        };
+        Backend backend(temp.path(), nullptr, temp.filePath("index.sqlite"), true);
+        ApiClient api(server.url());
+        api.setLocalDispatch(backend.transport());
+        const auto status = [&backend] {
+            QJsonObject result;
+            backend.transport()(QUrl("http://127.0.0.1/api/navidrome/status"), false, {},
+                [&](QByteArray bytes, QString) { result = QJsonDocument::fromJson(bytes).object(); });
+            return result;
+        };
+        QJsonObject connected;
+        api.post("/api/navidrome/connect", {{"url", server.url().toString()}, {"username", "test"}, {"password", "test"}},
+            [&](QJsonObject result, QString error) {
+                QVERIFY2(error.isEmpty(), qPrintable(error));
+                connected = result;
+            });
+        QTRY_VERIFY(connected["connected"].toBool());
+        QTRY_COMPARE(status()["albumsFetched"].toInt(), 1);
+        QCOMPARE(status()["albumsToFetch"].toInt(), 2);
+        QCOMPARE(status()["albumCount"].toInt(), 0);
+        QTRY_COMPARE(status()["albumCount"].toInt(), 2);
+        QTRY_VERIFY(!status()["syncing"].toBool());
+        QCOMPARE(status()["trackCount"].toInt(), 2);
+        const auto caps = systemCapabilities();
+        const int display = recommendedArtworkTierPx(caps);
+        const int warmSize = display >= 600 ? display : recommendedMicroThumbnailPx(caps);
+        QDir warmed(temp.filePath(QString("art-cache/%1").arg(warmSize)));
+        QTRY_COMPARE(warmed.entryList({"navidrome-*.jpg"}, QDir::Files).size(), 2);
+        const auto sample = QImage(warmed.filePath(warmed.entryList({"navidrome-*.jpg"}, QDir::Files).first()));
+        QCOMPARE(sample.size(), QSize(warmSize, warmSize));
+
+        failDetail = true;
+        api.post("/api/navidrome/sync", {}, [](QJsonObject, QString error) {
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+        });
+        QTRY_VERIFY(status()["error"].toString().contains("Could not fetch Navidrome album details"));
+        QCOMPARE(status()["albumCount"].toInt(), 2);
+        QCOMPARE(status()["trackCount"].toInt(), 2);
     }
 #endif
     void callbackCanDestroyItsApiClient() {
@@ -371,6 +532,89 @@ private slots:
             QCOMPARE(next->accessibleName(), name + " menu");
         }
         QApplication::activePopupWidget()->hide();
+    }
+    void browseMenuHeadersCountTheSelectedScope() {
+        HttpFixture server;
+        server.respond = [](const QByteArray &request) -> HttpFixture::Response {
+            const auto url = QUrl::fromEncoded(request.split(' ').value(1));
+            const QUrlQuery query(url);
+            const auto path = url.path();
+            if (path == "/api/library/albums") {
+                const auto filter = query.queryItemValue("filter");
+                if (filter == "favourite") return {R"({"albums":[{"id":2,"title":"Favourite"}],"total":3})"};
+                return {R"({"albums":[{"id":1,"title":"Album"}],"total":1692})"};
+            }
+            if (path == "/api/library/tracks") return {R"({"tracks":[{"file":"track.flac"}],"total":9345})"};
+            if (path == "/api/library/starred/tracks") {
+                if (query.queryItemValue("limit") == "0") return {R"({"total":0})"};
+                return {R"({"tracks":[]})"};
+            }
+            if (path == "/api/library/artists") return {R"({"artists":[{"name":"First"},{"name":"Second"}]})"};
+            if (path == "/api/library/playlists") return {R"({"playlists":[{"id":"selected"}],"total":0})"};
+            if (path == "/api/library/radio") return {
+                "{\"stations\":[{\"id\":\"radio\",\"name\":\"Radio\",\"url\":\"https://example.invalid/live\"}]}"};
+            return {"{}"};
+        };
+        MainWindow window(server.url());
+        window.resize(800, 480);
+        window.show();
+        QHash<QString, QToolButton *> buttons;
+        for (auto *button : window.findChildren<QToolButton *>("browseTab")) buttons.insert(button->accessibleName(), button);
+        const auto open = [&buttons](const QString &name) {
+            QTest::mouseClick(buttons.value(name), Qt::LeftButton);
+            return qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        };
+        const auto choose = [](QMenu *menu, const QString &text) {
+            for (auto *action : menu->actions()) {
+                if (action->text() != text) continue;
+                menu->hide();
+                action->trigger();
+                return true;
+            }
+            return false;
+        };
+        auto *menu = open("Albums");
+        QVERIFY(menu);
+        auto *count = menu->findChild<QLabel *>("browseMenuCount");
+        QVERIFY(count);
+        QTRY_COMPARE(count->text(), QLocale().toString(1692));
+        QVERIFY(menu->rect().contains(QRect(count->mapTo(menu, QPoint()), count->size())));
+        QVERIFY(choose(menu, "Favourite"));
+        QCOMPARE(open("Albums"), menu);
+        QTRY_COMPARE(count->text(), QString("3"));
+        menu->hide();
+
+        menu = open("Songs");
+        QVERIFY(menu);
+        count = menu->findChild<QLabel *>("browseMenuCount");
+        QVERIFY(count);
+        QTRY_COMPARE(count->text(), QLocale().toString(9345));
+        QVERIFY(choose(menu, "Group by album"));
+        QCOMPARE(open("Songs"), menu);
+        QTRY_COMPARE(count->text(), QLocale().toString(9345));
+        QVERIFY(choose(menu, "Favourite"));
+        QCOMPARE(open("Songs"), menu);
+        QTRY_COMPARE(count->text(), QString("0"));
+        menu->hide();
+
+        const QVector<QPair<QString, QString>> otherMenus = {{"Artists", "2"}, {"Playlists", "1"}, {"More", "—"}};
+        for (const auto &item : otherMenus) {
+            menu = open(item.first);
+            QVERIFY(menu);
+            count = menu->findChild<QLabel *>("browseMenuCount");
+            QVERIFY(count);
+            QTRY_COMPARE(count->text(), item.second);
+            if (item.first != "More") menu->hide();
+        }
+        QVERIFY(choose(menu, "Saved stations"));
+        QCOMPARE(open("More"), menu);
+        QTRY_COMPARE(count->text(), QString("1"));
+        menu->hide();
+
+        menu = open("Settings");
+        QVERIFY(menu);
+        QVERIFY(!menu->findChild<QLabel *>("browseMenuCount"));
+        menu->hide();
     }
     void settingsTabsSwitchByClick() {
         HttpFixture server;
@@ -667,7 +911,10 @@ private slots:
     }
     void songsGroupByAlbumCombinesWithAllAndFavourite() {
         HttpFixture server;
-        server.respond = [](const QByteArray &request) {
+        QJsonObject playback;
+        server.respond = [&](const QByteArray &request) {
+            if (request.startsWith("POST /api/player/play "))
+                playback = QJsonDocument::fromJson(request.mid(request.indexOf("\r\n\r\n") + 4)).object();
             if (request.startsWith("GET /api/library/starred/tracks")) {
                 return HttpFixture::Response{
                     "{\"tracks\":["
@@ -717,6 +964,9 @@ private slots:
         menu->hide();
         QVERIFY(favChecked);
         QVERIFY(groupChecked);
+        window.findChild<QToolButton *>("mainPlay")->click();
+        QTRY_COMPARE(playback["queue"].toArray(), QJsonArray({"a1.flac", "a2.flac", "b1.flac"}));
+        QVERIFY(!playback["continuous"].toBool());
         triggerSongsAction("All songs");
         QTRY_VERIFY(library->rowCount() == 1 && library->entry(0)->face.title == "All Album");
     }
@@ -1281,6 +1531,116 @@ private slots:
         QCOMPARE(server.requests.size(), requests);
         QVERIFY(cache.bytesUsed() <= cache.budgetBytes());
     }
+    void coverPreviewsLoadBeforeDisplayArt() {
+        QImage image(320, 320, QImage::Format_RGB32);
+        image.fill(Qt::darkCyan);
+        QByteArray png;
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        QVERIFY(image.save(&buffer, "PNG"));
+        HttpFixture server;
+        QStringList requestedSizes;
+        server.respond = [&](const QByteArray &request) {
+            const auto url = QUrl::fromEncoded(request.split(' ').value(1));
+            const auto size = QUrlQuery(url).queryItemValue("size");
+            requestedSizes.append(size);
+            return HttpFixture::Response{png, size == "320" ? 200 : 0};
+        };
+        ApiClient api(server.url());
+        ArtworkCache cache(&api, 8, nullptr, 320);
+        const QString cover = "/api/art?album_id=42";
+        cache.prefetch({cover}, true);
+        QTRY_VERIFY(cache.findPreview(cover));
+        QCOMPARE(requestedSizes.size(), 1);
+        QVERIFY(requestedSizes.first().toInt() <= 256);
+        QVERIFY(!cache.findPreview(cover)->reflection.isNull());
+        QVERIFY(!cache.find(cover));
+
+        cache.prefetch({cover});
+        QVERIFY(cache.findPreview(cover));
+        QTRY_VERIFY(cache.find(cover));
+        QCOMPARE(requestedSizes.last(), QString("320"));
+        QCOMPARE(cache.find(cover)->cover.size(), QSize(320, 320));
+    }
+    void fastScrollUsesWarmFullSizeCoversWithPreviewFallback() {
+        QImage source(640, 640, QImage::Format_RGB32);
+        source.fill(Qt::darkBlue);
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(source.save(&buffer, "JPEG"));
+        HttpFixture server;
+        int foregroundDisplayReads = 0;
+        server.respond = [&](const QByteArray &request) -> HttpFixture::Response {
+            const QUrlQuery params(QUrl::fromEncoded(request.split(' ').value(1)));
+            if (params.queryItemValue("cached") == "1") {
+                if (params.queryItemValue("album_id") == "3") return {"", 0, 404};
+            } else if (params.queryItemValue("size") == "600") {
+                ++foregroundDisplayReads;
+            }
+            return {jpeg};
+        };
+        ApiClient api(server.url());
+        ArtworkCache cache(&api, 48, nullptr, 600);
+        const QString centre = "/api/art?album_id=1";
+        const QString side = "/api/art?album_id=2";
+        const QString cold = "/api/art?album_id=3";
+        cache.prefetch({centre, side, cold}, true);
+        QTRY_VERIFY(cache.find(centre));
+        QTRY_VERIFY(cache.find(side));
+        QTRY_VERIFY(cache.findPreview(cold));
+        QCOMPARE(cache.find(side)->cover.size(), QSize(600, 600));
+        QVERIFY(!cache.find(cold));
+        QCOMPARE(foregroundDisplayReads, 0);
+
+        QImage tiny(40, 40, QImage::Format_RGB32);
+        tiny.fill(Qt::darkBlue);
+        QByteArray lowRes;
+        QBuffer tinyBuffer(&lowRes);
+        QVERIFY(tinyBuffer.open(QIODevice::WriteOnly));
+        QVERIFY(tiny.save(&tinyBuffer, "JPEG"));
+        QCOMPARE(ArtworkCache::decode(lowRes, 600).cover.size(), QSize(40, 40));
+    }
+    void coverFlowPrioritizesTheDestinationPreview() {
+        QImage image(128, 128, QImage::Format_RGB32);
+        image.fill(Qt::darkCyan);
+        QByteArray png;
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        QVERIFY(image.save(&buffer, "PNG"));
+        QJsonArray albums;
+        for (int id = 1; id <= 80; ++id) {
+            albums.append(QJsonObject{{"id", id}, {"title", QString("Album %1").arg(id)},
+                                      {"artUrl", QString("/api/art?album_id=%1").arg(id)}});
+        }
+        HttpFixture server;
+        server.respond = [&](const QByteArray &request) {
+            if (request.startsWith("GET /api/library/albums"))
+                return HttpFixture::Response{QJsonDocument(QJsonObject{{"albums", albums}, {"total", int(albums.size())}}).toJson()};
+            return HttpFixture::Response{png};
+        };
+        ApiClient api(server.url());
+        LibraryModel library(&api);
+        ArtworkCache cache(&api, 8, nullptr, 320);
+        CoverFlowWidget widget(&library, &cache);
+        widget.resize(800, 480);
+        widget.show();
+        library.reload();
+        QTRY_COMPARE(library.rowCount(), 80);
+        QTRY_COMPARE(cache.activeJobs(), 0);
+        server.requests.clear();
+
+        widget.select(65);
+        const QString destination = "/api/art?album_id=66";
+        QTRY_VERIFY(cache.findPreview(destination));
+        const auto firstBatch = server.requests.mid(0, 2);
+        QVERIFY(std::any_of(firstBatch.cbegin(), firstBatch.cend(), [](const QByteArray &request) {
+            const auto url = QUrl::fromEncoded(request.split(' ').value(1));
+            const QUrlQuery query(url);
+            return url.path() == "/api/art" && query.queryItemValue("album_id") == "66"
+                && query.queryItemValue("size").toInt() <= 256;
+        }));
+    }
     void coverNavigationAndIdlePainting() {
         HttpFixture server; ApiClient api(server.url()); LibraryModel library(&api); library.setDemo();
         ArtworkCache cache(&api); CoverFlowWidget widget(&library, &cache);
@@ -1739,21 +2099,9 @@ private slots:
         QVERIFY(gpuArt.motionCover.isNull());
         QVERIFY(gpuArt.motionReflection.isNull());
 
-        QTemporaryDir diskCache;
-        QVERIFY(diskCache.isValid());
-        QVERIFY(QDir(diskCache.path()).mkpath("64"));
-        QImage microSrc(64, 64, QImage::Format_RGB32);
-        microSrc.fill(Qt::magenta);
-        QVERIFY(microSrc.save(QDir(diskCache.path()).filePath("64/42.jpg"), "JPEG", 82));
-
         HttpFixture server;
         ApiClient api(server.url());
         ArtworkCache cache(&api, 8);
-        cache.setDiskCacheDir(diskCache.path());
-        const auto *micro = cache.findMicro("/api/art?album_id=42");
-        QVERIFY(micro && !micro->isNull());
-        QCOMPARE(micro->size(), QSize(64, 64));
-
         LibraryModel library(&api);
         library.setDemo();
         CoverFlowWidget widget(&library, &cache);
@@ -1921,10 +2269,13 @@ private slots:
 
         const QJsonObject desktop{{"physicalMemoryBytes", 16.0 * kGiB}, {"availableMemoryBytes", 10.0 * kGiB}, {"logicalProcessors", 8}};
         QCOMPARE(recommendedArtworkTierPx(desktop, true), 600);
-        QCOMPARE(recommendedMicroThumbnailPx(desktop, true), 128);
+        QCOMPARE(recommendedMicroThumbnailPx(desktop, true), 256);
         QCOMPARE(recommendedArtworkTierPx(desktop, false), 420);
         QCOMPARE(recommendedMicroThumbnailPx(desktop, false), 64);
         QCOMPARE(recommendedArtworkBudgetMiB(desktop), 96);
+#ifdef Q_OS_MACOS
+        QVERIFY(systemCapabilities()["physicalMemoryBytes"].toDouble() > 0);
+#endif
 
         QImage hiRes(800, 800, QImage::Format_RGB32);
         hiRes.fill(Qt::darkCyan);

@@ -13,6 +13,7 @@
 #include <QComboBox>
 #include <QStyleOption>
 #include <algorithm>
+#include <limits>
 #include <QSignalBlocker>
 #include <QWidgetAction>
 #include <QDialog>
@@ -22,6 +23,7 @@
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QListView>
+#include <QLocale>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPointer>
@@ -55,9 +57,18 @@ QString albumTracksPath(const QString &id) {
     return "/api/library/album/" + QString::fromUtf8(QUrl::toPercentEncoding(decoded)) + "/tracks";
 }
 
-QJsonObject albumBrowseContext(const LibraryModel &library) {
-    QJsonObject context{{"mode", "album"}, {"albumBrowseSort", library.sortMode()}};
+QJsonObject albumBrowseContext(const LibraryModel &library, const QString &source) {
+    QJsonObject context{{"mode", "album"}, {"albumBrowseSort", library.sortMode()}, {"librarySource", source}};
     const auto filter = library.filter();
+    context["albumFilter"] = filter;
+    if (library.searching()) {
+        QJsonArray albums;
+        for (int row = 0; row < library.rowCount(); ++row) {
+            const auto *entry = library.entry(row);
+            if (entry->kind == CoverEntry::AlbumCover) albums.append(entry->face.id);
+        }
+        context["albumIds"] = albums;
+    }
     for (const auto &entry : {qMakePair(QString("artist"), QString("selectedArtist")),
                               qMakePair(QString("composer"), QString("selectedComposer")),
                               qMakePair(QString("year"), QString("selectedYear")),
@@ -228,6 +239,28 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     });
     auto *root = new QWidget(this); auto *layout = new QVBoxLayout(root);
     layout->setContentsMargins(20, 9, 20, 10); layout->setSpacing(2); setCentralWidget(root);
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    m_desktopBrand = new QWidget(root);
+    m_desktopBrand->setObjectName("desktopBrand");
+    m_desktopBrand->setAccessibleName("PiTunes Native");
+    m_desktopBrand->setStyleSheet("background: transparent;");
+    m_desktopBrand->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto *brandLayout = new QHBoxLayout(m_desktopBrand);
+    brandLayout->setContentsMargins(0, 0, 0, 0);
+    brandLayout->setSpacing(7);
+    auto *brandIcon = new QLabel(m_desktopBrand);
+    brandIcon->setObjectName("desktopBrandIcon");
+    const qreal brandDpr = devicePixelRatioF();
+    auto brandPixels = QPixmap(":/brand/icon.png").scaled(
+        QSize(22, 22) * brandDpr, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    brandPixels.setDevicePixelRatio(brandDpr);
+    brandIcon->setPixmap(brandPixels);
+    brandLayout->addWidget(brandIcon);
+    m_desktopBrandText = new QLabel("PiTunes Native", m_desktopBrand);
+    m_desktopBrandText->setStyleSheet("color: #f4f5fa; font-size: 13px; font-weight: 600;");
+    brandLayout->addWidget(m_desktopBrandText);
+    m_desktopBrand->move(20, 9);
+#endif
     root->setStyleSheet(
         "QToolButton { background: transparent; border: 1px solid transparent; color: #f4f5fa; padding: 0; }"
         "QToolButton:hover, QToolButton:focus { color: white; background: #1a1d25; border: 1px solid #414651; border-radius: 5px; }"
@@ -731,17 +764,15 @@ void MainWindow::setMessage(const QString &message) {
     m_message->setVisible(!message.isEmpty());
 }
 void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
-    const auto heading = [](QMenu *menu, const QString &title, bool main = false) {
+    const auto heading = [](QMenu *menu, const QString &title) {
         auto *header = new QWidgetAction(menu);
         auto *label = new QLabel(title, menu);
         label->setTextFormat(Qt::PlainText);
-        label->setStyleSheet(main
-            ? "background: transparent; color: #f2f4fb; font-size: 12px; font-weight: 600; padding: 5px 11px;"
-            : "background: transparent; color: #a5adbf; font-size: 10px; font-weight: 600; padding: 4px 11px 2px;");
+        label->setStyleSheet("background: transparent; color: #a5adbf; font-size: 10px; font-weight: 600; padding: 4px 11px 2px;");
         header->setDefaultWidget(label);
         menu->addAction(header);
     };
-    const auto tab = [this, root, navigation, heading](PlayerIcon icon, const QString &name) {
+    const auto tab = [this, root, navigation](PlayerIcon icon, const QString &name, bool showCount = true) {
         auto *button = new BrowseButton(root);
         button->setObjectName("browseTab");
         button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
@@ -755,7 +786,33 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         auto *menu = new FrostedMenu(m_flow, button);
         menu->setTitle(name);
         menu->setAccessibleName(name + " menu");
-        heading(menu, name, true);
+        auto *header = new QWidgetAction(menu);
+        auto *row = new QWidget(menu);
+        row->setFocusPolicy(Qt::NoFocus);
+        auto *layout = new QHBoxLayout(row);
+        layout->setContentsMargins(11, 5, 11, 5);
+        layout->setSpacing(8);
+        auto *title = new QLabel(name, row);
+        title->setStyleSheet("background: transparent; color: #f2f4fb; font-size: 12px; font-weight: 600;");
+        layout->addWidget(title);
+        if (showCount) {
+            auto *separator = new QLabel("|", row);
+            separator->setStyleSheet("background: transparent; color: #8890a1; font-size: 12px;");
+            layout->addWidget(separator);
+            auto *count = new QLabel("—", row);
+            count->setObjectName("browseMenuCount");
+            count->setStyleSheet("background: transparent; color: #cbd1e0; font-size: 11px;");
+            layout->addWidget(count);
+            connect(menu, &QMenu::aboutToShow, this, [this, menu, count] { requestBrowseMenuCount(menu, count); });
+            connect(menu, &QMenu::aboutToHide, this, [this] {
+                ++m_browseCountGeneration;
+                if (m_browseCountReply && !m_browseCountReply->isFinished()) m_browseCountReply->abort();
+                m_browseCountReply.clear();
+            });
+        }
+        layout->addStretch();
+        header->setDefaultWidget(row);
+        menu->addAction(header);
         button->setProperty("activeBrowse", name == m_activeBrowse);
         m_browseMenus.insert(button, menu);
         menu->installEventFilter(this);
@@ -820,21 +877,13 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         m_albumSort = sort;
         browseAlbums(m_albumScope, sort);
     });
-    auto *count = albums->addAction(QString());
-    count->setEnabled(false);
-    connect(albums, &QMenu::aboutToShow, this, [this, count, sourceSep, sourceHeading, sourceActions] {
+    connect(albums, &QMenu::aboutToShow, this, [this, sourceSep, sourceHeading, sourceActions] {
         const bool showSource = !m_demo && m_navidromeConfigured;
         sourceSep->setVisible(showSource);
         sourceHeading->setVisible(showSource);
         for (const auto &entry : sourceActions) {
             entry.second->setVisible(showSource);
             if (showSource) entry.second->setChecked(entry.first == m_librarySource);
-        }
-        const bool countMatches = !m_searchResults && m_library->filter() == m_albumScope;
-        count->setVisible(countMatches);
-        if (countMatches) {
-            const int albums = m_library->total();
-            count->setText(albums == 1 ? "1 album" : QString("%1 albums").arg(albums));
         }
     });
 
@@ -898,7 +947,7 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         browseAlbums("toprated", "rating");
     });
 
-    auto *settings = tab(PlayerIcon::Settings, "Settings");
+    auto *settings = tab(PlayerIcon::Settings, "Settings", false);
     action(settings, PlayerIcon::Settings, "Application settings", [this] {
         auto *dialog = new SettingsDialog(m_demo ? nullptr : m_api, m_flow->captionFontSizes(),
                                           this, m_flow->animationMode(), m_monitor, m_forceReducedMotion, m_flow->frameRate());
@@ -921,6 +970,55 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         });
         connect(dialog, &QDialog::finished, this, [this] { QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback); });
         dialog->open();
+    });
+}
+
+void MainWindow::requestBrowseMenuCount(QMenu *menu, QLabel *label) {
+    label->setText("—");
+    const auto name = menu->title();
+    if (m_demo) {
+        if (name == "Albums" && m_albumScope.isEmpty())
+            label->setText(QLocale().toString(m_library->total()));
+        return;
+    }
+
+    const auto albumCountPath = [](const QString &filter) {
+        return "/api/library/albums?indexed=1&limit=1&filter=" + QString::fromUtf8(QUrl::toPercentEncoding(filter));
+    };
+    QString path, key;
+    if (name == "Albums") {
+        path = albumCountPath(m_albumScope);
+        key = "albums";
+    } else if (name == "Songs") {
+        path = m_songScope == "favourite" ? "/api/library/starred/tracks?limit=0" : "/api/library/tracks?limit=1";
+        key = "tracks";
+    } else if (name == "Artists") {
+        key = m_artistFilter.startsWith("composer:") ? "composers" : "artists";
+        path = "/api/library/" + key;
+    } else if (name == "Playlists") {
+        path = "/api/library/playlists";
+        key = "playlists";
+    } else if (name == "More" && m_activeBrowse == "More") {
+        if (m_library->isRadioShelf()) {
+            path = "/api/library/radio";
+            key = "stations";
+        } else {
+            path = albumCountPath(m_library->filter());
+            key = "albums";
+        }
+    } else {
+        return;
+    }
+
+    const QPointer<QLabel> guard(label);
+    const auto generation = ++m_browseCountGeneration;
+    m_browseCountReply = m_api->get(path, [this, guard, key, generation](const QJsonObject &result, const QString &error) {
+        if (!guard || generation != m_browseCountGeneration || !error.isEmpty()) return;
+        const auto rows = result[key];
+        const int rowCount = rows.isArray() ? rows.toArray().size() : -1;
+        const auto count = key == "albums" || key == "tracks" ? numberValue(result["total"], rowCount) : rowCount;
+        if (count >= 0 && count <= std::numeric_limits<int>::max())
+            guard->setText(QLocale().toString(int(count)));
     });
 }
 
@@ -1068,6 +1166,13 @@ void MainWindow::placeOverlays() {
     const int desiredSeekWidth = qBound(120, qRound(m_flow->centreCoverRect().width() * 0.58), 260);
     const int seekWidth = qMax(1, qMin(desiredSeekWidth, m_flow->width() - 2 * controlRoom));
     if (m_seek->width() != seekWidth) m_seek->setFixedWidth(seekWidth);
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    const int brandRoom = (m_flow->width() - seekWidth) / 2 - controlRoom;
+    m_desktopBrandText->setVisible(brandRoom >= m_desktopBrandText->sizeHint().width() + 30);
+    m_desktopBrand->setVisible(brandRoom >= 24);
+    m_desktopBrand->adjustSize();
+    if (brandRoom >= 24) m_desktopBrand->raise();
+#endif
     m_transportPanel->setGeometry(0, m_flow->height() - footerHeight, m_flow->width(), footerHeight);
     m_fullView->move(m_transportPanel->width() - m_fullView->width() - 3,
                      m_transportPanel->height() - m_fullView->height() - 3);
@@ -1217,6 +1322,23 @@ void MainWindow::scheduleReturnToPlayback() {
     if (returnAlbumRow() < 0) m_snapBack.stop();
     else m_snapBack.start();
 }
+bool MainWindow::playShelfTrack(const Track &track) {
+    if (!m_library->isTrackShelf() || track.file.isEmpty()) return false;
+    QStringList files;
+    for (int row = 0; row < m_library->rowCount(); ++row) {
+        const auto *entry = m_library->entry(row);
+        if (entry->kind == CoverEntry::TrackCover) files.append(entry->track.file);
+        for (const auto &grouped : entry->groupedTracks) files.append(grouped.file);
+    }
+    if (!files.contains(track.file)) return false;
+    QJsonObject body{{"file", track.file}, {"albumId", track.albumId},
+                     {"queue", QJsonArray::fromStringList(files)}, {"continuous", false}};
+    if (m_library->isFullSongShelf())
+        body["browseContext"] = QJsonObject{{"trackShelf", "library"}, {"songBrowseSort", m_library->sortMode()},
+                                           {"librarySource", m_librarySource}};
+    command("/api/player/play", body);
+    return true;
+}
 void MainWindow::showAlbum(int row, bool play) {
     m_initialAlbumFocused = true;
     const auto *selected = m_library->entry(row);
@@ -1233,11 +1355,7 @@ void MainWindow::showAlbum(int row, bool play) {
     }
     if (selected->kind == CoverEntry::AlbumCover && !selected->groupedTracks.isEmpty()) {
         if (play) {
-            QJsonArray queue;
-            for (const auto &t : selected->groupedTracks) queue.append(t.file);
-            const auto &first = selected->groupedTracks.first();
-            command("/api/player/play", {{"file", first.file}, {"albumId", first.albumId},
-                                         {"queue", queue}, {"continuous", false}});
+            playShelfTrack(selected->groupedTracks.first());
         } else {
             showTracks(selected->face.title, selected->groupedTracks, selected->face.id, selected->face.year);
         }
@@ -1246,13 +1364,7 @@ void MainWindow::showAlbum(int row, bool play) {
     if (selected->kind == CoverEntry::TrackCover) {
         const auto track = selected->track;
         if (play) {
-            QJsonArray queue;
-            for (int i = 0; i < m_library->rowCount(); ++i) {
-                const auto *entry = m_library->entry(i);
-                if (entry->kind == CoverEntry::TrackCover) queue.append(entry->track.file);
-            }
-            command("/api/player/play", {{"file", track.file}, {"albumId", track.albumId},
-                                         {"queue", queue}, {"continuous", false}});
+            playShelfTrack(track);
         } else if (track.albumId.isEmpty()) {
             showTracks(track.title, {track});
         } else {
@@ -1285,7 +1397,7 @@ void MainWindow::showAlbumTracks(Album album, bool play) {
             }
             if (play && !tracks.isEmpty()) {
                 QJsonArray queue; for (const auto &track : tracks) queue.append(track.file);
-                command("/api/player/play", {{"file", tracks.first().file}, {"albumId", album.id}, {"queue", queue}, {"continuous", true}, {"browseContext", albumBrowseContext(*m_library)}});
+                command("/api/player/play", {{"file", tracks.first().file}, {"albumId", album.id}, {"queue", queue}, {"continuous", true}, {"browseContext", albumBrowseContext(*m_library, m_librarySource)}});
                 scheduleReturnToPlayback();
             } else showTracks(album.title, tracks, album.id, album.year);
         });
@@ -1312,10 +1424,11 @@ void MainWindow::showTracks(const QString &title, const QVector<Track> &tracks, 
     connect(drawer, &TrackDrawer::dismissRequested, this, &MainWindow::closeTrackDrawer);
     connect(drawer, &TrackDrawer::playRequested, this, [this, tracks, albumId](int row) {
         if (row < 0 || row >= tracks.size()) return;
+        if (playShelfTrack(tracks[row])) return;
         QJsonArray queue;
         for (const auto &track : tracks) queue.append(track.file);
         command("/api/player/play", {{"file", tracks[row].file}, {"albumId", albumId},
-                                     {"queue", queue}, {"continuous", !albumId.isEmpty()}, {"browseContext", albumBrowseContext(*m_library)}});
+                                     {"queue", queue}, {"continuous", !albumId.isEmpty()}, {"browseContext", albumBrowseContext(*m_library, m_librarySource)}});
     });
     connect(drawer, &TrackDrawer::trackActionsRequested, this, [this, tracks](int row, const QPoint &position) {
         if (row < 0 || row >= tracks.size()) return;

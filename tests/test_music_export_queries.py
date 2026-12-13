@@ -25,6 +25,8 @@ class MusicExportQueriesTest(unittest.TestCase):
             favourites = queries.list_starred_tracks(paths)
             self.assertEqual(len(favourites["tracks"]), 1001)
             self.assertEqual(favourites["tracks"][0]["composer"], "Composer")
+            self.assertEqual(queries.list_starred_tracks(paths + [paths[0], "missing.mp3"], count_only=True), {"total": 1001})
+            self.assertEqual(queries.list_starred_tracks([], count_only=True), {"total": 0})
             self.assertEqual(queries.album_tracks(1)["tracks"][0]["composer"], "Composer")
             conn.close()
             del db._local.conn

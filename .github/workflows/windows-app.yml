@@ -8,6 +8,7 @@ on:
       - 'tests/native/**'
       - 'docs/WINDOWS_APP.md'
       - 'tools/windows/**'
+      - 'tools/smoke-desktop-preview.py'
       - '.github/workflows/windows-app.yml'
   workflow_dispatch:
 permissions:
@@ -127,6 +128,7 @@ jobs:
           $env:QT_QPA_PLATFORM = 'offscreen'
           $env:QT_QPA_FONTDIR = "$env:SystemRoot/Fonts"
           $env:QT_PLUGIN_PATH = ''
+          $python = (Get-Command python).Source
           $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
           $app = Start-Process -FilePath "$PWD/PiTunes/PiTunes.exe" -ArgumentList @("--demo","--window-size","1024x600","--screenshot","preview.png") -PassThru
           if (!$app.WaitForExit(20000)) { $app.Kill(); throw "Windows UI startup timed out" }
@@ -191,6 +193,8 @@ jobs:
           if ($installedApp.ExitCode -ne 0 -or !(Test-Path "$installDir\installed-preview.png")) {
             throw "Installed Windows UI smoke failed"
           }
+          & $python tools/smoke-desktop-preview.py "$installDir\PiTunes.exe" "$PWD"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           (Get-FileHash "PiTunes-Setup-$env:PACKAGE_ARCH.exe" -Algorithm SHA256).Hash |
             Set-Content "PiTunes-Setup-$env:PACKAGE_ARCH.exe.sha256"
       - uses: actions/upload-artifact@v4
@@ -201,5 +205,6 @@ jobs:
             PiTunes-Setup-${{ matrix.arch }}.exe*
             renderer.txt*
             interaction-report.txt
+            desktop-preview.png
             rendering-evidence/*
           if-no-files-found: error

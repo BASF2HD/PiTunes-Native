@@ -32,6 +32,7 @@ private:
     void command(const QString &path, const QJsonObject &body = {});
     void sendNextCommand();
     void showAlbum(int row, bool play = false);
+    bool playShelfTrack(const Track &track);
     void showAlbumTracks(Album album, bool play);
     void showTracks(const QString &title, const QVector<Track> &tracks, const QString &albumId = {}, const QString &year = {});
     void closeTrackDrawer();
@@ -39,6 +40,7 @@ private:
     void buildBrowseMenus(QHBoxLayout *navigation, QWidget *root);
     void applyAnimationMode(AnimationMode mode);
     void openBrowseMenu(QToolButton *button);
+    void requestBrowseMenuCount(QMenu *menu, QLabel *label);
     void selectBrowseTab(const QString &name);
     void browseArtistShelf();
     void browsePlaylistShelf();
@@ -79,9 +81,14 @@ private:
     QPointer<TrackDrawer> m_trackDrawer;
     QPointer<MediaInfoPanel> m_infoPanel;
     QHash<QToolButton *, QMenu *> m_browseMenus;
+    QPointer<QNetworkReply> m_browseCountReply;
     QPointer<QToolButton> m_pressedBrowseTab;
     QString m_drawerAlbumId;
     QLabel *m_message, *m_time;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    QWidget *m_desktopBrand;
+    QLabel *m_desktopBrandText;
+#endif
     QToolButton *m_play, *m_repeat, *m_shuffle, *m_volumeButton, *m_mute;
     QToolButton *m_captionActions;
     QToolButton *m_captionHeart;
@@ -113,7 +120,7 @@ private:
     QString m_restoreTrackFile;
     double m_restoreTrackElapsed = 0.;
     quint64 m_playerGeneration = 0, m_drawerGeneration = 0, m_favouritesRevision = 0;
-    quint64 m_pendingInspection = 0;
+    quint64 m_pendingInspection = 0, m_browseCountGeneration = 0;
     struct Command { QString path; QJsonObject body; };
     QQueue<Command> m_commands;
 };

@@ -948,3 +948,117 @@ Implemented the Windows-only engineering improvements from
     `firmware-zd1211`, `firmware-ipw2x00`, plus `firmware-mediatek` on `amd64`),
     while retaining legal exclusion of non-redistributable Broadcom `b43`/`wl`
     blobs from public images.
+
+## Native browse menu totals
+
+The Albums, Songs, Artists, Playlists and More dropdowns show a locale-formatted
+total alongside the header when a count is available. Albums and Songs follow
+the selected scope. Grouped Songs reports tracks. More reports the active
+radio, year, genre or rating view. Count requests run when menus open and are
+cancelled when they close. The favourite song route accepts `limit=0` for an
+indexed count with no track payload in both appliance and standalone builds.
+
+On macOS arm64 with Qt 5.15.19, `ctest --test-dir build/debug --output-on-failure`
+passed 50 Qt Test cases and the standalone Release build passed 51 with
+`ctest --test-dir build/standalone --output-on-failure`. Both included the
+800 × 480 menu contract. The standalone suite also checked its count-only
+response. The tests used local changes based on
+`7457b8cdb4efd4e4f1a20f1646892ce08acfcaf2`. Python 3.12.16 passed all 61
+unit tests. The separate mock Radio Browser probe timed out while searching.
+Node v26.13.1 passed 24 browser tests with `node --test tests/*.test.mjs`.
+Physical appliance validation was outside this check.
+
+Fast-forwarded the macOS test checkout to `c3daa25735fba5283bd713b744437e7c6e5e68e3`
+and reapplied the menu changes alongside the upstream library source picker,
+independent song grouping and Saved stations action. The Debug build passed the
+Qt menu header, popup handoff and shelf navigation tests. The count query
+regression also passed on Python 3.12.16. The rebuilt Cocoa player connected to
+the loopback mock library for manual testing.
+
+## Standalone Navidrome sync progress
+
+The macOS player authenticated to Navidrome 0.62.0 but left both counters
+at zero while fetching a separate response for each of 4,958 album records.
+Standalone sync now uses at most six concurrent album detail requests. Qt
+network workers reuse their connections. Settings shows the album list,
+album fetch progress, and save phases without using the indexed counters as
+fetch progress. A detail request failure leaves the previous index in place.
+
+With local changes based on `c3daa25735fba5283bd713b744437e7c6e5e68e3`,
+the rebuilt macOS arm64 standalone app mapped all 4,958 server album records
+to 1,692 browsable album groups containing 9,431 tracks. SQLite quick check
+passed with zero dangling album mappings. On Qt 5.15.19, the Debug suite
+passed 56 cases and standalone Release passed 58. The standalone regression
+covered fetch progress and preservation after an HTTP 503. Five Python
+Navidrome tests and eight browser menu-count tests passed. Windows and
+appliance sync timing were not measured.
+
+## Cover previews during fast scrolling
+
+Cover Flow now prioritizes small artwork for the scroll destination and the
+nearby moving covers. Both the raster and Direct3D renderers can keep showing
+that artwork while the display-size cover loads after settling. The artwork
+request limit still applies to both tiers and the renderers read decoded
+previews from memory. Standalone Navidrome fills its persistent thumbnail cache
+on a separate single worker. Thumbnail files are keyed by server, account and
+cover ID.
+
+Verified on macOS arm64 with Qt 5.15.19 using local changes based on
+`c3daa25735fba5283bd713b744437e7c6e5e68e3`. Debug passed 58 Qt Test cases and
+standalone Release passed 60. A delayed-artwork fixture verifies the preview
+and the upgrade to display size. The fast-jump fixture places the destination
+in the first batch of requests. The rebuilt standalone app cached previews
+for all 1,692 cover IDs in the live Navidrome library. Sample files had 64 and
+320 px long edges. Physical Windows and appliance scrolling were not tested.
+
+## macOS M4A, playback continuation and high-resolution artwork
+
+The standalone Mac player uses Core Audio for M4A decoding, seeking and output.
+Its Audio settings show macOS system output. The live Navidrome catalogue on
+the development Mac reports 7,534 M4A and 1,897 MP3 tracks.
+
+Standalone manual Next and natural end-of-track share the same queue advance.
+Starting an album captures its source, filter and sort independently of later
+browsing. The queue retains tracks preceding the selected song. Flat All Songs
+uses the backend's full song order. Grouped favourites and playlist tracks
+stay within their chosen collection. The appliance API forwards the browse
+context and retains it on pause. Standalone More supports the year shelf.
+
+macOS now reports physical memory to the artwork policy. The high tier uses
+600 px display art and 256 px previews. Cover Flow uses available full-size art
+during movement on that tier and promotes the destination preview while moving.
+The budget tiers and smaller previews for low-memory players are retained.
+
+Local changes based on `c3daa25735fba5283bd713b744437e7c6e5e68e3` passed 58
+Qt cases in Debug and 61 in standalone Release on macOS arm64 and Qt 5.15.19.
+The standalone test generated an AAC M4A with Apple's `afconvert`, decoded it
+to a silent sink and covered natural continuation, manual Next, artist and year
+scopes, the full song list and an explicit playlist queue. The UI fixture
+verified grouped favourites. The 14 Python playback tests and 24 browser tests
+passed. The renderer report selected 600 px art, 256 px previews and
+full-resolution motion on the development Mac. The rebuilt standalone window
+opened the existing Navidrome index and started populating both tiers.
+
+## Persistent full-size artwork during motion
+
+High-tier Cover Flow checks the full-size artwork cache while moving and uses
+full 600 px artwork when cached. Cache misses can use the 256 px preview.
+Original images smaller than their selected tier retain their original pixels.
+
+The standalone backend warms local and Navidrome artwork from its index
+on startup and after library changes. The high tier warms 600 px covers while
+the lower tiers warm small previews. The appliance backend also starts a
+single background worker on a 600 px warm request from a capable native
+client. Cold probes do not download artwork. The appliance now reuses
+Navidrome thumbnails from both the canonical and older on-disk names.
+Standalone local cache keys include artwork source metadata. Background work
+stops when the disk has less than 256 MiB free.
+
+On macOS arm64 with Qt 5.15.19, local changes based on
+`c3daa25735fba5283bd713b744437e7c6e5e68e3` passed 59 Debug and 62 standalone
+Qt cases. The new tests cover selecting cached full-size covers while moving,
+preview fallback, and the standalone background worker. The Python tests
+cover continuing past a missing cover and reusing a Navidrome download. With
+the rebuilt player idle, its persistent 600 px cache grew from 189 to 485
+entries. A newly cached JPEG measured 600 × 600. Windows and appliance
+hardware were not used for this run.
