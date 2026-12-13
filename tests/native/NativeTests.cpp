@@ -577,12 +577,8 @@ private slots:
         QTRY_COMPARE(flow->accessibleDescription(), caption);
         flow->select(1);
         QTRY_COMPARE(flow->accessibleDescription(), QString("Browsing album\nAlbum artist | 1992"));
-        auto *title = window.findChild<QLabel *>("nowPlayingTitle");
-        QVERIFY(title);
-        QCOMPARE(title->text(), QString("Now playing · The song"));
         flow->select(0, false);
         QCOMPARE(flow->accessibleDescription(), caption);
-        QVERIFY(title->text().isEmpty());
     }
     void searchOverlayKeepsTheStageAndTransportInPlace() {
         HttpFixture server;

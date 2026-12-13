@@ -41,8 +41,7 @@ namespace PiTunes {
 namespace {
 constexpr int transportHeight = 35;
 constexpr int browseHeight = 40;
-constexpr int nowPlayingHeight = 16;
-constexpr int footerHeight = transportHeight + browseHeight + nowPlayingHeight;
+constexpr int footerHeight = transportHeight + browseHeight;
 constexpr int headerControlSize = 24;
 
 int playerArtworkBudgetMiB() {
@@ -464,16 +463,6 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     auto *footer = new QVBoxLayout(m_transportPanel);
     footer->setContentsMargins(0, 0, 0, 0);
     footer->setSpacing(0);
-    m_nowPlaying = new QLabel(m_transportPanel);
-    m_nowPlaying->setObjectName("nowPlayingTitle");
-    m_nowPlaying->setAccessibleName("Now playing");
-    m_nowPlaying->setAlignment(Qt::AlignCenter);
-    m_nowPlaying->setTextFormat(Qt::PlainText);
-    m_nowPlaying->setFixedHeight(nowPlayingHeight);
-    m_nowPlaying->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    m_nowPlaying->setStyleSheet("background: transparent; color: #d8dded; font-size: 11px;");
-    footer->addWidget(m_nowPlaying);
-    connect(m_flow, &CoverFlowWidget::captionChanged, this, &MainWindow::syncNowPlayingTitle);
 #ifdef Q_OS_MACOS
     if (m_api->isStandalone()) {
         m_preparePlayback.setSingleShot(true);
@@ -1241,7 +1230,6 @@ void MainWindow::placeOverlays() {
     if (brandRoom >= 24) m_desktopBrand->raise();
 #endif
     m_transportPanel->setGeometry(0, m_flow->height() - footerHeight, m_flow->width(), footerHeight);
-    syncNowPlayingTitle();
     m_fullView->move(m_transportPanel->width() - m_fullView->width() - 3,
                      m_transportPanel->height() - m_fullView->height() - 3);
     const auto caption = m_flow->captionRect();
@@ -1347,7 +1335,6 @@ void MainWindow::applyPlayerState(const QJsonObject &object) {
     m_time->setText(m_player.buffering ? QStringLiteral("Buffering…") :
         timeLabel(m_player.elapsed) + " / " + (m_player.duration > 0 ? timeLabel(m_player.duration) : "--:--"));
     m_flow->setPlayback(m_player);
-    syncNowPlayingTitle();
     focusInitialPlaybackAlbum();
     if (m_trackDrawer) m_trackDrawer->setPlayback(m_player);
     if (m_infoPanel) m_infoPanel->setPlayback(m_player);
@@ -1592,14 +1579,6 @@ void MainWindow::syncCaptionHeart() {
     m_captionHeart->setToolTip(label);
     m_captionHeart->setEnabled(m_favouritesReady || m_demo);
     m_captionHeart->setVisible(!id.isEmpty() && m_captionActions->isVisibleTo(m_flow));
-}
-
-void MainWindow::syncNowPlayingTitle() {
-    const auto title = m_flow->captionShowsPlayback() ? QString() : m_player.nowPlayingTitle();
-    const QString text = title.isEmpty() ? QString() : tr("Now playing · %1").arg(title);
-    const auto elided = m_nowPlaying->fontMetrics().elidedText(text, Qt::ElideRight, qMax(0, m_flow->width() - 12));
-    if (m_nowPlaying->text() != elided) m_nowPlaying->setText(elided);
-    if (m_nowPlaying->toolTip() != text) m_nowPlaying->setToolTip(text);
 }
 
 #ifdef Q_OS_MACOS

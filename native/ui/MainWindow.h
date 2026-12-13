@@ -63,7 +63,6 @@ private:
     void reloadCurrentShelf();
     void updateFavouriteHearts();
     void syncCaptionHeart();
-    void syncNowPlayingTitle();
 #ifdef Q_OS_MACOS
     void preparePlaybackForCover();
     void schedulePlaybackPreparation(const QJsonObject &candidate);
@@ -90,7 +89,7 @@ private:
     QPointer<QNetworkReply> m_browseCountReply;
     QPointer<QToolButton> m_pressedBrowseTab;
     QString m_drawerAlbumId;
-    QLabel *m_message, *m_time, *m_nowPlaying;
+    QLabel *m_message, *m_time;
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     QWidget *m_desktopBrand;
     QLabel *m_desktopBrandText;
