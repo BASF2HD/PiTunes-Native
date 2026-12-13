@@ -1076,3 +1076,6 @@ The initial Windows x86 package passed its hosted workflow on `677f8d1`.
 Windows x64 and macOS arm64 exposed a dangling Qt 6 JSON reference in the
 playback scope test. The test now takes an owning JSON value from the album
 object. Desktop packaging uses separate hosted jobs for each architecture.
+After the reference fix, the hosted macOS arm64 suite passed playback and
+reported a one-frame difference in its idle paint test. The test now waits for
+the posted final frame before measuring the idle paint count.

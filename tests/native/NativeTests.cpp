@@ -1827,10 +1827,15 @@ private slots:
         SlowPaint delay;
         flow.installEventFilter(&delay);
         flow.setFrameRate(0);
+        quint64 paintsAtSettle = 0;
+        connect(&flow, &CoverFlowWidget::navigationSettled, &delay, [&] { paintsAtSettle = flow.paintCount(); });
         flow.select(1);
         QTRY_VERIFY_WITH_TIMEOUT(!flow.animating(), 3000);
         QCOMPARE(flow.currentIndex(), 1);
         QVERIFY2(delay.frames >= 8, qPrintable(QString("Only %1 frames with simulated 36 ms paint").arg(delay.frames)));
+        // The final settled frame is posted after navigationSettled.
+        QVERIFY(paintsAtSettle > 0);
+        QTRY_VERIFY(flow.paintCount() > paintsAtSettle);
         const auto paints = flow.paintCount();
         QTest::qWait(140);
         QCOMPARE(flow.paintCount(), paints);

@@ -21,11 +21,11 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ## Native Qt dependencies
 
-The native application dynamically links Qt 5 Core, GUI, Widgets, Network,
-Concurrent, SVG and Test (tests only), under LGPLv3/GPL/commercial licenses as
-applicable. PiTunes' MIT license does not relicense Qt. See
-https://www.qt.io/licensing/open-source-lgpl-obligations and
-https://code.qt.io/cgit/qt/qtbase.git/tree/LICENSE.LGPL3?h=5.15.
+The native application dynamically links Qt 5 or Qt 6 under the applicable
+LGPLv3/GPL/commercial licenses. Modules include Core, GUI, Widgets, Network,
+Concurrent, SVG, SQL for the standalone library, and Test for regression checks.
+The Qt 6 build also links OpenGL and OpenGLWidgets. See
+https://www.qt.io/licensing/open-source-lgpl-obligations.
 Distributions must retain Qt notices, corresponding-source availability and the
 ability to replace/relink LGPL libraries. No static Qt build is shipped here.
 
@@ -33,13 +33,15 @@ The remote interface retains original Three.js (MIT) and GSAP vendor headers.
 Review their exact bundled-version licensing before publishing images; retaining
 headers alone is not a completed third-party distribution audit.
 
-The optional Windows standalone target also uses:
+The standalone Windows and macOS packages also include:
 
 - miniaudio 0.11.23 under the MIT No Attribution option provided upstream.
   Source and licence: https://github.com/mackron/miniaudio/tree/0.11.23
 - TagLib 1.13.1 under its MPL 1.1 option. The source is fetched unmodified
   from https://github.com/taglib/taglib/tree/v1.13.1 and the portable build
   includes both upstream licence texts.
-- Qt 5.15.2 and the matching MinGW 8.1 runtime DLLs from the Qt distribution
-  archive. Qt modules are linked dynamically and can be replaced with
-  compatible versions. Sources: https://download.qt.io/archive/qt/5.15/5.15.2/single/
+- Qt 5.15.2 for Windows x86 and Qt 6.7.3 for Windows x64 and both macOS
+  architectures. The Windows packages include the matching MinGW runtime DLLs.
+  Qt modules can be replaced with compatible versions. Corresponding Qt source
+  is at https://download.qt.io/archive/qt/5.15/5.15.2/single/ and
+  https://download.qt.io/archive/qt/6.7/6.7.3/single/.
