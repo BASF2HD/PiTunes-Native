@@ -1103,3 +1103,6 @@ published asset digests. The [project site](https://basf2hd.github.io/PiTunes-Na
 deployed in [run 49084442889](https://github.com/BASF2HD/PiTunes-Native/actions/runs/49084442889).
 The live page, stylesheet and screenshot match the checked-in files, and all
 six download links returned HTTP 200.
+
+The GitHub README now opens with the desktop screenshot served by GitHub
+Pages. The transparent white splash logo blended into GitHub's light theme.

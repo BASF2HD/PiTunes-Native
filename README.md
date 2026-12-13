@@ -1,6 +1,8 @@
 # PiTunes Native
 
-![PiTunes](frontend/assets/pitunes-logo-splash.png)
+![PiTunes Native Cover Flow with a sample music library](https://basf2hd.github.io/PiTunes-Native/assets/pitunes-native-desktop.png)
+
+[Open the full-size screenshot](https://basf2hd.github.io/PiTunes-Native/assets/pitunes-native-desktop.png)
 
 A native C++17 / Qt 5 Widgets evolution of
 [PiTunes](https://github.com/BASF2HD/PiTunes), preserving its MPD/ALSA audio engine,
@@ -17,8 +19,6 @@ Original PiTunes releases are not native images.
 
 [PiTunes Native project page](https://basf2hd.github.io/PiTunes-Native/) ·
 [Desktop downloads, release notes and SHA-256 checksums](https://github.com/BASF2HD/PiTunes-Native/releases/tag/desktop-v0.1.0)
-
-![PiTunes Native Cover Flow with a sample music library](docs/assets/pitunes-native-desktop.png)
 
 The standalone preview is available for Windows x86 and x64, and for Intel and
 Apple silicon Macs. Add a music folder in **Settings → Library** or connect
