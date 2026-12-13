@@ -2,6 +2,7 @@
 
 #include "networking/ApiClient.h"
 #include <QJsonArray>
+#include <QSet>
 #include <QThreadPool>
 #include <QTimer>
 #include <QElapsedTimer>
@@ -22,6 +23,7 @@ public:
 
 signals:
     void libraryChanged();
+    void radioUpdated();
 
 private:
     struct Data;
@@ -54,8 +56,12 @@ private:
 #endif
     QNetworkAccessManager m_radioNetwork;
     QElapsedTimer m_radioConnectTime;
+    std::shared_ptr<std::atomic<bool>> m_radioEnrichCancel;
+    QSet<QString> m_attemptedRadioFavicons;
+    bool m_enrichingRadio = false;
     void scan();
     void warmArtCache();
+    void enrichRadioFavicons();
     void loadNavidromeConfig();
     void saveNavidromeConfig();
     QJsonObject navidromeStatus() const;

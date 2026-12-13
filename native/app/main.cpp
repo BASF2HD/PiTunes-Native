@@ -97,8 +97,12 @@ int main(int argc, char **argv) {
 #endif
     PiTunes::MainWindow window(api, parser.isSet("demo"), parser.isSet("reduced-motion"), std::move(transport));
 #ifdef PITUNES_LOCAL_BACKEND
-    if (backend) QObject::connect(backend.get(), &PiTunes::Backend::libraryChanged,
-                                  &window, &PiTunes::MainWindow::reloadStandaloneLibrary);
+    if (backend) {
+        QObject::connect(backend.get(), &PiTunes::Backend::libraryChanged,
+                         &window, &PiTunes::MainWindow::reloadStandaloneLibrary);
+        QObject::connect(backend.get(), &PiTunes::Backend::radioUpdated,
+                         &window, &PiTunes::MainWindow::reloadRadioIfVisible);
+    }
 #endif
     bool restoredMaximized = false;
     if (parser.isSet("window-size")) {

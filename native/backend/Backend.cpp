@@ -1100,6 +1100,19 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
             if (rVal.isArray()) stations = rVal.toArray();
             else if (rVal.isObject()) stations.append(rVal.toObject());
             QSet<QString> seenStations;
+            QMap<QString, QString> existingFavicons;
+            {
+                QSqlQuery prev(db.connection);
+                if (prev.exec("SELECT id, info FROM radio_stations WHERE id LIKE 'navidrome:%'")) {
+                    while (prev.next()) {
+                        const auto oldObj = QJsonDocument::fromJson(prev.value(1).toByteArray()).object();
+                        const auto fav = textValue(oldObj["favicon"]).isEmpty()
+                            ? textValue(oldObj["artUrl"]) : textValue(oldObj["favicon"]);
+                        if (fav.startsWith("http://") || fav.startsWith("https://"))
+                            existingFavicons.insert(prev.value(0).toString(), fav);
+                    }
+                }
+            }
             if (db.connection.transaction()) {
                 QSqlQuery upsert(db.connection);
                 upsert.prepare("INSERT OR REPLACE INTO radio_stations(id, url, info) VALUES(?, ?, ?)");
@@ -1120,6 +1133,11 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
                         {"homepage", textValue(sObj["homePageUrl"])},
                         {"source", "navidrome"}
                     };
+                    const auto savedFav = existingFavicons.value(localId);
+                    if (!savedFav.isEmpty()) {
+                        info["favicon"] = savedFav;
+                        info["artUrl"] = savedFav;
+                    }
                     upsert.bindValue(0, localId);
                     upsert.bindValue(1, surl.toString());
                     upsert.bindValue(2, QJsonDocument(info).toJson(QJsonDocument::Compact));
@@ -1136,6 +1154,101 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
                 db.connection.commit();
             }
         }
+    }
+    return {};
+}
+
+QString radioIconCachePath(const QString &artCache, const QString &remoteUrl) {
+    if (artCache.isEmpty() || remoteUrl.isEmpty()) return {};
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(remoteUrl.toUtf8(), QCryptographicHash::Sha256).toHex()).left(32);
+    return artCache + "/radio-icons/" + digest;
+}
+
+QByteArray readRadioIconCache(const QString &artCache, const QString &remoteUrl) {
+    const auto path = radioIconCachePath(artCache, remoteUrl);
+    if (path.isEmpty()) return {};
+    const QFileInfo info(path);
+    if (!info.exists() || info.size() <= 0) return {};
+    if (info.lastModified().secsTo(QDateTime::currentDateTime()) > 7 * 86400) return {};
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+}
+
+void writeRadioIconCache(const QString &artCache, const QString &remoteUrl, const QByteArray &bytes) {
+    if (bytes.isEmpty()) return;
+    const auto path = radioIconCachePath(artCache, remoteUrl);
+    if (path.isEmpty()) return;
+    QDir().mkpath(QFileInfo(path).path());
+    QSaveFile f(path);
+    if (f.open(QIODevice::WriteOnly)) {
+        f.write(bytes);
+        f.commit();
+    }
+}
+
+QString sanitizeRadioFavicon(const QString &raw) {
+    const auto trimmed = raw.trimmed();
+    if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return {};
+    const QUrl u(trimmed);
+    if (u.host().isEmpty() || !u.userInfo().isEmpty()) return {};
+    return trimmed;
+}
+
+QString lookupRadioFavicon(const QJsonObject &station, QNetworkAccessManager *session,
+                           const std::atomic<bool> &cancelled) {
+    static const QStringList mirrors{
+        "https://de1.api.radio-browser.info",
+        "https://fi1.api.radio-browser.info",
+        "https://at1.api.radio-browser.info",
+        "http://de1.api.radio-browser.info",
+        "http://fi1.api.radio-browser.info"
+    };
+    const auto fetchArray = [&](const QString &pathAndQuery) -> QJsonArray {
+        for (const auto &mirror : mirrors) {
+            if (cancelled.load(std::memory_order_acquire)) return {};
+            QString err;
+            const auto raw = httpGetBytes(QUrl(mirror + pathAndQuery), 256 * 1024, err, session);
+            if (!err.isEmpty()) continue;
+            const auto doc = QJsonDocument::fromJson(raw);
+            if (doc.isArray()) return doc.array();
+        }
+        return {};
+    };
+    const auto uuid = textValue(station["externalUuid"]).trimmed();
+    if (!uuid.isEmpty()) {
+        for (const auto &v : fetchArray("/json/stations/byuuid/" + QString::fromUtf8(QUrl::toPercentEncoding(uuid)))) {
+            const auto fav = sanitizeRadioFavicon(textValue(v.toObject()["favicon"]));
+            if (!fav.isEmpty()) return fav;
+        }
+    }
+    const auto streamUrl = radioStreamUrl(station).trimmed();
+    if (!streamUrl.isEmpty()) {
+        for (const auto &v : fetchArray("/json/stations/byurl/" + QString::fromUtf8(QUrl::toPercentEncoding(streamUrl)))) {
+            const auto fav = sanitizeRadioFavicon(textValue(v.toObject()["favicon"]));
+            if (!fav.isEmpty()) return fav;
+        }
+    }
+    const auto name = textValue(station["name"]).trimmed();
+    if (name.isEmpty()) return {};
+    const auto hits = fetchArray(
+        "/json/stations/search?name=" + QString::fromUtf8(QUrl::toPercentEncoding(name.left(140))) +
+        "&limit=10&hidebroken=true&order=clickcount&reverse=true");
+    QString nameFallback;
+    const auto lowerName = name.toLower();
+    for (const auto &v : hits) {
+        const auto hit = v.toObject();
+        const auto fav = sanitizeRadioFavicon(textValue(hit["favicon"]));
+        if (fav.isEmpty()) continue;
+        const auto resolved = textValue(hit["url_resolved"]);
+        const auto hitUrl = resolved.isEmpty() ? textValue(hit["url"]) : resolved;
+        if (!streamUrl.isEmpty() && hitUrl == streamUrl) return fav;
+        if (nameFallback.isEmpty() && textValue(hit["name"]).toLower().contains(lowerName)) nameFallback = fav;
+    }
+    if (!nameFallback.isEmpty()) return nameFallback;
+    for (const auto &v : hits) {
+        const auto fav = sanitizeRadioFavicon(textValue(v.toObject()["favicon"]));
+        if (!fav.isEmpty()) return fav;
     }
     return {};
 }
@@ -1980,6 +2093,7 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
 
 Backend::~Backend() {
     if (m_artWarmCancel) m_artWarmCancel->store(true, std::memory_order_release);
+    if (m_radioEnrichCancel) m_radioEnrichCancel->store(true, std::memory_order_release);
     if (m_navSync) m_navSync->cancelled.store(true);
     stop();
 #ifdef Q_OS_WIN
@@ -2141,12 +2255,77 @@ void Backend::startNavidromeSync() {
             m_navError.clear();
             emit libraryChanged();
             warmArtCache();
+            enrichRadioFavicons();
         } else {
             m_navError = err;
         }
     });
     watcher->setFuture(QtConcurrent::run([index, url, user, pass, sync] {
         return syncNavidromeLibrary(index, url, user, pass, *sync);
+    }));
+}
+
+void Backend::enrichRadioFavicons() {
+    if (m_enrichingRadio || m_index.isEmpty()) return;
+    struct PendingStation { QString id; QJsonObject info; };
+    QVector<PendingStation> pending;
+    {
+        Database db(m_index);
+        QSqlQuery q(db.connection);
+        if (!q.exec("SELECT id, info FROM radio_stations ORDER BY rowid")) return;
+        while (q.next()) {
+            const auto id = q.value(0).toString();
+            if (m_attemptedRadioFavicons.contains(id)) continue;
+            const auto info = QJsonDocument::fromJson(q.value(1).toByteArray()).object();
+            if (!sanitizeRadioFavicon(textValue(info["favicon"])).isEmpty() ||
+                !sanitizeRadioFavicon(textValue(info["artUrl"])).isEmpty()) continue;
+            pending.append({id, info});
+        }
+    }
+    if (pending.isEmpty()) return;
+    for (const auto &item : pending) m_attemptedRadioFavicons.insert(item.id);
+    m_enrichingRadio = true;
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    m_radioEnrichCancel = cancel;
+    const auto index = m_index;
+    const auto artCache = m_artCache;
+    auto *watcher = new QFutureWatcher<int>(this);
+    connect(watcher, &QFutureWatcher<int>::finished, this, [this, watcher, cancel] {
+        const int updated = watcher->result();
+        watcher->deleteLater();
+        m_enrichingRadio = false;
+        if (!cancel->load(std::memory_order_acquire) && updated > 0) emit radioUpdated();
+    });
+    watcher->setFuture(QtConcurrent::run([pending = std::move(pending), index, artCache, cancel]() -> int {
+#ifndef Q_OS_WIN
+        QNetworkAccessManager session;
+        QNetworkAccessManager *sessionPtr = &session;
+#else
+        QNetworkAccessManager *sessionPtr = nullptr;
+#endif
+        int updated = 0;
+        Database db(index);
+        QSqlQuery updateQ(db.connection);
+        updateQ.prepare("UPDATE radio_stations SET info=? WHERE id=?");
+        for (const auto &item : pending) {
+            if (cancel->load(std::memory_order_acquire)) break;
+            const auto fav = lookupRadioFavicon(item.info, sessionPtr, *cancel);
+            if (fav.isEmpty()) continue;
+            auto next = item.info;
+            next["favicon"] = fav;
+            next["artUrl"] = fav;
+            updateQ.bindValue(0, QJsonDocument(next).toJson(QJsonDocument::Compact));
+            updateQ.bindValue(1, item.id);
+            if (updateQ.exec()) {
+                ++updated;
+                if (readRadioIconCache(artCache, fav).isEmpty()) {
+                    QString iconErr;
+                    const auto bytes = httpGetBytes(QUrl(fav), 512 * 1024, iconErr, sessionPtr);
+                    if (iconErr.isEmpty() && !bytes.isEmpty()) writeRadioIconCache(artCache, fav, bytes);
+                }
+            }
+        }
+        return updated;
     }));
 }
 
@@ -2236,6 +2415,15 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
             callback({}, "Invalid station artwork URL.");
             return;
         }
+        const auto artCache = m_artCache;
+        const auto targetStr = target.toString();
+        if (!searchRadio) {
+            const auto cached = readRadioIconCache(artCache, targetStr);
+            if (!cached.isEmpty()) {
+                callback(cached, {});
+                return;
+            }
+        }
         constexpr int maxBytes = 512 * 1024;
 #ifdef Q_OS_WIN
         const bool loopback = target.host() == "127.0.0.1" || target.host().compare("localhost", Qt::CaseInsensitive) == 0;
@@ -2248,7 +2436,7 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
                 watcher->deleteLater();
                 callback(res.payload, res.error);
             });
-            watcher->setFuture(QtConcurrent::run([searchRadio, mirrors, search, target, limit, maxBytes]() -> RadioFetchResult {
+            watcher->setFuture(QtConcurrent::run([searchRadio, mirrors, search, target, targetStr, artCache, limit, maxBytes]() -> RadioFetchResult {
                 if (!searchRadio) {
                     QString err;
                     auto bytes = winHttpGet(target, maxBytes, false, err);
@@ -2257,7 +2445,8 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
                         httpFallback.setScheme("http");
                         bytes = winHttpGet(httpFallback, maxBytes, false, err);
                     }
-                    if (!err.isEmpty()) return {{}, "Station logo unavailable."};
+                    if (!err.isEmpty() || bytes.isEmpty()) return {{}, "Station logo unavailable."};
+                    writeRadioIconCache(artCache, targetStr, bytes);
                     return {bytes, {}};
                 }
                 for (const auto &mirror : mirrors) {
@@ -2277,19 +2466,22 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
 #endif
         auto tryMirror = std::make_shared<std::function<void(int)>>();
         QPointer<Backend> guard(this);
-        *tryMirror = [this, guard, tryMirror, searchRadio, mirrors, search, target, limit, maxBytes,
+        *tryMirror = [this, guard, tryMirror, searchRadio, mirrors, search, target, targetStr, artCache, limit, maxBytes,
                       callback = std::move(callback)](int index) mutable {
             if (!guard) return;
             QUrl reqUrl = target;
             if (searchRadio) {
                 reqUrl = QUrl(mirrors.value(index));
                 reqUrl.setQuery(search);
+            } else if (index == 1 && reqUrl.scheme() == "https") {
+                reqUrl.setScheme("http");
             }
             QNetworkRequest request(reqUrl);
-            request.setRawHeader("User-Agent", "PiTunes-Native standalone");
+            request.setRawHeader("User-Agent", searchRadio ? "PiTunes-Native standalone" : "Mozilla/5.0 (compatible; PiTunes/1.0)");
+            if (!searchRadio) request.setRawHeader("Accept", "image/*,*/*;q=0.8");
             request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                 searchRadio ? QNetworkRequest::SameOriginRedirectPolicy : QNetworkRequest::NoLessSafeRedirectPolicy);
-            request.setMaximumRedirectsAllowed(3);
+            request.setMaximumRedirectsAllowed(5);
             auto *reply = m_radioNetwork.get(request);
             reply->setReadBufferSize(maxBytes + 1);
             auto data = std::make_shared<QByteArray>();
@@ -2299,13 +2491,18 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
             });
             QTimer::singleShot(8000, reply, [reply] { if (!reply->isFinished()) reply->abort(); });
             connect(reply, &QNetworkReply::finished, this,
-                    [guard, reply, data, tryMirror, index, mirrorsCount = mirrors.size(), searchRadio, limit, callback]() mutable {
+                    [guard, reply, data, tryMirror, index, mirrorsCount = mirrors.size(), searchRadio, target, targetStr, artCache, limit, maxBytes, callback]() mutable {
+                if (data->size() <= maxBytes) data->append(reply->read(maxBytes + 1 - data->size()));
                 const auto networkError = reply->error();
                 reply->deleteLater();
                 if (!guard) return;
-                if (networkError != QNetworkReply::NoError) {
+                if (networkError != QNetworkReply::NoError || (!searchRadio && data->isEmpty())) {
                     if (searchRadio && index + 1 < mirrorsCount) {
                         (*tryMirror)(index + 1);
+                        return;
+                    }
+                    if (!searchRadio && index == 0 && target.scheme() == "https") {
+                        (*tryMirror)(1);
                         return;
                     }
                     *tryMirror = nullptr;
@@ -2314,6 +2511,7 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
                 }
                 if (!searchRadio) {
                     *tryMirror = nullptr;
+                    writeRadioIconCache(artCache, targetStr, *data);
                     callback(*data, {});
                     return;
                 }
@@ -2427,8 +2625,15 @@ QJsonObject Backend::query(const QUrl &url) {
     }
     if (path == "/api/library/radio") {
         QJsonArray stations;
+        bool missingFavicon = false;
         if (!collections.exec("SELECT info FROM radio_stations ORDER BY rowid")) return error("Could not read saved stations.");
-        while (collections.next()) stations.append(QJsonDocument::fromJson(collections.value(0).toByteArray()).object());
+        while (collections.next()) {
+            const auto obj = QJsonDocument::fromJson(collections.value(0).toByteArray()).object();
+            if (sanitizeRadioFavicon(textValue(obj["favicon"])).isEmpty() &&
+                sanitizeRadioFavicon(textValue(obj["artUrl"])).isEmpty()) missingFavicon = true;
+            stations.append(obj);
+        }
+        if (missingFavicon) QTimer::singleShot(0, this, &Backend::enrichRadioFavicons);
         return {{"stations", stations}, {"total", stations.size()}};
     }
     if (path == "/api/library/years") {

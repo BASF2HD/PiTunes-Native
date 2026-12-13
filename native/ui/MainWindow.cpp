@@ -804,6 +804,11 @@ void MainWindow::reloadStandaloneLibrary() {
     refreshNavidromeStatus();
     reloadCurrentShelf();
 }
+void MainWindow::reloadRadioIfVisible() {
+    if (!m_api->isStandalone() || !m_library->isRadioShelf()) return;
+    const auto *entry = m_library->entry(m_flow->currentIndex());
+    browseRadio(entry && entry->kind == CoverEntry::StationCover ? entry->station : m_activeRadioStation);
+}
 void MainWindow::refreshNavidromeStatus() {
     if (m_demo || !m_api) return;
     QPointer<MainWindow> guard(this);
@@ -994,9 +999,9 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
     });
 
     auto *more = tab(PlayerIcon::More, "More");
-    action(more, PlayerIcon::Volume, "Saved stations", [this] { browseRadio(m_activeRadioStation); });
+    action(more, PlayerIcon::SaveDisk, "Saved stations", [this] { browseRadio(m_activeRadioStation); });
     action(more, PlayerIcon::Search, "Find internet radio…", [this] { showRadio(); });
-    action(more, PlayerIcon::Albums, "Years", [this] { showCollection("Years", "/api/library/years", "years", "year:", m_albumSort); });
+    action(more, PlayerIcon::Calendar, "Years", [this] { showCollection("Years", "/api/library/years", "years", "year:", m_albumSort); });
     action(more, PlayerIcon::Songs, "Genres", [this] { showCollection("Genres", "/api/library/genres", "genres", "genre:", m_albumSort); });
     action(more, PlayerIcon::Albums, "Highest rated albums", [this] {
         selectBrowseTab("More");
@@ -1298,6 +1303,9 @@ void MainWindow::refreshPlayer() {
 void MainWindow::applyPlayerState(const QJsonObject &object) {
     const auto previousState = m_player.state;
     const auto previousAlbum = m_player.track.albumId;
+    const auto previousFile = m_player.track.file;
+    const auto *centred = m_library->entry(m_flow->currentIndex());
+    const bool followingPlayback = centred && centred->matchesPlayback(m_player);
     m_player = PlayerState::fromJson(object);
     const int interval = m_player.buffering && m_api->isStandalone() ? 250 : 1500;
     if (m_poll.interval() != interval) m_poll.setInterval(interval);
@@ -1336,6 +1344,21 @@ void MainWindow::applyPlayerState(const QJsonObject &object) {
         timeLabel(m_player.elapsed) + " / " + (m_player.duration > 0 ? timeLabel(m_player.duration) : "--:--"));
     m_flow->setPlayback(m_player);
     focusInitialPlaybackAlbum();
+    const bool trackChanged = previousAlbum != m_player.track.albumId || previousFile != m_player.track.file;
+    if (followingPlayback && trackChanged && m_player.state == "play" &&
+        !m_infoPanel && !m_searchPanel->isVisible() && !m_albumStrip->isSliderDown() &&
+        !QApplication::activePopupWidget() && !QApplication::activeModalWidget()) {
+        const int nextRow = playingAlbumRow();
+        if (nextRow >= 0 && nextRow != m_flow->currentIndex()) {
+            const bool followDrawer = m_trackDrawer && m_drawerAlbumId == previousAlbum;
+            if (!m_trackDrawer || followDrawer) {
+                m_snapBack.stop();
+                m_flow->select(nextRow);
+                syncAlbumStrip();
+                if (followDrawer) showAlbum(nextRow, false);
+            }
+        }
+    }
     if (m_trackDrawer) m_trackDrawer->setPlayback(m_player);
     if (m_infoPanel) m_infoPanel->setPlayback(m_player);
     if (previousState != m_player.state || previousAlbum != m_player.track.albumId) scheduleReturnToPlayback();

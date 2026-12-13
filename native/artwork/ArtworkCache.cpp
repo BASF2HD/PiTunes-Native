@@ -133,10 +133,13 @@ Artwork ArtworkCache::decode(const QByteArray &data, int size, bool includeCpuEx
         QBuffer buffer; buffer.setData(data); buffer.open(QIODevice::ReadOnly);
         QImageReader reader(&buffer);
         const auto original = reader.size();
-        if (!original.isValid() || qint64(original.width()) * original.height() > 4096 * 1024) return {};
-        if (qMax(original.width(), original.height()) > edge)
-            reader.setScaledSize(original.scaled(edge, edge, Qt::KeepAspectRatio));
+        if (original.isValid()) {
+            if (qint64(original.width()) * original.height() > 4096 * 1024) return {};
+            if (qMax(original.width(), original.height()) > edge)
+                reader.setScaledSize(original.scaled(edge, edge, Qt::KeepAspectRatio));
+        }
         reader.setAutoTransform(true); decoded = reader.read();
+        if (decoded.isNull() || qint64(decoded.width()) * decoded.height() > 4096 * 1024) return {};
     }
     return renderArtwork(decoded, edge, includeCpuExtras);
 }

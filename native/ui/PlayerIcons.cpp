@@ -148,6 +148,34 @@ void drawIconVector(QPainter &painter, PlayerIcon icon, const QColor &color, con
         stroke({{18, 6}, {6, 18}});
         break;
     case PlayerIcon::Stop: painter.fillRect(QRectF(6, 6, 12, 12), color); break;
+    case PlayerIcon::SaveDisk: {
+        QPainterPath disk;
+        disk.moveTo(4, 4);
+        disk.lineTo(16.5, 4);
+        disk.lineTo(20, 7.5);
+        disk.lineTo(20, 20);
+        disk.lineTo(4, 20);
+        disk.closeSubpath();
+        painter.setPen(line);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(disk);
+        stroke({{7.5, 4}, {7.5, 9.5}, {15, 9.5}, {15, 4}});
+        stroke({{7, 20}, {7, 13.5}, {17, 13.5}, {17, 20}});
+        break;
+    }
+    case PlayerIcon::Calendar: {
+        painter.setPen(line);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(QRectF(3.5, 5.5, 17., 15.), 2., 2.);
+        stroke({{3.5, 10.}, {20.5, 10.}});
+        stroke({{8., 3.}, {8., 7.}});
+        stroke({{16., 3.}, {16., 7.}});
+        for (double x : {7.5, 12., 16.5}) {
+            circle({x, 14.}, 1., true);
+            circle({x, 17.5}, 1., true);
+        }
+        break;
+    }
     }
     painter.restore();
 }

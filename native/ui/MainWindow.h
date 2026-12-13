@@ -23,6 +23,7 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QUrl api, bool demo = false, bool reduced = false, ApiClient::LocalDispatch local = {});
     void reloadStandaloneLibrary();
+    void reloadRadioIfVisible();
     CoverFlowWidget *coverFlow() const { return m_flow; }
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
