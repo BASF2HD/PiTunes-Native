@@ -10,6 +10,10 @@ struct MacTrackPlayer::Data {
     struct Events {
         std::atomic_bool ended{false};
         std::atomic_bool failed{false};
+        std::atomic_bool seeking{false};
+        std::atomic_bool wantPlay{false};
+        std::atomic<uint64_t> seekGen{0};
+        std::atomic<double> seekTarget{0.};
     };
     AVPlayer *player;
     id endObserver;
@@ -36,6 +40,9 @@ MacTrackPlayer::MacTrackPlayer(const QUrl &url, int volume, bool silent)
 }
 
 MacTrackPlayer::~MacTrackPlayer() {
+    ++m_data->events->seekGen;
+    m_data->events->wantPlay.store(false);
+    m_data->events->seeking.store(false);
     auto *center = NSNotificationCenter.defaultCenter;
     if (m_data->endObserver) [center removeObserver:m_data->endObserver];
     if (m_data->errorObserver) [center removeObserver:m_data->errorObserver];
@@ -44,17 +51,33 @@ MacTrackPlayer::~MacTrackPlayer() {
 }
 
 void MacTrackPlayer::play() {
+    m_data->events->wantPlay.store(true);
     [m_data->player playImmediatelyAtRate:1.f];
 }
 
 void MacTrackPlayer::pause() {
+    m_data->events->wantPlay.store(false);
     [m_data->player pause];
 }
 
 void MacTrackPlayer::seek(double seconds) {
-    m_data->events->ended.store(false);
-    [m_data->player seekToTime:CMTimeMakeWithSeconds(seconds, 1000)
-        toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL) {}];
+    const auto events = m_data->events;
+    const uint64_t gen = ++events->seekGen;
+    events->ended.store(false);
+    events->seekTarget.store(seconds);
+    events->seeking.store(true);
+    AVPlayer *player = m_data->player;
+    const CMTime target = CMTimeMakeWithSeconds(seconds, 1000);
+    const CMTime tolBefore = CMTimeMakeWithSeconds(0.05, 1000);
+    const CMTime tolAfter = CMTimeMakeWithSeconds(0.25, 1000);
+    [player seekToTime:target toleranceBefore:tolBefore toleranceAfter:tolAfter
+        completionHandler:^(BOOL finished) {
+            if (events->seekGen.load() != gen) return;
+            events->seeking.store(false);
+            if (finished && events->wantPlay.load()) {
+                [player playImmediatelyAtRate:1.f];
+            }
+        }];
 }
 
 void MacTrackPlayer::setVolume(int volume) {
@@ -74,7 +97,9 @@ MacTrackPlayer::State MacTrackPlayer::state() const {
     };
     auto *player = m_data->player;
     if (!player) return {0, 0, false, false, true};
-    return {finiteTime(player.currentTime), finiteTime(player.currentItem.duration),
+    const double elapsed = m_data->events->seeking.load()
+        ? m_data->events->seekTarget.load() : finiteTime(player.currentTime);
+    return {elapsed, finiteTime(player.currentItem.duration),
         player.timeControlStatus != AVPlayerTimeControlStatusPlaying, m_data->events->ended.load(), failed()};
 }
 }
