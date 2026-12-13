@@ -1085,3 +1085,21 @@ step rejected an unsupported `macdeployqt` flag, so deployment now uses the
 Qt 6.7.3 command and signs the resulting bundle explicitly.
 Mac bundles retain SQLite and launch the extracted app with Cocoa. The
 development Mac passed both the extracted demo and synthetic library checks.
+
+Published [Desktop Preview 0.1.0](https://github.com/BASF2HD/PiTunes-Native/releases/tag/desktop-v0.1.0)
+from `f93445ed9890e14830bbc447c23d3f3824e6f19c`. Both Windows jobs in
+[run 49083538949](https://github.com/BASF2HD/PiTunes-Native/actions/runs/49083538949)
+passed regression, installer payload, launch and native input checks. The
+hosted Direct3D screenshots show the logo with the software renderer. Both
+macOS 15 jobs in [run 49083539551](https://github.com/BASF2HD/PiTunes-Native/actions/runs/49083539551)
+passed the regression and extracted-app launch checks. The
+[backend and Linux package tests](https://github.com/BASF2HD/PiTunes-Native/actions/runs/49083539537)
+also passed. Legacy Windows hardware and physical GPU performance remain
+untested. Windows binaries are unsigned. Mac apps use ad hoc signing and
+have no Apple notarisation.
+
+Verified the executable architectures, six binary checksums, and all 13
+published asset digests. The [project site](https://basf2hd.github.io/PiTunes-Native/)
+deployed in [run 49084442889](https://github.com/BASF2HD/PiTunes-Native/actions/runs/49084442889).
+The live page, stylesheet and screenshot match the checked-in files, and all
+six download links returned HTTP 200.

@@ -46,7 +46,8 @@ with tests; do not mark entire groups complete after a screenshot.
 | Offline boot, display awake, GUI crash recovery | X11/LightDM/systemd | Native unprivileged X11/user service, awake commands and bounded recovery configured; i386/amd64 1 GiB offline/UEFI/failure QEMU tests passed; physical boot pending |
 | Remote web controls/browser output | frontend/nginx | Source retained at existing paths |
 | Four bootable architecture images | Pi OS ARM, Debian x86 | Four staging paths tested; independent package CI/manual image workflow added; PC VM evidence and current image-build results in PROGRESS; no physical native boots |
-| Branding, logo/favicon/radio art | PiTunes assets | Desktop players show the PiTunes Native mark in the window header. The icon is included in Windows and macOS packages. |
+| Branding, logo/favicon/radio art | PiTunes assets | Desktop players show the PiTunes Native mark in the window header. Windows screenshots verify the raster and Direct3D compositions on hosted runners. The icon is included in all four desktop packages. |
+| Desktop downloads | Native extension | The public 0.1.0 preview includes Windows x86 and x64 installers and portable ZIPs, plus Intel and Apple silicon Mac app ZIPs. Hosted launch checks passed for each architecture. Physical hardware coverage and Apple notarisation are pending. |
 
 Physical acceptance includes supported formats/metadata, long playback while
 scanning, device removal, no NIC, wrong NAS/Wi-Fi credentials, receiver contention,
