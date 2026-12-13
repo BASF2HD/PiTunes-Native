@@ -1102,7 +1102,16 @@ private slots:
             }
             return HttpFixture::Response{"{}"};
         };
+        int completed = 0;
         MainWindow window(server.url());
+        auto *api = window.findChild<ApiClient *>();
+        QVERIFY(api);
+        auto *network = api->findChild<QNetworkAccessManager *>();
+        QVERIFY(network);
+        connect(network, &QNetworkAccessManager::finished, &window, [&](QNetworkReply *reply) {
+            if (reply->operation() == QNetworkAccessManager::PostOperation &&
+                reply->url().path() == "/api/library/favourites") ++completed;
+        });
         window.show();
         auto *flow = window.coverFlow();
         QTRY_COMPARE(flow->visibleCoverCount(), 1);
@@ -1123,7 +1132,7 @@ private slots:
         QVERIFY(heart->icon().cacheKey() != outline);
         QCOMPARE(captionHeart->accessibleName(), QString("Remove favourite album"));
         QTRY_COMPARE(posts, 1);
-        QTest::qWait(125);
+        QTRY_COMPARE(completed, 1);
         QTest::mouseClick(heart, Qt::LeftButton);
         QVERIFY(!heart->isChecked());
         QTRY_COMPARE(posts, 2);

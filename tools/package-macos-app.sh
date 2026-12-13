@@ -59,9 +59,11 @@ for license in LGPL-3.0-only GPL-3.0-only; do
 done
 git rev-parse HEAD > "$resources/BUILD.txt"
 
-"$qt/bin/macdeployqt" "$app" -always-overwrite -no-codesign
+# Qt's ODBC and PostgreSQL plugins require libraries outside the app bundle.
+"$qt/bin/macdeployqt" "$app" -always-overwrite -appstore-compliant
 test -f "$app/Contents/PlugIns/platforms/libqcocoa.dylib"
 test -f "$app/Contents/PlugIns/sqldrivers/libqsqlite.dylib"
+find "$app/Contents/PlugIns/sqldrivers" -type f ! -name libqsqlite.dylib -delete
 while IFS= read -r -d '' item; do
     if file "$item" | grep -q 'Mach-O'; then
         lipo -verify_arch "$arch" "$item"
@@ -80,7 +82,7 @@ ditto -c -k --keepParent "$app" "$archive"
 mkdir "$output/smoke"
 ditto -x -k "$archive" "$output/smoke"
 codesign --verify --deep --strict "$output/smoke/PiTunes Native.app"
-env -u QT_PLUGIN_PATH -u DYLD_FRAMEWORK_PATH QT_QPA_PLATFORM=offscreen \
+env -u QT_PLUGIN_PATH -u DYLD_FRAMEWORK_PATH QT_QPA_PLATFORM=cocoa \
     "$output/smoke/PiTunes Native.app/Contents/MacOS/pitunes-native" \
     --demo --window-size 1024x600 --screenshot "$output/package-smoke.png"
 test -s "$output/package-smoke.png"

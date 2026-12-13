@@ -1079,3 +1079,9 @@ object. Desktop packaging uses separate hosted jobs for each architecture.
 After the reference fix, the hosted macOS arm64 suite passed playback and
 reported a one-frame difference in its idle paint test. The test now waits for
 the posted final frame before measuring the idle paint count.
+The favourites test also waits for the first save reply before attempting the
+second mutation. The arm64 hosted suite passed on `b6cf16b`. Its packaging
+step rejected an unsupported `macdeployqt` flag, so deployment now uses the
+Qt 6.7.3 command and signs the resulting bundle explicitly.
+Mac bundles retain SQLite and launch the extracted app with Cocoa. The
+development Mac passed both the extracted demo and synthetic library checks.

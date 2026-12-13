@@ -85,7 +85,8 @@ def main():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+            platform = "cocoa" if sys.platform == "darwin" else "offscreen"
+            env = dict(os.environ, QT_QPA_PLATFORM=platform)
             env.pop("QT_PLUGIN_PATH", None)
             subprocess.run(
                 [str(executable.resolve()), "--api", f"http://127.0.0.1:{server.server_port}",
