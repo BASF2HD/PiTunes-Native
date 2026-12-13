@@ -789,10 +789,17 @@ void MainWindow::changeEvent(QEvent *event) {
 
 void MainWindow::closeEvent(QCloseEvent *event) {
 #ifdef Q_OS_MACOS
-    if (event->spontaneous() && !QApplication::quitOnLastWindowClosed()) {
+    if (event->spontaneous() && !QApplication::quitOnLastWindowClosed() &&
+        !qApp->property("pitunesMacTerminating").toBool()) {
         event->ignore();
-        if (isFullScreen()) showNormal();
-        hide();
+        if (isFullScreen()) {
+            showNormal();
+            QTimer::singleShot(350, this, [this] {
+                if (!qApp->property("pitunesMacTerminating").toBool()) hide();
+            });
+        } else {
+            hide();
+        }
         return;
     }
 #endif

@@ -12,10 +12,12 @@
 #include <QSaveFile>
 #include <QJsonDocument>
 #include <QPointer>
+#include <QThreadPool>
 #ifdef Q_OS_MACOS
 #include <objc/message.h>
 #include <objc/objc.h>
 #include <objc/runtime.h>
+#include <unistd.h>
 #endif
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -29,10 +31,13 @@
 namespace {
 QPointer<QMainWindow> g_macMainWindow;
 using MacReopenFn = BOOL (*)(id, SEL, id, BOOL);
+using MacTerminateFn = unsigned long (*)(id, SEL, id);
 MacReopenFn g_origMacReopen = nullptr;
+MacTerminateFn g_origMacTerminate = nullptr;
 
 BOOL macDockReopenHandler(id self, SEL cmd, id sender, BOOL hasVisibleWindows) {
-    if (g_macMainWindow && (!hasVisibleWindows || !g_macMainWindow->isVisible() || g_macMainWindow->isMinimized())) {
+    if (g_macMainWindow && !qApp->property("pitunesMacTerminating").toBool() &&
+        (!hasVisibleWindows || !g_macMainWindow->isVisible() || g_macMainWindow->isMinimized())) {
         if (g_macMainWindow->isMinimized()) g_macMainWindow->showNormal();
         else g_macMainWindow->show();
         g_macMainWindow->raise();
@@ -42,7 +47,13 @@ BOOL macDockReopenHandler(id self, SEL cmd, id sender, BOOL hasVisibleWindows) {
     return YES;
 }
 
-void installMacDockReopenHandler(QMainWindow *window) {
+unsigned long macTerminateHandler(id self, SEL cmd, id sender) {
+    if (qApp) qApp->setProperty("pitunesMacTerminating", true);
+    if (g_origMacTerminate) return g_origMacTerminate(self, cmd, sender);
+    return 1UL; // NSTerminateNow
+}
+
+void installMacLifecycleHandlers(QMainWindow *window) {
     g_macMainWindow = window;
     Class nsAppClass = objc_getClass("NSApplication");
     if (!nsAppClass) return;
@@ -53,13 +64,23 @@ void installMacDockReopenHandler(QMainWindow *window) {
     if (!delegate) return;
     Class delClass = object_getClass(delegate);
     if (!delClass) return;
-    SEL sel = sel_registerName("applicationShouldHandleReopen:hasVisibleWindows:");
-    if (Method existing = class_getInstanceMethod(delClass, sel)) {
+
+    SEL reopenSel = sel_registerName("applicationShouldHandleReopen:hasVisibleWindows:");
+    if (Method existing = class_getInstanceMethod(delClass, reopenSel)) {
         IMP prev = method_setImplementation(existing, reinterpret_cast<IMP>(macDockReopenHandler));
         if (prev != reinterpret_cast<IMP>(macDockReopenHandler))
             g_origMacReopen = reinterpret_cast<MacReopenFn>(prev);
     } else {
-        class_addMethod(delClass, sel, reinterpret_cast<IMP>(macDockReopenHandler), "B@:@B");
+        class_addMethod(delClass, reopenSel, reinterpret_cast<IMP>(macDockReopenHandler), "B@:@B");
+    }
+
+    SEL termSel = sel_registerName("applicationShouldTerminate:");
+    if (Method existing = class_getInstanceMethod(delClass, termSel)) {
+        IMP prev = method_setImplementation(existing, reinterpret_cast<IMP>(macTerminateHandler));
+        if (prev != reinterpret_cast<IMP>(macTerminateHandler))
+            g_origMacTerminate = reinterpret_cast<MacTerminateFn>(prev);
+    } else {
+        class_addMethod(delClass, termSel, reinterpret_cast<IMP>(macTerminateHandler), "Q@:@");
     }
 }
 } // namespace
@@ -135,6 +156,8 @@ int main(int argc, char **argv) {
         "QAbstractScrollArea::corner{background:transparent;}"
         "QTabBar::tab{padding:10px;}QTabBar::tab:selected{border-bottom:2px solid white;}"
         "QSlider::groove:horizontal{height:3px;background:#555;}QSlider::handle:horizontal{background:white;width:12px;margin:-5px 0;border-radius:6px;}");
+    int rc = 0;
+    {
     PiTunes::ApiClient::LocalDispatch transport;
 #ifdef PITUNES_LOCAL_BACKEND
     std::unique_ptr<PiTunes::Backend> backend;
@@ -181,7 +204,7 @@ int main(int argc, char **argv) {
     if (!parser.isSet("screenshot") && !parser.isSet("render-report") &&
         QGuiApplication::platformName() == "cocoa") {
         app.setQuitOnLastWindowClosed(false);
-        installMacDockReopenHandler(&window);
+        installMacLifecycleHandlers(&window);
     }
 #endif
     if (parser.isSet("screenshot")) {
@@ -301,5 +324,10 @@ int main(int argc, char **argv) {
         });
     }
 #endif
-    return app.exec();
+    rc = app.exec();
+    }
+#ifdef Q_OS_MACOS
+    if (QThreadPool::globalInstance()->activeThreadCount() > 0) _exit(rc);
+#endif
+    return rc;
 }

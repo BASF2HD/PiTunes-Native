@@ -649,10 +649,16 @@ QByteArray qtHttpGetBytes(QNetworkAccessManager &mgr, const QUrl &url, int maxBy
     timeout.setSingleShot(true);
     timeout.setInterval(15000);
     QTimer cancelPoll;
-    cancelPoll.setInterval(100);
-    QObject::connect(&timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
-    QObject::connect(&cancelPoll, &QTimer::timeout, reply, [reply] {
-        if (g_backendShuttingDown.load(std::memory_order_acquire)) reply->abort();
+    cancelPoll.setInterval(50);
+    QObject::connect(&timeout, &QTimer::timeout, &loop, [reply, &loop] {
+        reply->abort();
+        loop.quit();
+    });
+    QObject::connect(&cancelPoll, &QTimer::timeout, &loop, [reply, &loop] {
+        if (g_backendShuttingDown.load(std::memory_order_acquire)) {
+            reply->abort();
+            loop.quit();
+        }
     });
     QObject::connect(reply, &QNetworkReply::readyRead, reply, [&] {
         data.append(reply->read(maxBytes + 1 - data.size()));
@@ -664,6 +670,13 @@ QByteArray qtHttpGetBytes(QNetworkAccessManager &mgr, const QUrl &url, int maxBy
     if (!reply->isFinished()) loop.exec();
     cancelPoll.stop();
     timeout.stop();
+    if (g_backendShuttingDown.load(std::memory_order_acquire) || !reply->isFinished()) {
+        reply->disconnect(&loop);
+        reply->abort();
+        delete reply;
+        outError = "Cancelled.";
+        return {};
+    }
     if (data.size() <= maxBytes) data.append(reply->read(maxBytes + 1 - data.size()));
     if (reply->error() != QNetworkReply::NoError) {
         outError = reply->errorString().isEmpty() ? QString("Network request failed.") : reply->errorString();
@@ -804,7 +817,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
     int offset = 0;
     constexpr int pageSize = 500;
     for (;;) {
-        if (sync.cancelled.load()) return {};
+        if (sync.cancelled.load() || g_backendShuttingDown.load(std::memory_order_acquire)) return {};
         QString err;
         const auto sub = subsonicJson(baseUrl, user, pass, "getAlbumList2",
             {{"type", "alphabeticalByName"}, {"size", QString::number(pageSize)}, {"offset", QString::number(offset)}}, err, &session);
@@ -836,7 +849,7 @@ QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, c
         for (int worker = 0; worker < workers; ++worker) {
             (void)QtConcurrent::run(&pool, [&] {
                 QNetworkAccessManager workerSession;
-                while (!sync.cancelled.load() && !fetchFailed.load()) {
+                while (!sync.cancelled.load() && !g_backendShuttingDown.load(std::memory_order_acquire) && !fetchFailed.load()) {
                     const int index = nextAlbum.fetch_add(1);
                     if (index >= albumCount) break;
                     const auto id = textValue(remoteAlbums.at(index)["id"]);
@@ -2144,8 +2157,10 @@ Backend::~Backend() {
     if (m_radioEnrichCancel) m_radioEnrichCancel->store(true, std::memory_order_release);
     if (m_navSync) m_navSync->cancelled.store(true);
     m_artWarmer.clear();
+    QThreadPool::globalInstance()->clear();
     stop();
-    m_artWarmer.waitForDone(2000);
+    m_artWarmer.waitForDone(1500);
+    QThreadPool::globalInstance()->waitForDone(1500);
 #ifdef Q_OS_WIN
     if (m_data->mfStarted && mf().shutdown) mf().shutdown();
 #endif
