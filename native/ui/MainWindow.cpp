@@ -300,11 +300,13 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     m_monitor = new PerformanceMonitor(m_flow, this);
     m_flow->installEventFilter(this);
     const CaptionFontSizes defaults;
-    m_flow->setCaptionFontSizes({
-        preferences.value("native/captionTitleSize", defaults.title).toInt(),
-        preferences.value("native/captionArtistSize", defaults.artist).toInt(),
-        preferences.value("native/captionAlbumSize", defaults.album).toInt()
-    });
+    const int savedTitle = preferences.value("native/captionTitleSize", defaults.title).toInt();
+    const int savedArtist = preferences.value("native/captionArtistSize", defaults.artist).toInt();
+    const int savedAlbum = preferences.value("native/captionAlbumSize", defaults.album).toInt();
+    const QString savedFontMode = preferences.value("native/captionFontMode").toString();
+    const bool autoFont = savedFontMode == "auto" ||
+        (savedFontMode.isEmpty() && savedTitle == defaults.title && savedArtist == defaults.artist && savedAlbum == defaults.album);
+    m_flow->setCaptionFontSizes({savedTitle, savedArtist, savedAlbum, autoFont});
     auto *root = new QWidget(this); auto *layout = new QVBoxLayout(root);
     layout->setContentsMargins(20, 9, 20, 10); layout->setSpacing(2); setCentralWidget(root);
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
@@ -1080,6 +1082,7 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         connect(dialog, &SettingsDialog::captionFontSizesChanged, this, [this](CaptionFontSizes sizes) {
             m_flow->setCaptionFontSizes(sizes);
             QSettings preferences;
+            preferences.setValue("native/captionFontMode", sizes.autoScale ? "auto" : "custom");
             preferences.setValue("native/captionTitleSize", sizes.title);
             preferences.setValue("native/captionArtistSize", sizes.artist);
             preferences.setValue("native/captionAlbumSize", sizes.album);

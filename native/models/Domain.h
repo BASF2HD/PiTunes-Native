@@ -15,6 +15,8 @@ struct CaptionFontSizes {
     int title = 40;
     int artist = 25;
     int album = 25;
+    bool autoScale = true;
+    static CaptionFontSizes autoForViewport(int width, int height, bool fullscreen = false);
 };
 struct Album {
     QString id, title, artist, year, artUrl;

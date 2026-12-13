@@ -401,7 +401,7 @@ void CoverFlowWidget::setTransportInset(int pixels) {
 }
 void CoverFlowWidget::setCaptionFontSizes(CaptionFontSizes sizes) {
     const auto limit = [](int pixels) { return qBound(CaptionFontSizes::minimum, pixels, CaptionFontSizes::maximum); };
-    m_captionFontSizes = {limit(sizes.title), limit(sizes.artist), limit(sizes.album)};
+    m_captionFontSizes = {limit(sizes.title), limit(sizes.artist), limit(sizes.album), sizes.autoScale};
     updateCaptionLayout();
     prefetch();
     requestRepaint();
@@ -409,7 +409,11 @@ void CoverFlowWidget::setCaptionFontSizes(CaptionFontSizes sizes) {
     emit artworkBackdropChanged();
 }
 void CoverFlowWidget::updateCaptionLayout() {
-    m_captionPixels = {m_captionFontSizes.title, m_captionFontSizes.artist, m_captionFontSizes.album};
+    const bool fullscreen = window() && window()->isFullScreen();
+    const auto active = m_captionFontSizes.autoScale
+        ? CaptionFontSizes::autoForViewport(width(), height(), fullscreen)
+        : m_captionFontSizes;
+    m_captionPixels = {active.title, active.artist, active.album};
     const auto lineHeight = [this](int pixels, bool title) {
         QFont type = font();
         type.setWeight(title ? QFont::DemiBold : QFont::Normal);

@@ -1168,6 +1168,9 @@ to the standalone backend, and disabled `QScroller::TouchGesture` on macOS lists
 so native trackpad scrolling does not stutter against `WheelList`. Replaced the
 bottom error bar with a centred dismissible frosted feedback popup that closes
 automatically on navigation or playback recovery, and added a safe
-`MA_NOT_IMPLEMENTED` seek callback to the miniaudio radio decoder probe. Both
-Debug and Release built cleanly on macOS with Qt 5.15.19, and all standalone
-native tests passed.
+`MA_NOT_IMPLEMENTED` seek callback to the miniaudio radio decoder probe. Added
+Auto (Dynamic) viewport-responsive caption font sizing in Settings → Font
+(with Custom override and fullscreen scaling), and kept `MacTrackPlayer` seek
+responsive by reporting the target time while seeking and resuming immediately
+with `playImmediatelyAtRate:1.f`. Both Debug and Release built cleanly on macOS
+with Qt 5.15.19, and all standalone native tests passed.

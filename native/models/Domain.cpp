@@ -5,6 +5,48 @@
 #include <cmath>
 
 namespace PiTunes {
+CaptionFontSizes CaptionFontSizes::autoForViewport(int width, int height, bool fullscreen) {
+    const double w = qMax(240, width);
+    const double h = qMax(240, height);
+    const bool portrait = h > w;
+    const auto clamp01 = [](double v) { return qBound(0.0, v, 1.0); };
+    const CaptionFontSizes base;
+    double title = base.title, artist = base.artist, album = base.album;
+    if (!portrait && h <= 500.0) {
+        const double t = clamp01((h - 320.0) / 180.0);
+        title = 16.0 + t * 8.0;
+        artist = 12.0 + t * 5.0;
+        album = 11.0 + t * 5.0;
+    } else if (portrait && w <= 767.0) {
+        const double t = clamp01((w - 320.0) / 220.0);
+        title = 20.0 + t * 8.0;
+        artist = 14.0 + t * 5.0;
+        album = 13.0 + t * 5.0;
+    } else if (w < 1180.0 || h < 720.0) {
+        const double tW = clamp01((w - 700.0) / 480.0);
+        const double tH = clamp01((h - 500.0) / 220.0);
+        const double t = portrait ? tW * 0.65 : qMin(tW, tH);
+        title = 28.0 + t * (base.title - 28.0);
+        artist = 19.0 + t * (base.artist - 19.0);
+        album = 18.0 + t * (base.album - 18.0);
+    } else {
+        // Scale smoothly upward on large / fullscreen displays above 1180x720.
+        const double tW = clamp01((w - 1180.0) / 1380.0);
+        const double tH = clamp01((h - 720.0) / 720.0);
+        const double t = qMin(tW, tH);
+        title = base.title + t * 14.0;
+        artist = base.artist + t * 9.0;
+        album = base.album + t * 8.0;
+    }
+    const double fsScale = fullscreen && h >= 600.0 ? 1.06 : 1.0;
+    return {
+        qBound(minimum, qRound(title * fsScale), maximum),
+        qBound(minimum, qRound(artist * fsScale), maximum),
+        qBound(minimum, qRound(album * fsScale), maximum),
+        true
+    };
+}
+
 QString radioStreamUrl(const QJsonObject &station) {
     const auto stream = textValue(station["streamUrl"]);
     return stream.isEmpty() ? textValue(station["url"]) : stream;

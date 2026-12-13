@@ -537,6 +537,12 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     headingFont.setWeight(QFont::DemiBold);
     heading->setFont(headingFont);
     font->addRow(heading);
+    auto *fontMode = comboBox(font);
+    fontMode->setObjectName("captionFontMode");
+    fontMode->addItem("Auto (Dynamic)", true);
+    fontMode->addItem("Custom", false);
+    fontMode->setCurrentIndex(fonts.autoScale ? 0 : 1);
+    font->addRow("Font sizing", fontMode);
     const auto sizeControl = [font, this](const QString &label, const QString &name, int value) {
         auto *size = new FontSizeSpinBox(this);
         size->setObjectName(name);
@@ -552,15 +558,23 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     auto *title = sizeControl("Title", "captionTitleSize", fonts.title);
     auto *artist = sizeControl("Artist / singer", "captionArtistSize", fonts.artist);
     auto *album = sizeControl("Album", "captionAlbumSize", fonts.album);
-    const auto preview = [this, title, artist, album] {
-        emit captionFontSizesChanged({title->value(), artist->value(), album->value()});
+    const auto preview = [this, fontMode, title, artist, album] {
+        emit captionFontSizesChanged({title->value(), artist->value(), album->value(), fontMode->currentData().toBool()});
     };
+    connect(fontMode, QOverload<int>::of(&QComboBox::activated), this, [preview](int) { preview(); });
     for (auto *control : {title, artist, album}) {
-        connect(control, QOverload<int>::of(&QSpinBox::valueChanged), this, preview);
+        connect(control, QOverload<int>::of(&QSpinBox::valueChanged), this, [fontMode, preview](int) {
+            if (fontMode->currentData().toBool()) {
+                const QSignalBlocker blockMode(fontMode);
+                fontMode->setCurrentIndex(1);
+            }
+            preview();
+        });
     }
-    auto *reset = button(font, "Reset font sizes", [title, artist, album, preview] {
+    auto *reset = button(font, "Reset font sizes", [fontMode, title, artist, album, preview] {
         const CaptionFontSizes defaults;
-        const QSignalBlocker preventTitle(title), preventArtist(artist), preventAlbum(album);
+        const QSignalBlocker preventMode(fontMode), preventTitle(title), preventArtist(artist), preventAlbum(album);
+        fontMode->setCurrentIndex(0);
         title->setValue(defaults.title);
         artist->setValue(defaults.artist);
         album->setValue(defaults.album);
