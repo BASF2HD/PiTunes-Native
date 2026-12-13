@@ -1739,13 +1739,16 @@ void MainWindow::showCaptionActions() {
         const auto stationId = textValue(entry->station["id"]);
         const auto streamUrl = radioStreamUrl(entry->station);
         if (!m_demo && (!stationId.isEmpty() || !streamUrl.isEmpty())) {
-            menu->addAction(playerIcon(PlayerIcon::Close), "Remove saved station", this, [this, stationId, streamUrl] {
+            const int stayRow = row + 1 < m_library->rowCount() ? row + 1 : row - 1;
+            const auto *stayEntry = stayRow >= 0 ? m_library->entry(stayRow) : nullptr;
+            const QJsonObject stayStation = stayEntry && stayEntry->kind == CoverEntry::StationCover ? stayEntry->station : QJsonObject{};
+            menu->addAction(playerIcon(PlayerIcon::Close), "Remove saved station", this, [this, stationId, streamUrl, stayStation] {
                 QJsonObject body;
                 if (!stationId.isEmpty()) body["stationId"] = stationId;
                 if (!streamUrl.isEmpty()) body["url"] = streamUrl;
-                m_api->post("/api/library/radio/remove", body, [this](QJsonObject, QString error) {
+                m_api->post("/api/library/radio/remove", body, [this, stayStation](QJsonObject, QString error) {
                     if (!error.isEmpty()) { setMessage(error); return; }
-                    if (m_library->isRadioShelf()) browseRadio();
+                    if (m_library->isRadioShelf()) browseRadio(stayStation);
                 });
             });
         }
