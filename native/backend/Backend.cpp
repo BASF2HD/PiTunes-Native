@@ -629,9 +629,9 @@ QByteArray winHttpGet(QUrl current, int maxBytes, bool sameOriginRedirect, QStri
 }
 #endif
 
-#ifndef Q_OS_WIN
 std::atomic<bool> g_backendShuttingDown{false};
 
+#ifndef Q_OS_WIN
 QByteArray qtHttpGetBytes(QNetworkAccessManager &mgr, const QUrl &url, int maxBytes, QString &outError) {
     if (g_backendShuttingDown.load(std::memory_order_acquire)) {
         outError = "Cancelled.";
@@ -2042,9 +2042,7 @@ struct Backend::Data {
 
 Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool silentOutput)
     : QObject(parent), m_data(std::make_unique<Data>()) {
-#ifndef Q_OS_WIN
     g_backendShuttingDown.store(false, std::memory_order_release);
-#endif
     m_data->silent = silentOutput;
     QSettings preferences;
     if (!silentOutput) {
@@ -2150,9 +2148,7 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
 }
 
 Backend::~Backend() {
-#ifndef Q_OS_WIN
     g_backendShuttingDown.store(true, std::memory_order_release);
-#endif
     if (m_artWarmCancel) m_artWarmCancel->store(true, std::memory_order_release);
     if (m_radioEnrichCancel) m_radioEnrichCancel->store(true, std::memory_order_release);
     if (m_navSync) m_navSync->cancelled.store(true);
