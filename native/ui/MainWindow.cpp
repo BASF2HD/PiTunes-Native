@@ -511,9 +511,20 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     };
     auto *transport = centredRow(440, 7);
     m_flow->setTransportInset(footerHeight);
+    const auto stepRadio = [this](int delta) {
+        const int count = m_library->rowCount();
+        if (!m_library->isRadioShelf() || count <= 0) return false;
+        const int target = (m_flow->currentIndex() + delta + count) % count;
+        m_flow->select(target);
+        syncAlbumStrip();
+        showAlbum(target, true);
+        return true;
+    };
     auto *previous = iconButton(PlayerIcon::Previous, "Previous song", 32);
     previous->setObjectName("trackStep");
-    connect(previous, &QToolButton::clicked, this, [this] { command("/api/player/previous"); });
+    connect(previous, &QToolButton::clicked, this, [this, stepRadio] {
+        if (!stepRadio(-1)) command("/api/player/previous");
+    });
     transport->addWidget(previous);
     m_play = new RoundPlayButton(root);
     m_play->setFixedSize(34, 34);
@@ -530,7 +541,8 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     transport->addWidget(m_play);
     auto *next = iconButton(PlayerIcon::Next, "Next song", 32);
     next->setObjectName("trackStep");
-    connect(next, &QToolButton::clicked, this, [this] {
+    connect(next, &QToolButton::clicked, this, [this, stepRadio] {
+        if (stepRadio(1)) return;
         if (m_player.state == "stop" && m_player.queueLength == 0 && m_player.track.file.isEmpty())
             showAlbum(m_flow->currentIndex(), true);
         else command("/api/player/next");
