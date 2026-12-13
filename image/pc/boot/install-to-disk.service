@@ -2,13 +2,12 @@
 Description=PiTunes-Native Interactive Internal Disk Installer
 ConditionKernelCommandLine=pitunes.install=1
 ConditionPathExists=/etc/pitunes-pc-image
-Conflicts=lightdm.service getty@tty1.service
-After=local-fs.target systemd-udev-settle.service
+After=local-fs.target systemd-udev-settle.service systemd-user-sessions.service NetworkManager.service
 
 [Service]
-Type=oneshot
+Type=idle
 ExecStart=/usr/local/libexec/pitunes-pc/install-to-disk
-StandardInput=tty
+StandardInput=tty-force
 StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/tty1

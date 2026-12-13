@@ -13,6 +13,13 @@ mountpoint -q /boot/efi
 install -D -m 0755 "${here}/start-display.sh" /usr/local/libexec/pitunes-pc/start-display
 install -D -m 0755 "${here}/display-report.sh" /usr/local/libexec/pitunes-pc/display-report
 install -D -m 0644 "${here}/lightdm.conf" /etc/systemd/system/lightdm.service.d/pitunes-pc.conf
+install -d /etc/systemd/system/getty@tty1.service.d
+cat > /etc/systemd/system/getty@tty1.service.d/pitunes-pc.conf <<'EOF'
+[Unit]
+ConditionKernelCommandLine=!pitunes.install=1
+EOF
+install -d /etc/modprobe.d
+printf 'blacklist pcspkr\n' >/etc/modprobe.d/pitunes-no-pcspkr.conf
 install -D -m 0644 "${here}/display-report.service" /etc/systemd/system/pitunes-pc-display-report.service
 install -D -m 0644 "${here}/mount-music.service" /etc/systemd/system/pitunes-mount.service
 install -D -m 0755 "${here}/hardware-report.py" /usr/local/libexec/pitunes-pc/hardware-report
@@ -87,7 +94,7 @@ menuentry 'PiTunes (compatible graphics)' {
 }
 menuentry 'PiTunes (install to internal disk)' {
     search --no-floppy --fs-uuid --set=root ${uuid}
-    linux /vmlinuz root=UUID=${uuid} ro net.ifnames=0 pitunes.install=1
+    linux /vmlinuz root=UUID=${uuid} ro quiet loglevel=3 net.ifnames=0 pitunes.install=1
     initrd /initrd.img
 }
 EOF

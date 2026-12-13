@@ -1,5 +1,6 @@
 [Unit]
 Description=Mount the PiTunes music source
+ConditionKernelCommandLine=!pitunes.install=1
 After=local-fs.target
 
 [Service]

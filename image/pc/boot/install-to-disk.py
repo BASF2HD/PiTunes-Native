@@ -264,6 +264,12 @@ def main() -> int:
         print("ERROR: Refusing non-interactive execution. Interactive TTY required.", file=sys.stderr)
         return 1
 
+    # Silence kernel console logs and PC speaker bell before showing interactive prompt.
+    subprocess.run(["dmesg", "-n", "1"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["setterm", "--blength", "0"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    sys.stdout.write("\033[2J\033[H")
+    sys.stdout.flush()
+
     boot_mode = "UEFI" if Path("/sys/firmware/efi").is_dir() else "Legacy BIOS"
     live_disk = detect_live_boot_disk()
     candidates = eligible_target_disks(query_lsblk(), live_disk)

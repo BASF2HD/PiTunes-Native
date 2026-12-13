@@ -62,6 +62,18 @@ class DiskInstallerSafetyTest(unittest.TestCase):
         self.assertEqual(self.mod.partition_paths("/dev/nvme0n1"), ("/dev/nvme0n1p1", "/dev/nvme0n1p2"))
         self.assertEqual(self.mod.partition_paths("/dev/mmcblk0"), ("/dev/mmcblk0p1", "/dev/mmcblk0p2"))
 
+    def test_installer_systemd_unit_never_conflicts_out_normal_boot_display(self):
+        unit = (ROOT / "image" / "pc" / "boot" / "install-to-disk.service").read_text(encoding="utf-8")
+        lightdm = (ROOT / "image" / "pc" / "boot" / "lightdm.conf").read_text(encoding="utf-8")
+        mount_svc = (ROOT / "image" / "pc" / "boot" / "mount-music.service").read_text(encoding="utf-8")
+        configure = (ROOT / "image" / "pc" / "boot" / "configure.sh").read_text(encoding="utf-8")
+        # Conflicts= in a multi-user.target unit cancels LightDM/getty even when ConditionKernelCommandLine is false!
+        self.assertNotIn("Conflicts=", unit)
+        self.assertIn("ConditionKernelCommandLine=pitunes.install=1", unit)
+        self.assertIn("ConditionKernelCommandLine=!pitunes.install=1", lightdm)
+        self.assertIn("ConditionKernelCommandLine=!pitunes.install=1", mount_svc)
+        self.assertIn("blacklist pcspkr", configure)
+
 
 if __name__ == "__main__":
     unittest.main()
