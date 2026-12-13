@@ -189,6 +189,25 @@ protected:
     }
 };
 
+class RoundCloseButton : public QToolButton {
+public:
+    using QToolButton::QToolButton;
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF circle = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        const bool hot = underMouse() || hasFocus();
+        painter.setBrush(hot ? QColor(225, 232, 245, 49) : QColor(10, 12, 20, 94));
+        painter.setPen(QPen(QColor(225, 232, 245, 58), 1.0));
+        painter.drawEllipse(circle);
+        const QSize sz = iconSize();
+        const QRect iconRect((width() - sz.width()) / 2, (height() - sz.height()) / 2, sz.width(), sz.height());
+        icon().paint(&painter, iconRect, Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled);
+    }
+};
+
 class AlbumRailFrame : public QFrame {
 public:
     explicit AlbumRailFrame(QWidget *parent = nullptr) : QFrame(parent) {
@@ -569,9 +588,8 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     messagePopup->setStyleSheet(
         "QFrame#feedbackPopup { background: transparent; border: 0; }"
         "QLabel#feedbackText { background: transparent; color: #f4f5fa; font-size: 13px; }"
-        "QToolButton#closeFeedback { background: rgba(10,12,20,94);"
-        "border: 1px solid rgba(225,232,245,58); border-radius: 13px; }"
-        "QToolButton#closeFeedback:hover, QToolButton#closeFeedback:focus { background: rgba(225,232,245,49); }");
+        "QToolButton#closeFeedback, QToolButton#closeFeedback:hover, QToolButton#closeFeedback:focus {"
+        "background: transparent; border: 0; }");
     auto *messageLayout = new QHBoxLayout(messagePopup);
     messageLayout->setContentsMargins(16, 12, 10, 12);
     messageLayout->setSpacing(12);
@@ -579,7 +597,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     m_message->setObjectName("feedbackText");
     m_message->setWordWrap(true);
     m_message->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
-    auto *closeMessage = new QToolButton(messagePopup);
+    auto *closeMessage = new RoundCloseButton(messagePopup);
     closeMessage->setObjectName("closeFeedback");
     closeMessage->setAccessibleName("Close message");
     closeMessage->setToolTip("Close");
