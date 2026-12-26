@@ -1263,3 +1263,37 @@ search to match NaviGlassPlayer:
   2/2 (`native-contracts` 66/66 passed, 1 Cocoa-only skipped;
   `mac-navidrome-playback` passed); `build/release` CTest verified. Windows/Qt 6
   builds remain to be validated in GitHub Actions CI.
+
+## Dynamic OpenGL / OpenGL ES 2.0 GPU Cover Flow renderer (`GlShelf`)
+
+26 December 2026 (Europe/London). Replaced the `QPainter`-wrapped
+`QOpenGLWidget` fallback with a dedicated hardware-accelerated OpenGL 2.1 /
+OpenGL ES 2.0 GPU shader renderer for Linux (Raspberry Pi Zero 2 W / Pi 3 `vc4`,
+Pi 4 / Pi 5 `v3d`, PC Mesa DRI `i915`/`crocus`/`iris`/`radeonsi`/`nouveau`)
+and macOS:
+
+- Implemented `PiTunes::GlShelf` in `native/rendering/GlShelf.{h,cpp}`
+  mirroring Windows `D3dShelf`: perspective-correct GPU vertex/fragment shaders
+  compatible with both OpenGL ES 2.0 and desktop OpenGL 2.1 / 3.2 Core,
+  power-of-two mipmapped `GL_RGBA` textures with 1-px transparent feather
+  borders for smooth slanted edges, hardware Z-buffer depth testing, GPU-drawn
+  3-band cover reflections (zero CPU reflection generation via
+  `ArtworkCache::setGpuOnly(true)`), cached pixel-snapped caption overlay, and
+  hardware-adaptive LRU VRAM budgets (`16 MiB` on 512 MiB Pi Zero 2 W,
+  `24 MiB` on 1 GiB Atom/Pi 3, `32–96 MiB` on 2+ GiB desktops/Pi 4–5).
+- Hardened software renderer detection in `HardwareCapabilities.cpp`
+  (`llvmpipe`, `softpipe`, `swrast`, `SwiftShader`, `lavapipe`,
+  `Microsoft Basic Render`) so unsupported or software-only Linux/macOS setups
+  fall back cleanly to CPU `QPainter` with `setGpuOnly(false)`.
+- Added `libgles2` to `scripts/install-native-app.sh` explicit Linux runtime
+  packages alongside `libgl1-mesa-dri`, `libglx-mesa0`, and `libegl-mesa0`.
+- Added `glShelfDynamicHardwareBudgetAndLiveGpuRender` in
+  `tests/native/NativeTests.cpp` validating VRAM budgets, hardware-vs-software
+  GPU classification, and live OpenGL shader rendering.
+- Local validation (macOS arm64, Qt 5.15.19): `build/standalone` CTest passed
+  2/2 (`native-contracts` + `mac-navidrome-playback`), `build/release` CTest
+  passed 1/1, live Cocoa GPU test (`glShelfDynamicHardwareBudgetAndLiveGpuRender`)
+  passed with hardware depth buffer, and live `--demo --screenshot` visually
+  confirmed perspective-correct GPU side covers and reflections. Physical Pi
+  (`vc4`/`v3d`) and Intel Atom Linux GPU frame rates remain to be measured on
+  hardware.

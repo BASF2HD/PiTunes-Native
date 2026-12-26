@@ -3,6 +3,8 @@
 #ifdef Q_OS_WIN
 #include "rendering/D3dShelf.h"
 #include <windows.h>
+#else
+#include "rendering/GlShelf.h"
 #endif
 #include <QApplication>
 #include <QKeyEvent>
@@ -13,6 +15,7 @@
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QScreen>
+#include <QSurfaceFormat>
 #include <QTouchEvent>
 #include <QWheelEvent>
 #include <QWindow>
@@ -200,38 +203,47 @@ private:
 
 class GlViewport final : public QOpenGLWidget {
 public:
-    GlViewport(CoverFlowWidget *owner, std::function<void(QPainter &)> paintCb,
+    GlViewport(CoverFlowWidget *owner,
+               std::function<bool(QOpenGLContext *)> initCb,
+               std::function<void()> paintCb,
+               std::function<void()> releaseCb,
                std::function<void()> fallbackCb)
-        : QOpenGLWidget(owner), m_paint(std::move(paintCb)), m_fallback(std::move(fallbackCb)) {
+        : QOpenGLWidget(owner), m_init(std::move(initCb)), m_paint(std::move(paintCb)),
+          m_release(std::move(releaseCb)), m_fallback(std::move(fallbackCb)) {
         setAttribute(Qt::WA_TransparentForMouseEvents);
         setAttribute(Qt::WA_NoSystemBackground);
         setFocusPolicy(Qt::NoFocus);
         setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
+        QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+        fmt.setDepthBufferSize(24);
+        fmt.setSwapInterval(1);
+        setFormat(fmt);
+    }
+
+    ~GlViewport() override {
+        if (m_release && context()) {
+            makeCurrent();
+            m_release();
+            doneCurrent();
+        }
     }
 
 protected:
     void initializeGL() override {
         auto *ctx = QOpenGLContext::currentContext();
-#ifdef Q_OS_WIN
-        using GlGetStringFn = const unsigned char *(__stdcall *)(unsigned int);
-#else
-        using GlGetStringFn = const unsigned char *(*)(unsigned int);
-#endif
-        constexpr unsigned int kGlRenderer = 0x1F01u;
-        auto getString = ctx ? reinterpret_cast<GlGetStringFn>(ctx->getProcAddress("glGetString")) : nullptr;
-        const char *renderer = getString ? reinterpret_cast<const char *>(getString(kGlRenderer)) : nullptr;
-        if (isSoftwareGlRenderer(renderer)) {
-            QTimer::singleShot(0, this, [cb = m_fallback] { cb(); });
+        if (!ctx || (m_init && !m_init(ctx))) {
+            QTimer::singleShot(0, this, [cb = m_fallback] { if (cb) cb(); });
         }
     }
 
     void paintGL() override {
-        QPainter painter(this);
-        m_paint(painter);
+        if (m_paint) m_paint();
     }
 
 private:
-    std::function<void(QPainter &)> m_paint;
+    std::function<bool(QOpenGLContext *)> m_init;
+    std::function<void()> m_paint;
+    std::function<void()> m_release;
     std::function<void()> m_fallback;
 };
 }
@@ -251,6 +263,22 @@ struct CoverFlowWidget::Direct3dState {
     bool retryEx = true;
     bool failed = false;
 };
+#else
+struct CoverFlowWidget::OpenGlState {
+    GlShelf renderer;
+    GlShelf::Counters counters;
+    QCache<QString, QImage> placeholders{8 * 1024 * 1024};
+    QImage caption;
+    QStringList text;
+    QRect captionArea;
+    std::array<int, 3> fonts{};
+    qreal dpr = 0;
+    QImage emptyOverlay;
+    QString emptyText;
+    QSize emptySize;
+    qreal emptyDpr = 0;
+    bool failed = false;
+};
 #endif
 
 CoverFlowWidget::~CoverFlowWidget() = default;
@@ -259,6 +287,8 @@ QJsonObject CoverFlowWidget::renderingCapabilities() const {
     QJsonObject report = m_graphicsProbe;
 #ifdef Q_OS_WIN
     if (m_direct3d) report = m_direct3d->renderer.capabilities;
+#else
+    if (m_openGl && !m_openGl->renderer.capabilities.isEmpty()) report = m_openGl->renderer.capabilities;
 #endif
     report["stageLogicalWidth"] = width();
     report["stageLogicalHeight"] = height();
@@ -279,6 +309,20 @@ QString CoverFlowWidget::renderingDescription() const {
             .arg(gpu.counters.textureBytes / 1048576., 0, 'f', 1).arg(gpu.counters.draws)
             .arg(gpu.renderer.failure.isEmpty() ? QString() : "\nFallback " + gpu.renderer.failure);
     }
+#else
+    if (m_openGl && m_glViewport && !m_openGl->failed) {
+        const auto &gpu = *m_openGl;
+        const QString backendLabel = gpu.renderer.backend.isEmpty()
+            ? m_graphicsProbe.value("backend").toString("OpenGL GPU")
+            : gpu.renderer.backend;
+        const QString adapterLabel = gpu.renderer.adapter.isEmpty()
+            ? m_graphicsProbe.value("adapter").toString()
+            : gpu.renderer.adapter;
+        return QString("%1\n%2\nTextures %3 MiB · draws %4%5")
+            .arg(backendLabel, adapterLabel)
+            .arg(gpu.counters.textureBytes / 1048576., 0, 'f', 1).arg(gpu.counters.draws)
+            .arg(gpu.renderer.failure.isEmpty() ? QString() : "\nFallback " + gpu.renderer.failure);
+    }
 #endif
     return QString("%1\n%2%3").arg(m_glViewport ? QString("Qt OpenGL viewport") : QString("QPainter"),
         m_graphicsProbe.value("adapter").toString(),
@@ -293,14 +337,22 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
     setAttribute(Qt::WA_OpaquePaintEvent);
     setMinimumSize(240, 150); setAccessibleName("Album CoverFlow");
     m_graphicsProbe = systemCapabilities();
+#ifndef Q_OS_WIN
     if (shouldTryGpuViewport(m_graphicsProbe)) {
+        m_openGl = std::make_unique<OpenGlState>();
+        m_artwork->setGpuOnly(true);
         m_glViewport = new GlViewport(
             this,
-            [this](QPainter &painter) { paintScene(painter); },
+            [this](QOpenGLContext *ctx) {
+                return m_openGl && m_openGl->renderer.initialize(ctx, m_graphicsProbe);
+            },
+            [this] { paintOpenGl(); },
+            [this] { if (m_openGl) m_openGl->renderer.release(); },
             [this] { disableGpuViewport(); });
         m_glViewport->setGeometry(rect());
         m_glViewport->lower();
     }
+#endif
 #ifdef Q_OS_WIN
     if (QGuiApplication::platformName() == "windows" && !qEnvironmentVariableIsSet("PITUNES_SOFTWARE_RENDER")) {
         m_direct3d = std::make_unique<Direct3dState>();
@@ -633,6 +685,10 @@ void CoverFlowWidget::requestRepaint() {
 
 void CoverFlowWidget::disableGpuViewport() {
     if (!m_glViewport) return;
+#ifndef Q_OS_WIN
+    if (m_openGl) m_openGl->failed = true;
+    m_artwork->setGpuOnly(false);
+#endif
     m_glViewport->hide();
     m_glViewport->deleteLater();
     m_glViewport = nullptr;
@@ -843,6 +899,164 @@ void CoverFlowWidget::paintCaption(QPainter &painter) {
         lineTop += lineHeight;
     }
 }
+
+#ifndef Q_OS_WIN
+void CoverFlowWidget::paintOpenGl() {
+    if (!m_glViewport || !m_openGl || m_openGl->failed) return;
+    auto &gpu = *m_openGl;
+    if (!gpu.renderer.ready()) {
+        QTimer::singleShot(0, this, [this] { disableGpuViewport(); });
+        return;
+    }
+    ++m_paints;
+    QElapsedTimer drawTime;
+    if (m_sampleFrames && m_framePending) drawTime.start();
+
+    const qreal dpr = devicePixelRatioF();
+    const QSize pixels(qMax(1, qRound(width() * dpr)), qMax(1, qRound(height() * dpr)));
+    QVector<GlShelf::Card> cards;
+    QVector<QImage> images;
+
+    if (m_model->rowCount() == 0) {
+        m_hits.clear();
+        const QString msg = m_model->loading()
+            ? QString("Loading library…")
+            : QString("No albums · choose a source in Settings");
+        if (gpu.emptyText != msg || gpu.emptySize != size() || gpu.emptyDpr != dpr) {
+            gpu.emptyText = msg;
+            gpu.emptySize = size();
+            gpu.emptyDpr = dpr;
+            gpu.emptyOverlay = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+            gpu.emptyOverlay.setDevicePixelRatio(dpr);
+            gpu.emptyOverlay.fill(Qt::transparent);
+            QPainter p(&gpu.emptyOverlay);
+            p.setRenderHint(QPainter::TextAntialiasing);
+            p.setPen(QColor("#a8a8b4"));
+            p.drawText(rect(), Qt::AlignCenter, msg);
+        }
+        if (!gpu.emptyOverlay.isNull()) {
+            const QRectF target(0, 0, pixels.width(), pixels.height());
+            QPolygonF quad(QVector<QPointF>{target.topLeft(), target.topRight(), target.bottomRight(), target.bottomLeft()});
+            cards.append({images.size(), quad, {}, true});
+            images.append(gpu.emptyOverlay);
+        }
+        if (!gpu.renderer.draw(pixels, cards, images, gpu.counters)) {
+            QTimer::singleShot(0, this, [this] { disableGpuViewport(); });
+            return;
+        }
+        scheduleNextFrame();
+        return;
+    }
+
+    QSet<int> rows;
+    const auto range = visibleRows(m_visualPosition);
+    for (int row = range.first; row <= range.second; ++row) rows.insert(row);
+    for (auto it = m_poses.cbegin(); it != m_poses.cend(); ++it) rows.insert(it.key());
+    struct OrderedRow {
+        int row;
+        CoverPose pose;
+        double edgeFade;
+    };
+    QVector<OrderedRow> ordered;
+    ordered.reserve(rows.size());
+    const int stackSlots = sideSlots();
+    for (int row : rows) {
+        const auto pose = poseAt(row);
+        const double edgeFade = coverEdgeFade(pose.x, stackSlots);
+        if (edgeFade <= 0.001) continue;
+        ordered.append({row, pose, edgeFade});
+    }
+    const bool hasDepth = gpu.renderer.capabilities.value("depthBuffer").toBool();
+    const double centerDepth = poseAt(m_target).depth;
+    std::sort(ordered.begin(), ordered.end(), [this, hasDepth, centerDepth](const OrderedRow &a, const OrderedRow &b) {
+        return hasDepth
+            ? coverDrawsOutsideIn(a.row, a.pose, b.row, b.pose)
+            : coverDrawsBehind(a.row, a.pose, b.row, b.pose, m_target, centerDepth);
+    });
+
+    m_hits.clear();
+    QTransform scale;
+    scale.scale(dpr, dpr);
+    for (const auto &entry : ordered) {
+        const int row = entry.row;
+        const auto *album = m_model->album(row);
+        if (!album) continue;
+        auto quads = projectCover(entry.pose, coverSize(), {width() * 0.5, coverTop()});
+        if (!quads.face.boundingRect().intersects(QRectF(rect())) &&
+            !quads.reflection.boundingRect().intersects(QRectF(rect()))) continue;
+        m_hits.append({row, quads.face});
+
+        const auto *art = m_artwork->find(album->artUrl);
+        QImage image;
+        if (art && !art->cover.isNull()) image = art->cover;
+        else if (const auto *preview = m_artwork->findPreview(album->artUrl)) image = preview->cover;
+        else {
+            const auto key = album->artUrl + album->title;
+            if (const auto *cached = gpu.placeholders.object(key)) image = *cached;
+            else {
+                QImage placeholder(320, 320, QImage::Format_RGB32);
+                placeholder.fill(QColor::fromHsv((row * 37 + 210) % 360, 65, 42));
+                QPainter text(&placeholder);
+                text.setPen(Qt::white);
+                text.drawText(placeholder.rect().adjusted(8, 8, -8, -8),
+                              Qt::AlignCenter | Qt::TextWordWrap, album->title);
+                text.end();
+                image = placeholder;
+                gpu.placeholders.insert(key, new QImage(placeholder), int(placeholder.sizeInBytes()));
+            }
+        }
+        if (art && m_startup.firstPaintMs < 0 && row == qRound(m_visualPosition)) {
+            m_startup.firstPaintMs = m_startupClock.elapsed();
+            if (art->requestedAtMs >= m_startupClock.msecsSinceReference())
+                m_startup.artworkRequestMs = art->requestedAtMs - m_startupClock.msecsSinceReference();
+            m_startup.transferMs = art->transferMs;
+            m_startup.decodeMs = art->decodeMs;
+        }
+        const bool depthTest = coverDepthMode(entry.pose.x) == CoverDepthMode::Less;
+        cards.append({images.size(), scale.map(quads.face), scale.map(quads.reflection), false,
+                      float(entry.edgeFade), depthTest, float(quads.leftNdcZ), float(quads.rightNdcZ)});
+        images.append(image);
+    }
+
+    const auto area = captionRect();
+    if (!area.isEmpty() && !m_caption.isEmpty()) {
+        if (gpu.text != m_caption || gpu.fonts != m_captionPixels || gpu.captionArea != area || gpu.dpr != dpr) {
+            gpu.text = m_caption;
+            gpu.fonts = m_captionPixels;
+            gpu.captionArea = area;
+            gpu.dpr = dpr;
+            gpu.caption = QImage(qMax(1, qRound(area.width() * dpr)),
+                                 qMax(1, qRound(area.height() * dpr)),
+                                 QImage::Format_ARGB32_Premultiplied);
+            gpu.caption.setDevicePixelRatio(dpr);
+            gpu.caption.fill(Qt::transparent);
+            QPainter caption(&gpu.caption);
+            caption.setRenderHint(QPainter::TextAntialiasing);
+            caption.translate(-area.topLeft());
+            paintCaption(caption);
+        }
+        if (!gpu.caption.isNull()) {
+            const QRectF target(area.x() * dpr, area.y() * dpr, area.width() * dpr, area.height() * dpr);
+            QPolygonF quad(QVector<QPointF>{target.topLeft(), target.topRight(), target.bottomRight(), target.bottomLeft()});
+            cards.append({images.size(), quad, {}, true});
+            images.append(gpu.caption);
+        }
+    }
+
+    if (!gpu.renderer.draw(pixels, cards, images, gpu.counters)) {
+        QTimer::singleShot(0, this, [this] { disableGpuViewport(); });
+        return;
+    }
+
+    if (drawTime.isValid()) {
+        const auto ns = drawTime.nsecsElapsed();
+        ++m_frames.count;
+        m_frames.totalNs += ns;
+        m_frames.peakNs = qMax(m_frames.peakNs, ns);
+    }
+    scheduleNextFrame();
+}
+#endif
 
 #ifdef Q_OS_WIN
 void CoverFlowWidget::paintDirect3d() {

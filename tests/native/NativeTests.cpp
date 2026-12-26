@@ -1,6 +1,9 @@
 #include "audio/Equalizer.h"
 #include "models/Domain.h"
 #include "rendering/HardwareCapabilities.h"
+#ifndef Q_OS_WIN
+#include "rendering/GlShelf.h"
+#endif
 #ifdef PITUNES_LOCAL_BACKEND
 #include "backend/Backend.h"
 #include <QDataStream>
@@ -2795,6 +2798,46 @@ private slots:
         QCOMPARE(list->count(), 1);
         QVERIFY(list->item(0)->text().contains("Brama Devan"));
         QVERIFY(meta->text().contains("1 result"));
+#endif
+    }
+
+    void glShelfDynamicHardwareBudgetAndLiveGpuRender() {
+#ifndef Q_OS_WIN
+        // 1. Hardware-adaptive GPU texture VRAM budgets (512 MiB Pi Zero 2 W -> 1 GiB Atom/Pi 3 -> 4+ GiB Pi 4/5/PC)
+        constexpr double kMiB = 1024.0 * 1024.0;
+        QCOMPARE(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 512.0 * kMiB}}), 16ll * 1024 * 1024);
+        QCOMPARE(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 1024.0 * kMiB}}), 24ll * 1024 * 1024);
+        QVERIFY(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 4096.0 * kMiB}, {"availableMemoryBytes", 3072.0 * kMiB}}) >= 32ll * 1024 * 1024);
+        QVERIFY(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 16384.0 * kMiB}, {"availableMemoryBytes", 12288.0 * kMiB}}) <= 96ll * 1024 * 1024);
+
+        // 2. Software vs real hardware GPU classification (Pi Zero 2 W VC4, Pi 4/5 V3D, Intel Atom, QEMU virgl, Apple)
+        QVERIFY(isSoftwareGraphicsRenderer("llvmpipe (LLVM 15.0.6, 128 bits)"));
+        QVERIFY(isSoftwareGraphicsRenderer("softpipe"));
+        QVERIFY(isSoftwareGraphicsRenderer("SwiftShader"));
+        QVERIFY(isSoftwareGraphicsRenderer("Microsoft Basic Render Driver"));
+        QVERIFY(!isSoftwareGraphicsRenderer("VC4 V3D 2.1"));
+        QVERIFY(!isSoftwareGraphicsRenderer("V3D 4.2"));
+        QVERIFY(!isSoftwareGraphicsRenderer("V3D 7.1.7"));
+        QVERIFY(!isSoftwareGraphicsRenderer("Mesa DRI Intel(R) 945GME"));
+        QVERIFY(!isSoftwareGraphicsRenderer("Mesa Intel(R) HD Graphics 4000"));
+        QVERIFY(!isSoftwareGraphicsRenderer("virgl (Apple M4)"));
+
+        // 3. Live GPU shader initialization and rendering on real Cocoa/X11 hardware GPU
+        if (QGuiApplication::platformName() != "offscreen" && QGuiApplication::platformName() != "minimal") {
+            MainWindow window(QUrl("http://127.0.0.1:8080"), true);
+            window.resize(1024, 600);
+            window.show();
+            QTest::qWait(250);
+            const auto caps = window.coverFlow()->renderingCapabilities();
+            const QString desc = window.coverFlow()->renderingDescription();
+            QVERIFY2(caps.value("initialised").toBool(), qPrintable("Expected GlShelf GPU init, got: " + desc));
+            QVERIFY2(desc.contains("OpenGL") && desc.contains("draws "), qPrintable("Unexpected GPU desc: " + desc));
+            QVERIFY(caps.value("depthBuffer").toBool());
+            // Advance Cover Flow and confirm smooth GPU repainting without fallback
+            window.coverFlow()->select(3, true);
+            QTest::qWait(350);
+            QVERIFY(window.coverFlow()->renderingCapabilities().value("initialised").toBool());
+        }
 #endif
     }
 };

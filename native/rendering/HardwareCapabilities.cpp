@@ -15,7 +15,9 @@ namespace PiTunes {
 bool isSoftwareGraphicsRenderer(const QString &renderer) {
     const auto name = renderer.toLower();
     return name.isEmpty() || name.contains("llvmpipe") || name.contains("softpipe") ||
-        name.contains("swrast") || name.contains("gdi generic") || name.contains("software rasterizer");
+        name.contains("swrast") || name.contains("swiftshader") || name.contains("lavapipe") ||
+        name.contains("gdi generic") || name.contains("software rasterizer") ||
+        name.contains("microsoft basic render");
 }
 
 int recommendedArtworkTierPx(const QJsonObject &capabilities, bool hardwareGpu) {

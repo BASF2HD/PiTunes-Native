@@ -97,6 +97,10 @@ private:
     QWidget *m_d3dViewport = nullptr;
     struct Direct3dState;
     std::unique_ptr<Direct3dState> m_direct3d;
+#else
+    void paintOpenGl();
+    struct OpenGlState;
+    std::unique_ptr<OpenGlState> m_openGl;
 #endif
     int screenMaxFps() const;
     void scheduleNextFrame();
