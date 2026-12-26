@@ -2822,7 +2822,7 @@ private slots:
         QVERIFY(!isSoftwareGraphicsRenderer("Mesa Intel(R) HD Graphics 4000"));
         QVERIFY(!isSoftwareGraphicsRenderer("virgl (Apple M4)"));
 
-        // 3. Live GPU shader initialization and rendering on real Cocoa/X11 hardware GPU
+        // 3. Live GPU shader initialization (or clean software fallback under headless Xvfb/llvmpipe)
         if (QGuiApplication::platformName() != "offscreen" && QGuiApplication::platformName() != "minimal") {
             MainWindow window(QUrl("http://127.0.0.1:8080"), true);
             window.resize(1024, 600);
@@ -2830,13 +2830,17 @@ private slots:
             QTest::qWait(250);
             const auto caps = window.coverFlow()->renderingCapabilities();
             const QString desc = window.coverFlow()->renderingDescription();
-            QVERIFY2(caps.value("initialised").toBool(), qPrintable("Expected GlShelf GPU init, got: " + desc));
-            QVERIFY2(desc.contains("OpenGL") && desc.contains("draws "), qPrintable("Unexpected GPU desc: " + desc));
-            QVERIFY(caps.value("depthBuffer").toBool());
-            // Advance Cover Flow and confirm smooth GPU repainting without fallback
-            window.coverFlow()->select(3, true);
-            QTest::qWait(350);
-            QVERIFY(window.coverFlow()->renderingCapabilities().value("initialised").toBool());
+            if (caps.value("softwareRenderer").toBool()) {
+                QCOMPARE(caps.value("initialised").toBool(), false);
+                QCOMPARE(caps.value("backend").toString(), QString("QPainter"));
+            } else {
+                QVERIFY2(caps.value("initialised").toBool(), qPrintable("Expected GlShelf GPU init, got: " + desc));
+                QVERIFY2(desc.contains("OpenGL") && desc.contains("draws "), qPrintable("Unexpected GPU desc: " + desc));
+                QVERIFY(caps.value("depthBuffer").toBool());
+                window.coverFlow()->select(3, true);
+                QTest::qWait(350);
+                QVERIFY(window.coverFlow()->renderingCapabilities().value("initialised").toBool());
+            }
         }
 #endif
     }

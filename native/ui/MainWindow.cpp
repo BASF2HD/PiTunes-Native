@@ -1160,19 +1160,19 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         eqLayout->setContentsMargins(0, 0, 6, 0);
         eqLayout->setSpacing(6);
 
-        auto *eqOpen = new QToolButton(eqRow);
+        auto *eqOpen = new QPushButton(eqRow);
         eqOpen->setObjectName("eqMenuOpenButton");
-        eqOpen->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         eqOpen->setIcon(playerIcon(PlayerIcon::Equalizer));
         eqOpen->setIconSize(QSize(15, 15));
-        eqOpen->setText("Equalizer");
+        eqOpen->setText(" Equalizer");
+        eqOpen->setFlat(true);
         eqOpen->setCursor(Qt::PointingHandCursor);
         eqOpen->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         eqOpen->setStyleSheet(
-            "QToolButton#eqMenuOpenButton { background: transparent; color: #f0f2fa; border: 0; border-radius: 4px;"
-            "padding: 4px 8px 4px 6px; font-size: 12px; text-align: left; }"
-            "QToolButton#eqMenuOpenButton:hover, QToolButton#eqMenuOpenButton:focus { background: rgba(206,219,248,46); }");
-        connect(eqOpen, &QToolButton::clicked, this, [settings, openSettings] {
+            "QPushButton#eqMenuOpenButton { background: transparent; color: #f0f2fa; border: 0; border-radius: 4px;"
+            "padding: 4px 8px 4px 4px; font-size: 12px; text-align: left; }"
+            "QPushButton#eqMenuOpenButton:hover, QPushButton#eqMenuOpenButton:focus { background: rgba(206,219,248,46); }");
+        connect(eqOpen, &QPushButton::clicked, this, [settings, openSettings] {
             settings->close();
             openSettings("Equalizer");
         });
