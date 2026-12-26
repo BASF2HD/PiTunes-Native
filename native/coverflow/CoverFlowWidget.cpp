@@ -937,7 +937,7 @@ void CoverFlowWidget::paintOpenGl() {
         if (!gpu.emptyOverlay.isNull()) {
             const QRectF target(0, 0, pixels.width(), pixels.height());
             QPolygonF quad(QVector<QPointF>{target.topLeft(), target.topRight(), target.bottomRight(), target.bottomLeft()});
-            cards.append({images.size(), quad, {}, true});
+            cards.append({int(images.size()), quad, {}, true});
             images.append(gpu.emptyOverlay);
         }
         if (!gpu.renderer.draw(pixels, cards, images, gpu.counters)) {
@@ -1013,7 +1013,7 @@ void CoverFlowWidget::paintOpenGl() {
             m_startup.decodeMs = art->decodeMs;
         }
         const bool depthTest = coverDepthMode(entry.pose.x) == CoverDepthMode::Less;
-        cards.append({images.size(), scale.map(quads.face), scale.map(quads.reflection), false,
+        cards.append({int(images.size()), scale.map(quads.face), scale.map(quads.reflection), false,
                       float(entry.edgeFade), depthTest, float(quads.leftNdcZ), float(quads.rightNdcZ)});
         images.append(image);
     }
@@ -1038,7 +1038,7 @@ void CoverFlowWidget::paintOpenGl() {
         if (!gpu.caption.isNull()) {
             const QRectF target(area.x() * dpr, area.y() * dpr, area.width() * dpr, area.height() * dpr);
             QPolygonF quad(QVector<QPointF>{target.topLeft(), target.topRight(), target.bottomRight(), target.bottomLeft()});
-            cards.append({images.size(), quad, {}, true});
+            cards.append({int(images.size()), quad, {}, true});
             images.append(gpu.caption);
         }
     }
@@ -1145,7 +1145,7 @@ void CoverFlowWidget::paintDirect3d() {
         QTransform scale;
         scale.scale(dpr, dpr);
         const bool depthTest = coverDepthMode(entry.pose.x) == CoverDepthMode::Less;
-        cards.append({images.size(), scale.map(quads.face), scale.map(quads.reflection), false,
+        cards.append({int(images.size()), scale.map(quads.face), scale.map(quads.reflection), false,
                       float(entry.edgeFade), depthTest, float(quads.leftNdcZ), float(quads.rightNdcZ)});
         images.append(image);
     }
