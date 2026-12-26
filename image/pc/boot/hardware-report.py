@@ -300,7 +300,7 @@ def configure_bcm4312(pci=Path("/sys/bus/pci"), firmware=Path("/lib/firmware/b43
     devices = bcm4312_devices(pci)
     if not devices:
         return True
-    wl = run("modinfo", "-n", "wl")
+    wl = run("modinfo", "-n", "wl").strip()
     usable = True
     for device in devices:
         original = (device / "driver").resolve().name if (device / "driver").is_symlink() else ""
@@ -328,10 +328,15 @@ def configure_bcm4312(pci=Path("/sys/bus/pci"), firmware=Path("/lib/firmware/b43
                 override.write_text("wl\n")
                 if original and original != "wl":
                     bind(original, "unbind")
+                # Unload open-source SSB/b43 drivers before loading Broadcom STA wl
+                # so wl can register its PCI driver without SSB bridge conflicts.
+                for conflicting in ("b43", "bcma", "ssb"):
+                    subprocess.run(["modprobe", "-r", conflicting], check=False, capture_output=True, timeout=5)
                 if load_module("wl"):
                     if driver() != "wl":
                         bind("wl", "bind")
                     if wifi_ready():
+                        subprocess.run(["rfkill", "unblock", "wifi"], check=False, capture_output=True, timeout=3)
                         print("BCM4312 activated with wl.", flush=True)
                         continue
             except OSError as error:
@@ -394,14 +399,14 @@ def install_wl(source, modules, release):
         staged = Path(temporary) / "wl.ko"
         staged.write_bytes(payload)
         staged.chmod(0o644)
-        if (run("modinfo", "-F", "name", str(staged)) != "wl"
-                or run("modinfo", "-F", "vermagic", str(staged)).split(maxsplit=1)[:1] != [release]
-                or not any(alias.startswith("pci:") and
-                           fnmatchcase("pci:v000014e4d00004315sv00000000sd00000000bc02sc80i00", alias.lower())
+        if (run("modinfo", "-F", "name", str(staged)).strip() != "wl"
+                or run("modinfo", "-F", "vermagic", str(staged)).strip().split(maxsplit=1)[:1] != [release]
+                or not any(alias.strip().startswith("pci:") and
+                           fnmatchcase("pci:v000014e4d00004315sv00000000sd00000000bc02sc80i00", alias.strip().lower())
                            for alias in run("modinfo", "-F", "alias", str(staged)).splitlines())):
             raise RuntimeError("wl is missing the running kernel ABI or the BCM4312 PCI alias.")
         target = modules / "updates" / "pitunes" / "wl.ko"
-        local = run("modinfo", "-k", release, "-n", "wl")
+        local = run("modinfo", "-k", release, "-n", "wl").strip()
         if local and Path(local) != target:
             raise RuntimeError("Another wl module is already installed. The existing driver was kept.")
         target.parent.mkdir(parents=True, exist_ok=True)

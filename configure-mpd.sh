@@ -89,6 +89,7 @@ case "${MODE}" in
     if [ -n "${MIXER_CONTROL}" ]; then
       sed -i "/mixer_type/a\\        mixer_device    \"hw:CARD=${card}\"\n        mixer_control   \"${MIXER_CONTROL}\"" "${config}"
     fi
+    rm -f /etc/asound.conf
     ;;
   auto)
     rm -f /etc/asound.conf
@@ -129,6 +130,43 @@ EOF
     exit 1
     ;;
 esac
+
+if find /usr/lib /lib -name 'libasound_module_pcm_equal.so' 2>/dev/null | grep -q .; then
+  install -d -m 2775 -o pitunes -g audio /var/lib/pitunes 2>/dev/null || install -d -m 2775 /var/lib/pitunes
+  EQ_SLAVE="default"
+  EQ_AUTO_MARKER=""
+  if [ "${MODE}" = "pc-alsa" ]; then
+    EQ_SLAVE="${ALSA_DEVICE}"
+    if [ "${ALSA_DEVICE}" = "default" ]; then
+      EQ_AUTO_MARKER="    # PiTunes automatic equal slave"
+    fi
+  fi
+  {
+    printf '\n# PiTunes 10-band graphic equalizer (CAPS Eq10X2, disabled by default)\n'
+    printf 'ctl.pitunes_equal {\n    type equal\n    controls "/var/lib/pitunes/alsaequal.bin"\n}\n'
+    printf 'pcm.pitunes_equal {\n    type equal\n'
+    [ -n "${EQ_AUTO_MARKER}" ] && printf '%s\n' "${EQ_AUTO_MARKER}"
+    printf '    slave.pcm "%s"\n    controls "/var/lib/pitunes/alsaequal.bin"\n}\n' "${EQ_SLAVE}"
+    printf 'pcm.pitunes_eq_out {\n    type plug\n    slave.pcm "pitunes_equal"\n}\n'
+  } >>/etc/asound.conf
+  if command -v amixer >/dev/null 2>&1; then
+    amixer -q -D pitunes_equal scontrols >/dev/null 2>&1 || true
+    if [ -f /var/lib/pitunes/alsaequal.bin ]; then
+      chown pitunes:audio /var/lib/pitunes/alsaequal.bin 2>/dev/null || true
+      chmod 0664 /var/lib/pitunes/alsaequal.bin 2>/dev/null || true
+    fi
+  fi
+  cat >>"${config}" <<'EOF'
+
+audio_output {
+        type            "alsa"
+        name            "PiTunes Equalizer"
+        device          "pitunes_eq_out"
+        mixer_type      "software"
+        enabled         "no"
+}
+EOF
+fi
 
 if [[ "${MODE}" = pc-alsa && "${PITUNES_IMAGE_BUILD:-0}" != 1 ]] && [ -f /etc/mpd.conf ]; then
   previous="$(mktemp /etc/.pitunes-mpd-previous.XXXXXX)"

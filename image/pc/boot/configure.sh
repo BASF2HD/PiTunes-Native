@@ -42,6 +42,16 @@ if [[ "$(cat /etc/pitunes-pc-image)" = i386 ]]; then
   install -D -m 0644 "${here}/bcm4312-wl.service" /etc/systemd/system/pitunes-bcm4312-wl.service
   install -D -m 0644 "${here}/bcm4312-import.service" /etc/systemd/system/pitunes-bcm4312-import.service
   systemctl enable pitunes-bcm4312-wl.service
+  install -d /etc/X11/xorg.conf.d
+  cat > /etc/X11/xorg.conf.d/20-pitunes-intel.conf <<'EOF'
+Section "OutputClass"
+    Identifier "PiTunes Intel TearFree"
+    MatchDriver "i915"
+    Driver "intel"
+    Option "TearFree" "true"
+    Option "DRI" "2"
+EndSection
+EOF
 fi
 
 install -d /etc/X11/xorg.conf.d

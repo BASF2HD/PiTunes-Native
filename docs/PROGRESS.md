@@ -1349,3 +1349,30 @@ intermittently. Re-enabled `GlShelf` for `i915 (chipset: 945GME)` with
 - Added `Option "DisableWhileTyping" "false"` and `Option "TappingDrag" "on"`
   to `/etc/X11/xorg.conf.d/90-pitunes-touchpad.conf` to prevent `libinput` from
   pausing touchpad input after keystrokes.
+
+### Physical Atom N280 GPU verification (`522d74d`), swap pacing, TearFree, BCM4312 `wl` fix, and Linux 10-band EQ
+
+26 December 2026 (Europe/London). Physical Intel Atom N280 test of `522d74d`
+confirmed hardware `OpenGL GPU` rendering on `i915 (chipset: 945GME)` with
+`avg 2.87 ms` / `peak 7.24 ms` draw time (down from `50.28 ms` on `QPainter`)
+and `21.9%` total CPU (down from `52.2%`), while identifying three concrete
+issues now fixed:
+
+- **60 FPS frame pacing & Intel `TearFree`:** Connected `QOpenGLWidget::frameSwapped`
+  to `CoverFlowWidget::scheduleNextFrame()` instead of scheduling mid-`paintGL()`
+  (which previously doubled the frame interval to ~35.9 FPS despite `2.87 ms`
+  draw times), and added `/etc/X11/xorg.conf.d/20-pitunes-intel.conf`
+  (`OutputClass`, `MatchDriver "i915"`, `Option "TearFree" "true"`) on `i386`
+  to eliminate horizontal tearing ("wavy covers") during scrolling.
+- **Broadcom BCM4312 `INSTALL-WL` bug fix:** Fixed missing `.strip()` calls on
+  `modinfo` output in `image/pc/boot/hardware-report.py` (`install_wl()` and
+  `configure_bcm4312()`, where `"wl\n" != "wl"` rejected valid `wl.ko` imports),
+  unloaded conflicting `b43`/`bcma`/`ssb` modules before `modprobe wl`, and
+  unblocked `rfkill` Wi-Fi on activation.
+- **Linux appliance 10-band graphic Equalizer:** Installed `libasound2-plugin-equal`
+  + `caps` (`Eq10X2`) in `install.sh`, configured `pitunes_equal` in
+  `configure-mpd.sh` + `backend/pc_audio_boot.py` alongside a bit-direct
+  `ALSA default` primary output, and implemented `backend/equalizer.py` wired
+  to `/api/audio/equalizer` (switching MPD outputs via `disableoutput`/`enableoutput`
+  without restarting MPD, applying real-time 10-band + preamp adjustments via
+  `amixer -D pitunes_equal`, and persisting custom presets in `/etc/pitunes/equalizer.json`).

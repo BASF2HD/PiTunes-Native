@@ -361,6 +361,7 @@ CoverFlowWidget::CoverFlowWidget(LibraryModel *model, ArtworkCache *artwork, QWi
             [this] { paintOpenGl(); },
             [this] { if (m_openGl) m_openGl->renderer.release(); },
             [this] { disableGpuViewport(); });
+        connect(m_glViewport, &QOpenGLWidget::frameSwapped, this, [this] { scheduleNextFrame(); });
         m_glViewport->setGeometry(rect());
         m_glViewport->lower();
     }
@@ -956,7 +957,6 @@ void CoverFlowWidget::paintOpenGl() {
             QTimer::singleShot(0, this, [this] { disableGpuViewport(); });
             return;
         }
-        scheduleNextFrame();
         return;
     }
 
@@ -1066,7 +1066,6 @@ void CoverFlowWidget::paintOpenGl() {
         m_frames.totalNs += ns;
         m_frames.peakNs = qMax(m_frames.peakNs, ns);
     }
-    scheduleNextFrame();
 }
 #endif
 

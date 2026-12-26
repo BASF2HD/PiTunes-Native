@@ -55,8 +55,10 @@ install -d -m 0755 "${INSTALL_DIR}"
 install -d -m 0755 "${CONFIG_DIR}"
 install -d -m 0755 "${CACHE_DIR}/art"
 install -d -m 0775 -o mpd -g audio /mnt/music
+install -d -m 2775 -o "${SERVICE_USER}" -g audio /var/lib/pitunes
 install -d -m 0775 -o mpd -g audio /var/lib/pitunes/music
 install -d -m 0755 /var/lib/mpd/playlists
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libasound2-plugin-equal caps || true
 
 echo "Copying application files..."
 cp -a "${SCRIPT_DIR}/backend" "${INSTALL_DIR}/"

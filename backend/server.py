@@ -88,6 +88,10 @@ except ImportError:
     audio_devices_payload = None  # type: ignore
     normalize_route = None  # type: ignore
 try:
+    from equalizer import apply_startup_equalizer, get_equalizer_payload, update_equalizer
+except ImportError:
+    apply_startup_equalizer = get_equalizer_payload = update_equalizer = None  # type: ignore
+try:
     from playback import clear_continuous_playback, next_track_or_album, play_queue_fast, start_mpd_idle_watcher
 except ImportError:
     clear_continuous_playback = None  # type: ignore
@@ -2283,17 +2287,20 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/audio/devices":
                 self.send_json(compat_audio_devices())
             elif parsed.path == "/api/audio/equalizer":
-                self.send_json({
-                    "ok": True,
-                    "supported": False,
-                    "platform": "appliance",
-                    "enabled": False,
-                    "preamp": 0.0,
-                    "bands": [0.0] * 10,
-                    "presetId": "flat",
-                    "custom": [],
-                    "message": "Real-time equalizer is available in the standalone desktop player; Linux MPD/ALSA hardware output stays bit-direct.",
-                })
+                if get_equalizer_payload:
+                    self.send_json(get_equalizer_payload())
+                else:
+                    self.send_json({
+                        "ok": True,
+                        "supported": False,
+                        "platform": "appliance",
+                        "enabled": False,
+                        "preamp": 0.0,
+                        "bands": [0.0] * 10,
+                        "presetId": "flat",
+                        "custom": [],
+                        "message": "Real-time equalizer requires libasound2-plugin-equal; output stays bit-direct.",
+                    })
             elif parsed.path == "/api/filesystem/roots":
                 self.send_json(filesystem_roots())
             elif parsed.path == "/api/filesystem/browse":
@@ -2441,17 +2448,23 @@ class Handler(BaseHTTPRequestHandler):
                 except RuntimeError as exc:
                     raise ApiError(409, str(exc)) from exc
             elif parsed.path == "/api/audio/equalizer":
-                self.send_json({
-                    "ok": True,
-                    "supported": False,
-                    "platform": "appliance",
-                    "enabled": False,
-                    "preamp": 0.0,
-                    "bands": [0.0] * 10,
-                    "presetId": "flat",
-                    "custom": [],
-                    "message": "Real-time equalizer is available in the standalone desktop player; Linux MPD/ALSA hardware output stays bit-direct.",
-                })
+                if update_equalizer:
+                    try:
+                        self.send_json(update_equalizer(post_json(self), mpd))
+                    except ValueError as exc:
+                        raise ApiError(400, str(exc)) from exc
+                else:
+                    self.send_json({
+                        "ok": True,
+                        "supported": False,
+                        "platform": "appliance",
+                        "enabled": False,
+                        "preamp": 0.0,
+                        "bands": [0.0] * 10,
+                        "presetId": "flat",
+                        "custom": [],
+                        "message": "Real-time equalizer requires libasound2-plugin-equal; output stays bit-direct.",
+                    })
             elif parsed.path == "/api/audio/output":
                 if not apply_audio_output:
                     self.send_json({"ok": True, "message": "Audio output API unavailable."})
@@ -2470,6 +2483,8 @@ class Handler(BaseHTTPRequestHandler):
                         if "alsa" in body:
                             settings["alsa_device"] = body["alsa"]
                         write_settings(settings)
+                        if apply_startup_equalizer:
+                            apply_startup_equalizer(mpd)
                         self.send_json(result)
                     except ValueError as exc:
                         raise ApiError(400, str(exc)) from exc
@@ -2543,6 +2558,8 @@ def main():
         print(f"PiTunes startup source discovery ms: {int((time.monotonic() - discovery) * 1000)}", flush=True)
 
     threading.Thread(target=discover_music, name="startup-source-discovery", daemon=True).start()
+    if apply_startup_equalizer:
+        threading.Thread(target=apply_startup_equalizer, args=(mpd,), name="startup-equalizer", daemon=True).start()
     lib_userdata.enrich_radio_favicons_background()
     if start_mpd_idle_watcher:
         start_mpd_idle_watcher(LISTEN_PORT)

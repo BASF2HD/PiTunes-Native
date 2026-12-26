@@ -224,8 +224,9 @@ Simple mixer control 'Auto-Mute Mode',0
                     return len(value)
                 return write(path, value, *args, **kwargs)
 
-            with patch.object(report, "run", return_value=str(module)), \
+            with patch.object(report, "run", return_value=str(module) + "\n"), \
                     patch.object(report, "load_module", side_effect=[False, True]) as load, \
+                    patch.object(report.subprocess, "run"), \
                     patch.object(Path, "write_text", sysfs), patch("builtins.print"):
                 self.assertTrue(report.configure_bcm4312(pci, firmware))
             self.assertEqual(actions, ["unbind", "bind", "unbind", "bind"])
@@ -246,8 +247,8 @@ Simple mixer control 'Auto-Mute Mode',0
             source.write_bytes(content)
 
             def modinfo(*cmd):
-                return {"name": "wl", "vermagic": release + " SMP preempt mod_unload",
-                        "alias": "pci:v*d*sv*sd*bc02sc80i*"}.get(cmd[2], "")
+                return {"name": "wl\n", "vermagic": release + " SMP preempt mod_unload\n",
+                        "alias": "pci:v*d*sv*sd*bc02sc80i*\n"}.get(cmd[2], "")
 
             target = modules / "updates/pitunes/wl.ko"
             with patch.object(report, "run", return_value=""), self.assertRaisesRegex(RuntimeError, "kernel ABI"):
@@ -320,5 +321,6 @@ Simple mixer control 'Auto-Mute Mode',0
         self.assertIn("xserver-xorg-legacy", builder)
         self.assertIn("pitunes-input.conf", configure)
         self.assertIn('Option "DisableWhileTyping" "false"', configure)
+        self.assertIn('Option "TearFree" "true"', configure)
         self.assertIn("i8042.nomux=1 i8042.reset=1", configure)
         self.assertIn("PITUNES_SOFTWARE_RENDER=1", session)
