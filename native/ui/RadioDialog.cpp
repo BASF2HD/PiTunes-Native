@@ -1,5 +1,6 @@
 #include "RadioDialog.h"
 #include "PlayerIcons.h"
+#include "SmoothControls.h"
 #include "WheelList.h"
 #include "models/Domain.h"
 #include <QEvent>
@@ -197,7 +198,7 @@ RadioDialog::RadioDialog(ApiClient *api, QWidget *parent)
         "QToolButton#radioClose { background: #212734; border: 0; border-radius: 12px; }"
         "QToolButton#radioClose:hover, QToolButton#radioClose:focus { background: #414a5c; }"
         "QListView { background: #191e28; border: 1px solid #333d4f; border-radius: 4px; outline: 0; }"
-        "QLineEdit, QPushButton { color: white; background: #202631; border: 1px solid #404a5c; border-radius: 5px; padding: 5px 8px; font-size: 13px; }"
+        "QLineEdit, QPushButton { color: white; background: #202631; border: 1px solid #404a5c; border-radius: 5px; padding: 5px 8px; font-size: 13px; outline: none; }"
         "QPushButton:hover, QPushButton:focus { border-color: #8393b0; }"
         "QPushButton:disabled { color: #8993a5; }");
     auto *outer = new QVBoxLayout(this);
@@ -215,7 +216,7 @@ RadioDialog::RadioDialog(ApiClient *api, QWidget *parent)
     titleText->setObjectName("radioHeading");
     titleText->setAttribute(Qt::WA_TransparentForMouseEvents);
     titleLayout->addWidget(titleText, 1);
-    auto *headerClose = new QToolButton(titleBar);
+    auto *headerClose = new SmoothCircleToolButton(SmoothCircleToolButton::Style::FilledClose, titleBar);
     headerClose->setObjectName("radioClose");
     headerClose->setAccessibleName("Close radio");
     headerClose->setToolTip("Close");

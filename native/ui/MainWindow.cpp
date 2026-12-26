@@ -4,6 +4,7 @@
 #include "TouchKeyboard.h"
 #include "TrackDrawer.h"
 #include "PlayerIcons.h"
+#include "SmoothControls.h"
 #include "FrostedSurface.h"
 #include "MediaInfoPanel.h"
 #include "RadioDialog.h"
@@ -168,8 +169,7 @@ private:
 
 class PositionSlider : public QSlider {
 public:
-    explicit PositionSlider(QWidget *parent, Qt::Orientation orientation = Qt::Horizontal)
-        : QSlider(orientation, parent) {}
+    explicit PositionSlider(QWidget *parent) : QSlider(Qt::Horizontal, parent) {}
     std::function<void()> grooveClicked;
 
 protected:
@@ -179,24 +179,13 @@ protected:
         const auto handle = style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, this);
         if (event->button() == Qt::LeftButton && !handle.contains(event->pos())) {
             const auto groove = style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderGroove, this);
-            if (orientation() == Qt::Vertical) {
-                const int span = groove.height() - handle.height();
-                if (span > 0) {
-                    const int position = qBound(0, event->y() - groove.top() - handle.height() / 2, span);
-                    setValue(QStyle::sliderValueFromPosition(minimum(), maximum(), position, span, !option.upsideDown));
-                    event->accept();
-                    if (grooveClicked) grooveClicked();
-                    return;
-                }
-            } else {
-                const int span = groove.width() - handle.width();
-                if (span > 0) {
-                    const int position = qBound(0, event->x() - groove.left() - handle.width() / 2, span);
-                    setValue(QStyle::sliderValueFromPosition(minimum(), maximum(), position, span, option.upsideDown));
-                    event->accept();
-                    if (grooveClicked) grooveClicked();
-                    return;
-                }
+            const int span = groove.width() - handle.width();
+            if (span > 0) {
+                const int position = qBound(0, event->x() - groove.left() - handle.width() / 2, span);
+                setValue(QStyle::sliderValueFromPosition(minimum(), maximum(), position, span, option.upsideDown));
+                event->accept();
+                if (grooveClicked) grooveClicked();
+                return;
             }
         }
         QSlider::mousePressEvent(event);
@@ -324,21 +313,16 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     auto *root = new QWidget(this); auto *layout = new QVBoxLayout(root);
     layout->setContentsMargins(20, 9, 20, 10); layout->setSpacing(2); setCentralWidget(root);
     root->setStyleSheet(
-        "QToolButton { background: transparent; border: 1px solid transparent; color: #f4f5fa; padding: 0; }"
+        "QToolButton { background: transparent; border: 1px solid transparent; color: #f4f5fa; padding: 0; outline: none; }"
         "QToolButton:hover, QToolButton:focus { color: white; background: #1a1d25; border: 1px solid #414651; border-radius: 5px; }"
         "QToolButton::menu-indicator { width: 0; }"
-        "QToolButton#roundControl { border: 1px solid #383b45; border-radius: 16px; }"
-        "QToolButton#headerCircle { border: 1px solid #383b45; border-radius: 12px; }"
-        "QToolButton#headerIcon:hover, QToolButton#headerIcon:focus { border-radius: 12px; }"
-        "QToolButton#captionHeart, QToolButton#captionHeart:hover, QToolButton#captionHeart:focus {"
-        "border: 1px solid #383b45; border-radius: 14px; }"
-        "QToolButton#trackStep:hover, QToolButton#trackStep:focus { border-radius: 16px;"
-          "border: 1px solid rgba(225,232,245,48); background: rgba(225,232,245,34); }"
+        "QPushButton { outline: none; }"
         "QToolButton#mainPlay { border: 0; background: transparent; }"
         "QToolButton#browseTab { border-radius: 0; border: 1px solid transparent; font-size: 8px; font-weight: 400; }"
         "QToolButton#browseTab:hover, QToolButton#browseTab:focus { background: transparent; border-color: transparent; }");
-    const auto iconButton = [root](PlayerIcon icon, const QString &label, int side = 32) {
-        auto *button = new QToolButton(root);
+    const auto iconButton = [root](PlayerIcon icon, const QString &label, int side = 32,
+                                   SmoothCircleToolButton::Style circleStyle = SmoothCircleToolButton::Style::Outlined) {
+        auto *button = new SmoothCircleToolButton(circleStyle, root);
         button->setFixedSize(side, side);
         button->setIconSize(QSize(20, 20));
         button->setIcon(playerIcon(icon));
@@ -347,7 +331,8 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         return button;
     };
     const auto headerButton = [iconButton](PlayerIcon icon, const QString &label, bool outlined = false) {
-        auto *button = iconButton(icon, label, headerControlSize);
+        auto *button = iconButton(icon, label, headerControlSize,
+            outlined ? SmoothCircleToolButton::Style::Outlined : SmoothCircleToolButton::Style::HoverOnly);
         button->setIconSize(QSize(15, 15));
         button->setObjectName(outlined ? "headerCircle" : "headerIcon");
         return button;
@@ -373,19 +358,17 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     m_time->setStyleSheet("font-size: 11px;");
     m_time->setAccessibleName("Playback time");
     leftHeader->addWidget(m_time);
-    auto *seek = new PositionSlider(root);
+    auto *seek = new SmoothSlider(Qt::Horizontal, root);
+    seek->activeColor = QColor("#a9adba");
+    seek->trackColor = QColor("#32343b");
+    seek->thumbDiameter = 12;
     m_seek = seek;
     m_seek->setAccessibleName("Playback position");
     m_seek->setFixedHeight(headerControlSize);
     m_seek->setFixedWidth(120);
     m_seek->setEnabled(false);
-    m_seek->setStyleSheet(
-        "QSlider::groove:horizontal { height: 4px; background: #32343b; border-radius: 2px; }"
-        "QSlider::sub-page:horizontal { background: #a9adba; border-radius: 2px; }"
-        "QSlider::handle:horizontal { width: 12px; margin: -4px 0; border-radius: 6px; background: white; }");
     header->addWidget(m_seek);
     header->addLayout(rightHeader, 1);
-    seek->grooveClicked = [this] { command("/api/player/seek", {{"seconds", m_seek->value()}}); };
     auto *searchToggle = headerButton(PlayerIcon::Search, "Open search", true);
     m_searchToggle = searchToggle;
     searchToggle->setCheckable(true);
@@ -399,19 +382,16 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     auto *volumeLayout = new QVBoxLayout(volumePanel);
     volumeLayout->setContentsMargins(4, 4, 4, 5);
     volumeLayout->setSpacing(3);
-    auto *volumeSlider = new PositionSlider(volumePanel, Qt::Vertical);
+    auto *volumeSlider = new SmoothSlider(Qt::Vertical, volumePanel);
+    volumeSlider->activeColor = QColor(255, 255, 255, 242);
+    volumeSlider->trackColor = QColor(255, 255, 255, 51);
+    volumeSlider->thumbDiameter = 14;
     m_volume = volumeSlider;
     m_volume->setRange(0, 100);
     m_volume->setValue(100);
     m_volume->setFixedSize(36, 112);
     m_volume->setAccessibleName("Volume level");
-    m_volume->setStyleSheet(
-        "QSlider { background: transparent; }"
-        "QSlider::groove:vertical { width: 4px; background: rgba(255, 255, 255, 51); border-radius: 2px; }"
-        "QSlider::add-page:vertical { width: 4px; background: rgba(255, 255, 255, 242); border-radius: 2px; }"
-        "QSlider::sub-page:vertical { width: 4px; background: rgba(255, 255, 255, 51); border-radius: 2px; }"
-        "QSlider::handle:vertical { height: 14px; width: 14px; margin: 0 -5px; border-radius: 7px; background: #ffffff; }");
-    volumeSlider->grooveClicked = [this] { command("/api/player/volume", {{"volume", m_volume->value()}}); };
+    m_volume->setProperty("whiteTrack", true);
     volumeLayout->addWidget(m_volume, 0, Qt::AlignHCenter);
     m_mute = iconButton(PlayerIcon::Volume, "Mute");
     m_mute->setObjectName("roundControl");
@@ -541,7 +521,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         showAlbum(target, true);
         return true;
     };
-    auto *previous = iconButton(PlayerIcon::Previous, "Previous song", 32);
+    auto *previous = iconButton(PlayerIcon::Previous, "Previous song", 32, SmoothCircleToolButton::Style::HoverOnly);
     previous->setObjectName("trackStep");
     connect(previous, &QToolButton::clicked, this, [this, stepRadio] {
         if (!stepRadio(-1)) command("/api/player/previous");
@@ -560,7 +540,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         else command(m_player.state == "play" ? "/api/player/pause" : "/api/player/play");
     });
     transport->addWidget(m_play);
-    auto *next = iconButton(PlayerIcon::Next, "Next song", 32);
+    auto *next = iconButton(PlayerIcon::Next, "Next song", 32, SmoothCircleToolButton::Style::HoverOnly);
     next->setObjectName("trackStep");
     connect(next, &QToolButton::clicked, this, [this, stepRadio] {
         if (stepRadio(1)) return;
@@ -1177,18 +1157,13 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
             openSettings("Equalizer");
         });
 
-        auto *eqToggle = new QPushButton("Off", eqRow);
+        auto *eqToggle = new SmoothPillButton("Off", eqRow);
         eqToggle->setObjectName("eqMenuToggle");
         eqToggle->setAccessibleName("Toggle equalizer");
+        eqToggle->setFontPixelSize(10);
         eqToggle->setCheckable(true);
         eqToggle->setFixedSize(40, 20);
-        eqToggle->setCursor(Qt::PointingHandCursor);
-        eqToggle->setStyleSheet(
-            "QPushButton#eqMenuToggle { background: rgba(255,255,255,14); color: #aeb6c6; border: 1px solid rgba(255,255,255,48);"
-            "border-radius: 10px; font-size: 10px; font-weight: 600; padding: 0; }"
-            "QPushButton#eqMenuToggle:hover { border-color: rgba(255,255,255,120); color: #f2f4fb; }"
-            "QPushButton#eqMenuToggle:checked { background: #e8edf8; color: #10141d; border: 1px solid #ffffff; }"
-            "QPushButton#eqMenuToggle:disabled { opacity: 0.45; color: #6e7788; }");
+        eqToggle->setFocusPolicy(Qt::NoFocus);
 
         eqLayout->addWidget(eqOpen, 1);
         eqLayout->addWidget(eqToggle, 0, Qt::AlignVCenter);

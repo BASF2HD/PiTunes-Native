@@ -2770,8 +2770,7 @@ private slots:
         }
         QVERIFY(vol);
         QTRY_COMPARE(vol->value(), 100);
-        QVERIFY(vol->styleSheet().contains("add-page:vertical"));
-        QVERIFY(vol->styleSheet().contains("rgba(255, 255, 255, 242)"));
+        QVERIFY(vol->property("whiteTrack").toBool());
 
         // Switch to Songs shelf, open search, search "Brama Devan"
         for (auto *button : window.findChildren<QToolButton *>("browseTab")) {

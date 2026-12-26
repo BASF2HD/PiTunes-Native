@@ -1,5 +1,6 @@
 #include "TrackDrawer.h"
 #include "PlayerIcons.h"
+#include "SmoothControls.h"
 #include "WheelList.h"
 #include <QLineEdit>
 #include "coverflow/CoverFlowWidget.h"
@@ -266,7 +267,7 @@ TrackDrawer::TrackDrawer(CoverFlowWidget *stage, const QString &title, const QSt
         "QLabel { background: transparent; border: 0; color: #aab0c2; font-size: 11px; }"
         "QLabel#drawerTitle { color: #f4f5fa; font-size: 12px; font-weight: 600; }"
         "QLabel#drawerCount { color: #9ea6ba; font-size: 10px; font-weight: 600; }"
-        "QPushButton { background: #222430; border: 1px solid #353748; border-radius: 12px; padding: 0; }"
+        "QPushButton { background: #222430; border: 1px solid #353748; border-radius: 12px; padding: 0; outline: none; }"
         "QPushButton:hover, QPushButton:focus { background: #34384d; border-color: #828aa7; }"
         "QListView { background: transparent; border: 0; outline: 0; }");
     auto *layout = new QVBoxLayout(this);
@@ -283,7 +284,7 @@ TrackDrawer::TrackDrawer(CoverFlowWidget *stage, const QString &title, const QSt
     m_title->setToolTip(m_heading);
     header->addWidget(m_title, 1);
     auto iconButton = [this, header](PlayerIcon glyph, const QString &name, int iconPx) {
-        auto *button = new QPushButton(playerIcon(glyph), QString(), this);
+        auto *button = new SmoothCirclePushButton(playerIcon(glyph), this);
         button->setFixedSize(24, 24);
         button->setIconSize(QSize(iconPx, iconPx));
         button->setAccessibleName(name);

@@ -1,6 +1,7 @@
 #include "SettingsDialog.h"
 #include "PerformanceMonitor.h"
 #include "PlayerIcons.h"
+#include "SmoothControls.h"
 #include "TouchKeyboard.h"
 #include "audio/Equalizer.h"
 #include "models/Domain.h"
@@ -592,7 +593,7 @@ QString promptEqualizerPresetName(QWidget *parent) {
         "QDialog { background: #141821; color: #f2f4fb; }"
         "QLabel { color: #dce3f2; font-size: 13px; background: transparent; }"
         "QLineEdit { color: white; background: #202631; border: 1px solid #404a5c; border-radius: 5px; padding: 5px 8px; font-size: 13px; }"
-        "QPushButton { color: white; background: #202631; border: 1px solid #404a5c; border-radius: 5px; padding: 5px 12px; font-size: 13px; }"
+        "QPushButton { color: white; background: #202631; border: 1px solid #404a5c; border-radius: 5px; padding: 5px 12px; font-size: 13px; outline: none; }"
         "QPushButton:hover { border-color: #8393b0; }");
     auto *layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(14, 14, 14, 14);
@@ -658,13 +659,11 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         "QTabWidget, QTabBar, QStackedWidget { background: transparent; border: 0; }"
         "QTabWidget::pane { border: 0; background: #12151d; }"
         "QTabBar::tab { color: #aeb6c6; background: transparent; border: 0; border-bottom: 2px solid transparent;"
-        "padding: 5px 9px; margin-right: 3px; font-size: 12px; }"
+        "padding: 5px 9px; margin-right: 3px; font-size: 12px; outline: none; }"
         "QTabBar::tab:selected { color: white; border-bottom-color: #e0e3ee; }"
         "QTabBar::tab:hover:!selected { color: white; }"
-        "QToolButton#settingsClose { background: #212734; border: 0; border-radius: 12px; }"
-        "QToolButton#settingsClose:hover, QToolButton#settingsClose:focus { background: #414a5c; }"
         "QLineEdit, QSpinBox, QComboBox, QPushButton { color: white; background: #202631; padding: 3px 6px; font-size: 13px; font-weight: 400; "
-        "border: 1px solid #404a5c; border-radius: 5px; }"
+        "border: 1px solid #404a5c; border-radius: 5px; outline: none; }"
         "QSpinBox { padding-right: 24px; }"
         "QSpinBox::up-button, QSpinBox::down-button { subcontrol-origin: padding; width: 21px; border: 0; }"
         "QSpinBox::up-button { subcontrol-position: top right; }"
@@ -677,14 +676,12 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         "QComboBox QAbstractItemView::item { min-height: 24px; padding: 0 8px; margin: 0; border: 0; }"
         "QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected { "
         "background: #343d50; color: white; padding: 0 8px; margin: 0; border: 0; }"
-        "QCheckBox { color: #f2f4fb; spacing: 7px; background: transparent; font-size: 13px; }"
+        "QCheckBox { color: #f2f4fb; spacing: 7px; background: transparent; font-size: 13px; outline: none; }"
         "QCheckBox::indicator { width: 16px; height: 16px; border: 1.5px solid #9aa6bf; border-radius: 3px; background: #1c2230; }"
         "QCheckBox::indicator:hover { border-color: #ffffff; }"
         "QCheckBox::indicator:checked { background: #e8edf8; border-color: #ffffff; }"
         "QPushButton:hover, QPushButton:focus { border-color: #8393b0; }"
         "QPushButton:disabled { color: #8993a5; }"
-        "QPushButton#eqEnableToggle { min-width: 58px; padding: 3px 12px; border-radius: 12px; font-weight: 600; }"
-        "QPushButton#eqEnableToggle:checked { background: #e8edf8; color: #10141d; border-color: #ffffff; }"
         "QFrame#eqBandsContainer { background: #171b25; border: 1px solid #2b3240; border-radius: 6px; }"
         "QLabel#eqBandValue { color: #dce3f2; font-size: 10px; background: transparent; }"
         "QLabel#eqBandFreq { color: #9aa6bf; font-size: 10px; background: transparent; }"
@@ -707,7 +704,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     titleText->setObjectName("settingsHeading");
     titleText->setAttribute(Qt::WA_TransparentForMouseEvents);
     titleLayout->addWidget(titleText, 1);
-    auto *close = new QToolButton(titleBar);
+    auto *close = new SmoothCircleToolButton(SmoothCircleToolButton::Style::FilledClose, titleBar);
     close->setObjectName("settingsClose");
     close->setAccessibleName("Close settings");
     close->setToolTip(close->accessibleName());
@@ -1408,8 +1405,10 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     auto eqHeaderFont = eqHeaderLabel->font();
     eqHeaderFont.setWeight(QFont::DemiBold);
     eqHeaderLabel->setFont(eqHeaderFont);
-    auto *eqEnableToggle = new QPushButton("Off", this);
+    auto *eqEnableToggle = new SmoothPillButton("Off", this);
     eqEnableToggle->setObjectName("eqEnableToggle");
+    eqEnableToggle->setFontPixelSize(12);
+    eqEnableToggle->setFixedSize(62, 24);
     eqEnableToggle->setCheckable(true);
     eqEnableToggle->setCursor(Qt::PointingHandCursor);
     eqHeaderRow->addWidget(eqHeaderLabel);

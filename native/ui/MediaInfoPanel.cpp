@@ -1,5 +1,6 @@
 #include "MediaInfoPanel.h"
 #include "PlayerIcons.h"
+#include "SmoothControls.h"
 #include "coverflow/CoverFlowWidget.h"
 #include <QFileInfo>
 #include <QGridLayout>
@@ -60,11 +61,12 @@ MediaInfoPanel::MediaInfoPanel(CoverFlowWidget *stage, const QString &eyebrow, c
     m_nowPlaying->hide();
     titles->addWidget(m_nowPlaying);
     header->addLayout(titles, 1);
-    auto *close = new QToolButton(this);
+    auto *close = new SmoothCircleToolButton(SmoothCircleToolButton::Style::FrostedClose, this);
     close->setObjectName("closeMediaInfo");
     close->setAccessibleName("Close details");
     close->setToolTip(close->accessibleName());
     close->setFixedSize(30, 30);
+    close->setIconSize(QSize(14, 14));
     close->setIcon(playerIcon(PlayerIcon::Close));
     header->addWidget(close);
     layout->addLayout(header);
