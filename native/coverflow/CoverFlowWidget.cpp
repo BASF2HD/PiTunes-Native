@@ -148,17 +148,16 @@ bool shouldTryGpuViewport(QJsonObject &probe) {
     probe["framebufferObjects"] = hasFbo;
     probe["openGLES"] = ctx.isOpenGLES();
     const bool software = isSoftwareGlRenderer(renderer);
-    const bool legacyFixedFunction = !qEnvironmentVariableIsSet("PITUNES_FORCE_GL") &&
-        isLegacyFixedFunctionGlRenderer(renderer ? QString::fromLatin1(renderer) : QString());
+    const bool legacyFixedFunction = isLegacyFixedFunctionGlRenderer(renderer ? QString::fromLatin1(renderer) : QString());
     probe["softwareRenderer"] = software;
     probe["legacyFixedFunctionRenderer"] = legacyFixedFunction;
-    const bool ok = fmt.majorVersion() >= 2 && hasFbo && !software && !legacyFixedFunction;
+    const bool ok = fmt.majorVersion() >= 2 && hasFbo && !software;
     probe["initialised"] = ok;
     probe["backend"] = ok ? (ctx.isOpenGLES() ? "Qt OpenGL ES" : "Qt OpenGL") : "QPainter";
     if (!ok) {
-        if (software) probe["fallback"] = "Software OpenGL renderer";
-        else if (legacyFixedFunction) probe["fallback"] = "Legacy OpenGL renderer without hardware vertex shaders";
-        else probe["fallback"] = "OpenGL 2 / framebuffer objects unavailable";
+        probe["fallback"] = software
+            ? "Software OpenGL renderer"
+            : "OpenGL 2 / framebuffer objects unavailable";
     }
     ctx.doneCurrent();
     return ok;

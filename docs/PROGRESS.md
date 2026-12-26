@@ -1327,3 +1327,25 @@ responding after booting into the graphical session):
   `build/release` CTest passed 1/1, `build/standalone` CTest passed 2/2, and
   live Cocoa `glShelfDynamicHardwareBudgetAndLiveGpuRender` passed 3/3.
   Physical Atom retest pending on the rebuilt `i386` image.
+
+### Physical Atom N280 retest (`f89f37c`) and `GlShelf` optimization for `i915`
+
+26 December 2026 (Europe/London). Physical Intel Atom N280 (`i915 (chipset: 945GME)`)
+boot of `f89f37c` confirmed keyboard recovery and captured live metrics:
+`QPainter` fallback ran at `13.8 FPS` (`avg 50.28 ms`, `peak 56.00 ms`,
+`Faces 26.64 ms`, `reflections 20.33 ms`, `48.8%` CPU), and the touchpad paused
+intermittently. Re-enabled `GlShelf` for `i915 (chipset: 945GME)` with
+`i915`-safe GPU paths matching Windows `D3dShelf`:
+
+- Replaced GPU `glGenerateMipmap()` with CPU 2×2 box-filter mipmap uploads
+  (`glTexImage2D` per mip level) so legacy Mesa `i915g` never hits FBO blit
+  hangs while keeping crisp mipmapped side covers.
+- Batched all cover face and reflection geometry into a single `glBufferData()`
+  upload per frame (eliminating ~25 per-card GEM buffer allocations per frame
+  on `i915` and Raspberry Pi `vc4`), using `GL_LINEAR_MIPMAP_NEAREST` and `1×`
+  anisotropy on legacy Gen3 `i915` for higher fillrate.
+- Kept Linux X11 `setSwapInterval(0)` and 16-bit depth, plus `GL_OUT_OF_MEMORY`
+  first-frame fallback and `PiTunes (compatible graphics)` safe-mode override.
+- Added `Option "DisableWhileTyping" "false"` and `Option "TappingDrag" "on"`
+  to `/etc/X11/xorg.conf.d/90-pitunes-touchpad.conf` to prevent `libinput` from
+  pausing touchpad input after keystrokes.

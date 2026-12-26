@@ -157,11 +157,13 @@ struct GlShelf::Data {
     float maxAnisotropy = 1.f;
     bool hasDepthBuffer = false;
     bool isGles = false;
+    bool legacyGpu = false;
     std::map<qint64, Texture> textures;
     quint64 frame = 0;
     qint64 budget = 24ll * 1024 * 1024;
     std::vector<GlVertex> vertexScratch;
     std::vector<uint32_t> uploadScratch;
+    std::vector<uint32_t> mipScratch;
 };
 
 GlShelf::GlShelf() = default;
@@ -234,15 +236,13 @@ bool GlShelf::initialize(QOpenGLContext *context, const QJsonObject &systemCaps)
     capabilities["graphicsVersion"] = version;
     capabilities["openGLES"] = state->isGles;
     const bool software = isSoftwareGraphicsRenderer(renderer);
-    const bool legacyFixedFunction = !qEnvironmentVariableIsSet("PITUNES_FORCE_GL") &&
-        isLegacyFixedFunctionGlRenderer(renderer);
+    const bool legacyFixedFunction = isLegacyFixedFunctionGlRenderer(renderer);
+    state->legacyGpu = legacyFixedFunction;
     capabilities["softwareRenderer"] = software;
     capabilities["legacyFixedFunctionRenderer"] = legacyFixedFunction;
 
-    if (software || legacyFixedFunction) {
-        failure = software
-            ? "Software OpenGL renderer"
-            : "Legacy OpenGL renderer without hardware vertex shaders";
+    if (software) {
+        failure = "Software OpenGL renderer";
         capabilities["initialised"] = false;
         capabilities["backend"] = "QPainter";
         capabilities["fallback"] = failure;
@@ -303,7 +303,8 @@ bool GlShelf::initialize(QOpenGLContext *context, const QJsonObject &systemCaps)
     state->hasDepthBuffer = reportedDepth >= 16;
 
     state->maxAnisotropy = 1.f;
-    if (context->hasExtension(QByteArrayLiteral("GL_EXT_texture_filter_anisotropic"))) {
+    if (!state->legacyGpu &&
+        context->hasExtension(QByteArrayLiteral("GL_EXT_texture_filter_anisotropic"))) {
         GLfloat maxAniso = 1.f;
         state->fn.glGetFloatv(kGlMaxTextureMaxAnisotropyExt, &maxAniso);
         if (std::isfinite(maxAniso) && maxAniso > 1.f) {
@@ -415,8 +416,43 @@ bool GlShelf::draw(QSize viewportPixels, const QVector<Card> &cards,
         fn.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
                         GL_RGBA, GL_UNSIGNED_BYTE, d->uploadScratch.data());
         if (mipmapped) {
-            fn.glGenerateMipmap(GL_TEXTURE_2D);
-            fn.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            // Generate mipmap chain on CPU (matching D3dShelf) to avoid GPU FBO
+            // blit hangs on legacy Mesa drivers such as Intel i915 (945GME).
+            int prevW = width;
+            int prevH = height;
+            GLint level = 1;
+            while (prevW > 1 || prevH > 1) {
+                const int lw = qMax(1, prevW / 2);
+                const int lh = qMax(1, prevH / 2);
+                d->mipScratch.resize(size_t(lw) * size_t(lh));
+                const uint32_t *srcBase = d->uploadScratch.data();
+                uint32_t *dstBase = d->mipScratch.data();
+                for (int y = 0; y < lh; ++y) {
+                    const int sy0 = y * 2;
+                    const int sy1 = qMin(sy0 + 1, prevH - 1);
+                    const uint32_t *r0 = srcBase + size_t(sy0) * size_t(prevW);
+                    const uint32_t *r1 = srcBase + size_t(sy1) * size_t(prevW);
+                    uint32_t *out = dstBase + size_t(y) * size_t(lw);
+                    for (int x = 0; x < lw; ++x) {
+                        const int sx0 = x * 2;
+                        const int sx1 = qMin(sx0 + 1, prevW - 1);
+                        const uint32_t p00 = r0[sx0], p10 = r0[sx1], p01 = r1[sx0], p11 = r1[sx1];
+                        const uint32_t c0 = (((p00 & 0xFFu) + (p10 & 0xFFu) + (p01 & 0xFFu) + (p11 & 0xFFu) + 2u) >> 2);
+                        const uint32_t c1 = ((((p00 >> 8) & 0xFFu) + ((p10 >> 8) & 0xFFu) + ((p01 >> 8) & 0xFFu) + ((p11 >> 8) & 0xFFu) + 2u) >> 2);
+                        const uint32_t c2 = ((((p00 >> 16) & 0xFFu) + ((p10 >> 16) & 0xFFu) + ((p01 >> 16) & 0xFFu) + ((p11 >> 16) & 0xFFu) + 2u) >> 2);
+                        const uint32_t c3 = ((((p00 >> 24) & 0xFFu) + ((p10 >> 24) & 0xFFu) + ((p01 >> 24) & 0xFFu) + ((p11 >> 24) & 0xFFu) + 2u) >> 2);
+                        out[x] = c0 | (c1 << 8) | (c2 << 16) | (c3 << 24);
+                    }
+                }
+                fn.glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, lw, lh, 0,
+                                GL_RGBA, GL_UNSIGNED_BYTE, d->mipScratch.data());
+                d->uploadScratch.swap(d->mipScratch);
+                prevW = lw;
+                prevH = lh;
+                ++level;
+            }
+            fn.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                               d->legacyGpu ? GL_LINEAR_MIPMAP_NEAREST : GL_LINEAR_MIPMAP_LINEAR);
             fn.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             if (d->maxAnisotropy > 1.f) {
                 fn.glTexParameterf(GL_TEXTURE_2D, kGlTextureMaxAnisotropyExt, d->maxAnisotropy);
@@ -484,14 +520,18 @@ bool GlShelf::draw(QSize viewportPixels, const QVector<Card> &cards,
     fn.glVertexAttribPointer(GLuint(d->locColor), 4, GL_FLOAT, GL_FALSE, stride,
                              reinterpret_cast<const void *>(offsetof(GlVertex, r)));
 
-    fn.glEnable(GL_BLEND);
-    fn.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-
+    struct DrawSpan {
+        GLuint texId = 0;
+        GLint first = 0;
+        GLsizei count = 0;
+        bool reflected = false;
+        bool useZ = false;
+        bool depthTest = false;
+    };
+    std::vector<DrawSpan> spans;
+    spans.reserve(size_t(cards.size()) * 2);
+    d->vertexScratch.clear();
     for (const bool reflected : {true, false}) {
-        if (!reflected && d->hasDepthBuffer) {
-            fn.glDepthMask(GL_TRUE);
-            fn.glClear(GL_DEPTH_BUFFER_BIT);
-        }
         for (const auto &card : cards) {
             if (reflected && card.reflection.isEmpty()) continue;
             if (card.art < 0 || card.art >= art.size()) continue;
@@ -499,22 +539,12 @@ bool GlShelf::draw(QSize viewportPixels, const QVector<Card> &cards,
             if (found == d->textures.end() || !found->second.id) continue;
             const auto &tex = found->second;
 
-            const bool useZ = !card.overlay && d->hasDepthBuffer;
-            if (useZ) {
-                fn.glEnable(GL_DEPTH_TEST);
-                fn.glDepthMask(GL_TRUE);
-                fn.glDepthFunc(card.depthTest ? GL_LESS : GL_ALWAYS);
-            } else {
-                fn.glDisable(GL_DEPTH_TEST);
-                fn.glDepthMask(GL_FALSE);
-            }
-
             const float fade = card.overlay ? 1.f : std::clamp(card.brightness, 0.f, 1.f);
             const auto lit = [fade](int base) { return int(base * fade + 0.5f); };
             const float lz = std::clamp(card.leftZ, 0.f, 1.f);
             const float rz = std::clamp(card.rightZ, 0.f, 1.f);
 
-            d->vertexScratch.clear();
+            const GLint first = GLint(d->vertexScratch.size());
             if (reflected) {
                 appendBand(d->vertexScratch, card.reflection, 0.f, 0.40f, lit(102), lit(82), 255, 255, true,
                            tex.originU, tex.originV, tex.scaleU, tex.scaleV, lz, rz, false);
@@ -526,14 +556,40 @@ bool GlShelf::draw(QSize viewportPixels, const QVector<Card> &cards,
                 appendBand(d->vertexScratch, card.face, 0.f, 1.f, lit(255), lit(255), lit(255), lit(255), false,
                            tex.originU, tex.originV, tex.scaleU, tex.scaleV, lz, rz, card.overlay);
             }
-            if (d->vertexScratch.empty()) continue;
-
-            fn.glBindTexture(GL_TEXTURE_2D, tex.id);
-            fn.glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(d->vertexScratch.size() * sizeof(GlVertex)),
-                            d->vertexScratch.data(), GL_STREAM_DRAW);
-            fn.glDrawArrays(GL_TRIANGLES, 0, GLsizei(d->vertexScratch.size()));
-            ++counters.draws;
+            const GLsizei count = GLsizei(d->vertexScratch.size()) - first;
+            if (count <= 0) continue;
+            spans.push_back({tex.id, first, count, reflected, !card.overlay && d->hasDepthBuffer, card.depthTest});
         }
+    }
+
+    if (!d->vertexScratch.empty()) {
+        // Upload the entire frame's geometry in one buffer call to avoid
+        // repeated per-card GEM buffer allocations on i915 and Pi VC4.
+        fn.glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(d->vertexScratch.size() * sizeof(GlVertex)),
+                        d->vertexScratch.data(), GL_STREAM_DRAW);
+    }
+
+    fn.glEnable(GL_BLEND);
+    fn.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    bool clearedFaceDepth = false;
+    for (const auto &span : spans) {
+        if (!span.reflected && !clearedFaceDepth && d->hasDepthBuffer) {
+            fn.glDepthMask(GL_TRUE);
+            fn.glClear(GL_DEPTH_BUFFER_BIT);
+            clearedFaceDepth = true;
+        }
+        if (span.useZ) {
+            fn.glEnable(GL_DEPTH_TEST);
+            fn.glDepthMask(GL_TRUE);
+            fn.glDepthFunc(span.depthTest ? GL_LESS : GL_ALWAYS);
+        } else {
+            fn.glDisable(GL_DEPTH_TEST);
+            fn.glDepthMask(GL_FALSE);
+        }
+        fn.glBindTexture(GL_TEXTURE_2D, span.texId);
+        fn.glDrawArrays(GL_TRIANGLES, span.first, span.count);
+        ++counters.draws;
     }
 
     fn.glDisable(GL_DEPTH_TEST);
@@ -546,6 +602,10 @@ bool GlShelf::draw(QSize viewportPixels, const QVector<Card> &cards,
     fn.glBindTexture(GL_TEXTURE_2D, 0);
     if (d->useVao) d->vao.release();
     d->program.release();
+    if (d->frame == 1 && fn.glGetError() == GL_OUT_OF_MEMORY) {
+        failure = "OpenGL out of memory on initial draw";
+        return false;
+    }
     return true;
 }
 

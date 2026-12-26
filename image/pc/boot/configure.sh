@@ -51,6 +51,8 @@ Section "InputClass"
     MatchIsTouchpad "on"
     MatchDriver "libinput"
     Option "Tapping" "on"
+    Option "TappingDrag" "on"
+    Option "DisableWhileTyping" "false"
 EndSection
 EOF
 
