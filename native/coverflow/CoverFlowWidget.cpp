@@ -147,12 +147,19 @@ bool shouldTryGpuViewport(QJsonObject &probe) {
     probe["graphicsVersion"] = version ? QString::fromLatin1(reinterpret_cast<const char *>(version)) : QString();
     probe["framebufferObjects"] = hasFbo;
     probe["openGLES"] = ctx.isOpenGLES();
-    probe["softwareRenderer"] = isSoftwareGlRenderer(renderer);
-    const bool ok = fmt.majorVersion() >= 2 && hasFbo && !isSoftwareGlRenderer(renderer);
+    const bool software = isSoftwareGlRenderer(renderer);
+    const bool legacyFixedFunction = !qEnvironmentVariableIsSet("PITUNES_FORCE_GL") &&
+        isLegacyFixedFunctionGlRenderer(renderer ? QString::fromLatin1(renderer) : QString());
+    probe["softwareRenderer"] = software;
+    probe["legacyFixedFunctionRenderer"] = legacyFixedFunction;
+    const bool ok = fmt.majorVersion() >= 2 && hasFbo && !software && !legacyFixedFunction;
     probe["initialised"] = ok;
     probe["backend"] = ok ? (ctx.isOpenGLES() ? "Qt OpenGL ES" : "Qt OpenGL") : "QPainter";
-    if (!ok) probe["fallback"] = isSoftwareGlRenderer(renderer)
-        ? "Software OpenGL renderer" : "OpenGL 2 / framebuffer objects unavailable";
+    if (!ok) {
+        if (software) probe["fallback"] = "Software OpenGL renderer";
+        else if (legacyFixedFunction) probe["fallback"] = "Legacy OpenGL renderer without hardware vertex shaders";
+        else probe["fallback"] = "OpenGL 2 / framebuffer objects unavailable";
+    }
     ctx.doneCurrent();
     return ok;
 #endif
@@ -215,8 +222,14 @@ public:
         setFocusPolicy(Qt::NoFocus);
         setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
         QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
-        fmt.setDepthBufferSize(24);
+        fmt.setDepthBufferSize(16);
+#ifdef Q_OS_MACOS
         fmt.setSwapInterval(1);
+#else
+        // CoverFlow paces frames on its own timer; forcing SwapInterval(1) on a
+        // Linux X11 QOpenGLWidget can stall DRI2 input processing on older Mesa drivers.
+        fmt.setSwapInterval(0);
+#endif
         setFormat(fmt);
     }
 

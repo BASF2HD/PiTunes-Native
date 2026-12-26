@@ -295,3 +295,29 @@ Simple mixer control 'Auto-Mute Mode',0
         self.assertIn("product_name: Standard PC (Q35 + ICH9, 2009)", output)
         self.assertNotIn("personal file.flac", output)
         self.assertNotIn("private-network", output)
+
+    def test_input_device_lines_and_pc_input_safeguards(self):
+        report = self.hardware_report()
+        sample = (
+            'I: Bus=0011 Vendor=0001 Product=0001 Version=ab41\n'
+            'N: Name="AT Translated Set 2 keyboard"\n'
+            'H: Handlers=sysrq kbd event0 leds\n\n'
+            'I: Bus=0011 Vendor=0002 Product=0007 Version=01b1\n'
+            'N: Name="SynPS/2 Synaptics TouchPad"\n'
+            'H: Handlers=mouse0 event1\n'
+        )
+        with patch.object(report, "read", return_value=sample):
+            lines = list(report.input_device_lines())
+        self.assertEqual(lines, [
+            "Input: AT Translated Set 2 keyboard [sysrq kbd event0 leds]",
+            "Input: SynPS/2 Synaptics TouchPad [mouse0 event1]",
+        ])
+        root = Path(__file__).resolve().parents[1]
+        builder = (root / "tools/build-pc-image.sh").read_text(encoding="utf-8")
+        configure = (root / "image/pc/boot/configure.sh").read_text(encoding="utf-8")
+        session = (root / "scripts/pitunes-native-session.sh").read_text(encoding="utf-8")
+        self.assertIn("xserver-xorg-input-evdev", builder)
+        self.assertIn("xserver-xorg-legacy", builder)
+        self.assertIn("pitunes-input.conf", configure)
+        self.assertIn("i8042.nomux=1 i8042.reset=1", configure)
+        self.assertIn("PITUNES_SOFTWARE_RENDER=1", session)

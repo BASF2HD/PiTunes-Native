@@ -1297,3 +1297,33 @@ and macOS:
   confirmed perspective-correct GPU side covers and reflections. Physical Pi
   (`vc4`/`v3d`) and Intel Atom Linux GPU frame rates remain to be measured on
   hardware.
+
+## Intel Atom i915 OpenGL safety guard and PC input stack hardening
+
+26 December 2026 (Europe/London). Following physical Intel Atom N280 USB boot
+feedback (`3875ad7`: keyboard worked in GRUB, keyboard and trackpad stopped
+responding after booting into the graphical session):
+
+- Added `isLegacyFixedFunctionGlRenderer()` in `HardwareCapabilities.{h,cpp}`
+  so legacy Intel Gen3 GPUs without hardware vertex shaders (`i915`, `915g`,
+  `945g`, `GMA 900/950/3150`, `Pineview`, `G33`) fall back cleanly to
+  `QPainter` instead of running `GlShelf` over Mesa `i915g` + `xserver-xorg-video-intel`
+  DRI2 (overrideable via `PITUNES_FORCE_GL=1`). Raspberry Pi `vc4`/`v3d` and
+  modern desktop GPUs keep `GlShelf` enabled.
+- Changed `GlViewport` on Linux X11 to use a 16-bit depth buffer and
+  `setSwapInterval(0)` so `QOpenGLWidget` FBO presentation never blocks X11
+  input events on DRI2 vblank waits.
+- Updated `scripts/pitunes-native-session.sh` to export `PITUNES_SOFTWARE_RENDER=1`
+  when `pitunes.safe-graphics=1` is present in `/proc/cmdline` so safe graphics
+  skips OpenGL probing completely.
+- Added `xserver-xorg-input-evdev` and `xserver-xorg-legacy` to
+  `tools/build-pc-image.sh`, explicit `evdev`/`psmouse`/`usbhid`/`hid_generic`
+  loading in `/etc/modules-load.d/pitunes-input.conf`, `i8042.nomux=1 i8042.reset=1`
+  to the `PiTunes (compatible graphics)` GRUB entry in `image/pc/boot/configure.sh`,
+  and sanitized `/proc/bus/input/devices` + `i8042`/`gpu-hang` diagnostics in
+  `image/pc/boot/hardware-report.py`.
+- Local validation: `python3.12 -m unittest` passed 25/25 (`test_atom_hardware`,
+  `test_disk_installer`, `test_native_staging`, `test_native_policy`),
+  `build/release` CTest passed 1/1, `build/standalone` CTest passed 2/2, and
+  live Cocoa `glShelfDynamicHardwareBudgetAndLiveGpuRender` passed 3/3.
+  Physical Atom retest pending on the rebuilt `i386` image.

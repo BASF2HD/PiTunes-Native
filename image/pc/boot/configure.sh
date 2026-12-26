@@ -30,8 +30,14 @@ install -D -m 0644 "${here}/hardware-report.timer" /etc/systemd/system/pitunes-p
 install -D -m 0644 "${here}/b43-firmware.service" /etc/systemd/system/pitunes-b43-firmware.service
 install -D -m 0644 "${here}/pc-audio.service" /etc/systemd/system/pitunes-pc-audio.service
 systemctl enable pitunes-pc-hardware-report.timer pitunes-b43-firmware.service pitunes-pc-audio.service pitunes-pc-installer.service
+install -d /etc/modules-load.d
+cat >/etc/modules-load.d/pitunes-input.conf <<'EOF'
+evdev
+psmouse
+usbhid
+hid_generic
+EOF
 if [[ "$(cat /etc/pitunes-pc-image)" = i386 ]]; then
-  install -d /etc/modules-load.d
   printf 'snd_hda_intel\n' >/etc/modules-load.d/pitunes-hda.conf
   install -D -m 0644 "${here}/bcm4312-wl.service" /etc/systemd/system/pitunes-bcm4312-wl.service
   install -D -m 0644 "${here}/bcm4312-import.service" /etc/systemd/system/pitunes-bcm4312-import.service
@@ -89,7 +95,7 @@ grub-install --target="${efi_target}" --efi-directory=/boot/efi --removable --no
 cat > /boot/grub/custom.cfg <<EOF
 menuentry 'PiTunes (compatible graphics)' {
     search --no-floppy --fs-uuid --set=root ${uuid}
-    linux /vmlinuz root=UUID=${uuid} ro quiet net.ifnames=0 nomodeset pitunes.safe-graphics=1
+    linux /vmlinuz root=UUID=${uuid} ro quiet net.ifnames=0 nomodeset pitunes.safe-graphics=1 i8042.nomux=1 i8042.reset=1
     initrd /initrd.img
 }
 menuentry 'PiTunes (install to internal disk)' {

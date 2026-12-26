@@ -31,6 +31,8 @@ KERNEL_EVENTS = {
     "b43-ucode15-missing": r"failed to load b43(?:-open)?/ucode15\.fw \(-2\)",
     "firmware-load-failure": r"(?:failed to load|Direct firmware load for).+\.fw",
     "graphics-error": r"(?:\bdrm\b|\bi915\b|\bnouveau\b|\bradeon\b).*\b(?:failed|error)\b",
+    "gpu-hang": r"(?:GPU HANG|ring hung|Resetting chip)",
+    "i8042-error": r"\bi8042\b.*(?:failed|error|not found|timeout|no controller)",
     "audio-driver-error": r"\b(?:snd|sof)[_-]\w+.*\b(?:failed|error)\b",
     "usb-reset-disconnect": r"\busb\s+\d+-\d+.*(?:reset|disconnect)",
 }
@@ -73,6 +75,30 @@ def boot_partition():
     if root_dev == esp_dev or root_dev.parent != esp_dev.parent or not (esp_dev / "partition").exists():
         raise RuntimeError("The FAT partition is not on the current root disk")
     return BOOT
+
+
+def input_device_lines(path=Path("/proc/bus/input/devices")):
+    text = read(path, 32768)
+    if not text:
+        yield "unavailable"
+        return
+    found = 0
+    for block in text.split("\n\n"):
+        name = handlers = ""
+        for line in block.splitlines():
+            if line.startswith('N: Name="') and line.endswith('"'):
+                name = line[9:-1]
+            elif line.startswith("H: Handlers="):
+                handlers = line[12:].strip()
+        if not name and not handlers:
+            continue
+        safe_handlers = " ".join(tok for tok in handlers.split() if re.fullmatch(r"[a-z0-9_-]{1,24}", tok))
+        yield f"Input: {safe_component(name)} [{safe_handlers or 'none'}]"
+        found += 1
+        if found >= 24:
+            break
+    if not found:
+        yield "none"
 
 
 def lines_for_bus(bus):
@@ -195,6 +221,9 @@ def collect():
     yield "Xorg driver mentions: " + ", ".join(
         name for name in ("modesetting", "libinput", "evdev", "fbdev", "vesa", "intel", "synaptics") if name in xorg
     )
+    yield "\nInput devices (/proc/bus/input/devices)"
+    for line in input_device_lines():
+        yield line
     yield "\nMPD journal and recent log (classified counts)"
     mpd = run("journalctl", "-b", "-u", "mpd.service", "-n", "250", "--no-pager", "-o", "cat")
     mpd += read("/var/log/mpd/mpd.log", 32768, tail=True)

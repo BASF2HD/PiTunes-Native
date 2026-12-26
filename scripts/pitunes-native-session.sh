@@ -2,14 +2,22 @@
 # LightDM owns X/PAM, Openbox supplies only window management, systemd owns GUI recovery.
 set -euo pipefail
 export QT_QPA_PLATFORM=xcb
+if [[ -r /proc/cmdline ]] && grep -Fqw 'pitunes.safe-graphics=1' /proc/cmdline; then
+  export PITUNES_SOFTWARE_RENDER=1
+fi
 xsetroot -solid '#000000' 2>/dev/null || true
 xset s off 2>/dev/null || true
 xset s 0 0 2>/dev/null || true
 xset dpms 0 0 0 2>/dev/null || true
 xset -dpms 2>/dev/null || true
 xset s noblank 2>/dev/null || true
-systemctl --user import-environment DISPLAY XAUTHORITY
-dbus-update-activation-environment --systemd DISPLAY XAUTHORITY
+if [[ -n "${PITUNES_SOFTWARE_RENDER:-}" ]]; then
+  systemctl --user import-environment DISPLAY XAUTHORITY PITUNES_SOFTWARE_RENDER
+  dbus-update-activation-environment --systemd DISPLAY XAUTHORITY PITUNES_SOFTWARE_RENDER
+else
+  systemctl --user import-environment DISPLAY XAUTHORITY
+  dbus-update-activation-environment --systemd DISPLAY XAUTHORITY
+fi
 openbox &
 wm_pid=$!
 trap 'systemctl --user stop pitunes-native.service; kill "${wm_pid}" 2>/dev/null || true' EXIT

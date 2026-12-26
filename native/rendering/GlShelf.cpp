@@ -233,10 +233,16 @@ bool GlShelf::initialize(QOpenGLContext *context, const QJsonObject &systemCaps)
     capabilities["graphicsVendor"] = vendor;
     capabilities["graphicsVersion"] = version;
     capabilities["openGLES"] = state->isGles;
-    capabilities["softwareRenderer"] = isSoftwareGraphicsRenderer(renderer);
+    const bool software = isSoftwareGraphicsRenderer(renderer);
+    const bool legacyFixedFunction = !qEnvironmentVariableIsSet("PITUNES_FORCE_GL") &&
+        isLegacyFixedFunctionGlRenderer(renderer);
+    capabilities["softwareRenderer"] = software;
+    capabilities["legacyFixedFunctionRenderer"] = legacyFixedFunction;
 
-    if (isSoftwareGraphicsRenderer(renderer)) {
-        failure = "Software OpenGL renderer";
+    if (software || legacyFixedFunction) {
+        failure = software
+            ? "Software OpenGL renderer"
+            : "Legacy OpenGL renderer without hardware vertex shaders";
         capabilities["initialised"] = false;
         capabilities["backend"] = "QPainter";
         capabilities["fallback"] = failure;

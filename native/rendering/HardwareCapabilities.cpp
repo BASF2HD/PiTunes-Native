@@ -20,6 +20,15 @@ bool isSoftwareGraphicsRenderer(const QString &renderer) {
         name.contains("microsoft basic render");
 }
 
+bool isLegacyFixedFunctionGlRenderer(const QString &renderer) {
+    // Intel Gen3 (915/945/GMA 950/GMA 3150/Pineview/G33) has no hardware vertex
+    // shaders in Mesa i915g and can hang Xorg/DRI2 under QOpenGLWidget + FBOs.
+    const auto name = renderer.toLower();
+    return name.contains("i915") || name.contains("915g") || name.contains("945g") ||
+        name.contains("gma 900") || name.contains("gma 950") || name.contains("gma 3150") ||
+        name.contains("pineview") || name.contains("g33");
+}
+
 int recommendedArtworkTierPx(const QJsonObject &capabilities, bool hardwareGpu) {
     const double physBytes = capabilities.value("physicalMemoryBytes").toDouble();
     const int cpus = capabilities.value("logicalProcessors").toInt();

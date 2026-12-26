@@ -123,7 +123,8 @@ run apt-get install -y --no-install-recommends "${KERNEL}" initramfs-tools e2fsp
   "${PC_FIRMWARE[@]}" firmware-sof-signed \
   firmware-iwlwifi firmware-atheros firmware-realtek firmware-brcm80211 firmware-amd-graphics \
   firmware-libertas firmware-ti-connectivity firmware-zd1211 \
-  xserver-xorg-input-libinput xserver-xorg-video-fbdev xserver-xorg-video-vesa pciutils usbutils
+  xserver-xorg-input-libinput xserver-xorg-input-evdev xserver-xorg-legacy \
+  xserver-xorg-video-fbdev xserver-xorg-video-vesa pciutils usbutils
 
 SOURCE="${TARGET}/tmp/pitunes-src"
 mkdir "${SOURCE}"

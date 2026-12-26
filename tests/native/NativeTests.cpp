@@ -2820,6 +2820,17 @@ private slots:
         QVERIFY(!isSoftwareGraphicsRenderer("Mesa DRI Intel(R) 945GME"));
         QVERIFY(!isSoftwareGraphicsRenderer("Mesa Intel(R) HD Graphics 4000"));
         QVERIFY(!isSoftwareGraphicsRenderer("virgl (Apple M4)"));
+        // Legacy Intel Gen3 fixed-function GPUs (i915/945/GMA 950/3150) fall back
+        // safely to QPainter while Pi VC4/V3D and modern GPUs keep GlShelf enabled.
+        QVERIFY(isLegacyFixedFunctionGlRenderer("i915 (chipset: 945GME)"));
+        QVERIFY(isLegacyFixedFunctionGlRenderer("Mesa DRI Intel(R) 945GME"));
+        QVERIFY(isLegacyFixedFunctionGlRenderer("Intel GMA 950"));
+        QVERIFY(isLegacyFixedFunctionGlRenderer("Intel GMA 3150"));
+        QVERIFY(!isLegacyFixedFunctionGlRenderer("VC4 V3D 2.1"));
+        QVERIFY(!isLegacyFixedFunctionGlRenderer("V3D 4.2"));
+        QVERIFY(!isLegacyFixedFunctionGlRenderer("V3D 7.1.7"));
+        QVERIFY(!isLegacyFixedFunctionGlRenderer("Mesa Intel(R) HD Graphics 4000"));
+        QVERIFY(!isLegacyFixedFunctionGlRenderer("virgl (Apple M4)"));
 
         // 3. Live GPU shader initialization (or clean software fallback under headless Xvfb/llvmpipe)
         if (QGuiApplication::platformName() != "offscreen" && QGuiApplication::platformName() != "minimal") {
