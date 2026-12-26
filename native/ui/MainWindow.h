@@ -13,6 +13,7 @@
 
 class QHBoxLayout;
 class QJsonArray;
+class QListWidget;
 class QMenu;
 namespace PiTunes {
 class TrackDrawer;
@@ -60,6 +61,8 @@ private:
     void scheduleReturnToPlayback();
     void watchBrowsePopup(QMenu *menu);
     void placeOverlays();
+    void updateSearchResults();
+    void syncSearchSelection(int row);
     void refreshFavourites();
     void refreshNavidromeStatus();
     void reloadCurrentShelf();
@@ -98,10 +101,13 @@ private:
     QToolButton *m_fullView;
     QToolButton *m_searchToggle;
     QFrame *m_searchPanel, *m_transportPanel, *m_messagePopup;
+    QLineEdit *m_searchInput = nullptr;
+    QLabel *m_searchMeta = nullptr;
+    QListWidget *m_searchResultsList = nullptr;
     PerformanceMonitor *m_monitor;
     bool m_forceReducedMotion = false;
     QSlider *m_seek, *m_volume, *m_albumStrip;
-    int m_volumeBeforeMute = 25;
+    int m_volumeBeforeMute = 100;
     QTimer m_poll, m_searchDelay, m_snapBack;
 #ifdef Q_OS_MACOS
     QTimer m_preparePlayback;

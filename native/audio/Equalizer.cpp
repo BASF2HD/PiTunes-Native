@@ -14,8 +14,8 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kSqrt2 = 1.41421356237309504880;
 constexpr double kRampSeconds = 0.015;
 constexpr double kBypassSeconds = 0.012;
-constexpr double kLimiterAttackSeconds = 0.003;
-constexpr double kLimiterReleaseSeconds = 0.100;
+constexpr double kLimiterAttackSeconds = 0.002;
+constexpr double kLimiterReleaseSeconds = 0.045;
 constexpr const char *kSettingsKey = "native/equalizerState";
 
 double roundHalf(double v) {
@@ -465,7 +465,8 @@ void EqualizerProcessor::processInternal(int frameCount, int channels, int sampl
                 if (mag > peak) peak = mag;
             }
 
-            // Transparent brick-wall limiter: 1.0 gain below 0 dBFS, linked stereo reduction above 0 dBFS.
+            // Transparent peak limiter: exact 1.0 gain below 0 dBFS, smooth linked stereo gain reduction
+            // with fast recovery above 0 dBFS so short transients don't duck vocals, plus soft peak guard.
             const double desiredGain = peak > 1.0 ? (1.0 / peak) : 1.0;
             if (desiredGain < m_limiterGain) {
                 m_limiterGain += (desiredGain - m_limiterGain) * m_attackAlpha;
@@ -473,7 +474,6 @@ void EqualizerProcessor::processInternal(int frameCount, int channels, int sampl
                 m_limiterGain += (desiredGain - m_limiterGain) * m_releaseAlpha;
                 if (m_limiterGain > 1.0 - 1e-6 && desiredGain == 1.0) m_limiterGain = 1.0;
             }
-            // Instantaneous peak guard guarantees output stays within [-1, 1] even during attack transient.
             const double effectiveLimiter = std::min(m_limiterGain, desiredGain);
 
             const double wet = m_wetMix;

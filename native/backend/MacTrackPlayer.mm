@@ -70,8 +70,9 @@ void eqTapProcess(MTAudioProcessingTapRef tap, CMItemCount numberFrames, MTAudio
     if (flagsOut) *flagsOut = flags;
 }
 
-void attachEqualizerMix(AVPlayerItem *item, const std::shared_ptr<PiTunes::EqualizerProcessor> &eq) {
-    if (!item || !eq || item.audioMix != nil) return;
+bool attachEqualizerMix(AVPlayerItem *item, const std::shared_ptr<PiTunes::EqualizerProcessor> &eq) {
+    if (!item || !eq) return false;
+    if (item.audioMix != nil) return true;
     AVAssetTrack *audioTrack = nil;
     for (AVPlayerItemTrack *itemTrack in item.tracks) {
         if ([itemTrack.assetTrack.mediaType isEqualToString:AVMediaTypeAudio]) {
@@ -79,7 +80,16 @@ void attachEqualizerMix(AVPlayerItem *item, const std::shared_ptr<PiTunes::Equal
             break;
         }
     }
-    if (!audioTrack) return;
+    if (!audioTrack && item.asset) {
+        NSError *loadErr = nil;
+        if ([item.asset statusOfValueForKey:@"tracks" error:&loadErr] == AVKeyValueStatusLoaded) {
+            NSArray<AVAssetTrack *> *assetAudioTracks = [item.asset tracksWithMediaType:AVMediaTypeAudio];
+            if (assetAudioTracks.count > 0) {
+                audioTrack = assetAudioTracks.firstObject;
+            }
+        }
+    }
+    if (!audioTrack) return false;
 
     auto *ctx = new EqTapContext{eq, 44100, false};
     MTAudioProcessingTapCallbacks callbacks{};
@@ -96,7 +106,7 @@ void attachEqualizerMix(AVPlayerItem *item, const std::shared_ptr<PiTunes::Equal
                                                     kMTAudioProcessingTapCreationFlag_PostEffects, &tap);
     if (err != noErr || !tap) {
         delete ctx;
-        return;
+        return false;
     }
 
     AVMutableAudioMixInputParameters *params = [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:audioTrack];
@@ -106,10 +116,12 @@ void attachEqualizerMix(AVPlayerItem *item, const std::shared_ptr<PiTunes::Equal
     AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
     mix.inputParameters = @[params];
     item.audioMix = mix;
+    return item.audioMix != nil;
 }
 } // namespace
 
 static void *kPiTunesItemStatusContext = &kPiTunesItemStatusContext;
+static void *kPiTunesItemTracksContext = &kPiTunesItemTracksContext;
 
 @interface PiTunesEqStatusObserver : NSObject {
 @public
@@ -117,26 +129,34 @@ static void *kPiTunesItemStatusContext = &kPiTunesItemStatusContext;
     __weak AVPlayerItem *observedItem;
     bool attached;
 }
+- (void)tryAttachOnMainQueue;
 @end
 
 @implementation PiTunesEqStatusObserver
+- (void)tryAttachOnMainQueue {
+    if (attached) return;
+    AVPlayerItem *item = observedItem;
+    if (!item || !eq) return;
+    if (attachEqualizerMix(item, eq)) {
+        attached = true;
+    }
+}
+
 - (void)observeValueForKeyPath:(NSString *)keyPath
                       ofObject:(id)object
                         change:(NSDictionary<NSKeyValueChangeKey, id> *)change
                        context:(void *)context {
-    if (context != kPiTunesItemStatusContext) {
+    if (context != kPiTunesItemStatusContext && context != kPiTunesItemTracksContext) {
         [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
         return;
     }
     if (attached) return;
     AVPlayerItem *item = observedItem;
-    if (!item || item.status != AVPlayerItemStatusReadyToPlay) return;
-    attached = true;
-    auto eqCopy = eq;
+    if (!item) return;
+    if (context == kPiTunesItemStatusContext && item.status != AVPlayerItemStatusReadyToPlay) return;
+    __weak PiTunesEqStatusObserver *weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (item.status == AVPlayerItemStatusReadyToPlay) {
-            attachEqualizerMix(item, eqCopy);
-        }
+        [weakSelf tryAttachOnMainQueue];
     });
 }
 @end
@@ -177,7 +197,18 @@ MacTrackPlayer::MacTrackPlayer(const QUrl &url, int volume, bool silent,
         observer->observedItem = item;
         observer->attached = false;
         m_data->statusObserver = observer;
-        [item addObserver:observer forKeyPath:@"status" options:NSKeyValueObservingOptionNew context:kPiTunesItemStatusContext];
+        [item addObserver:observer forKeyPath:@"status"
+                  options:(NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew)
+                  context:kPiTunesItemStatusContext];
+        [item addObserver:observer forKeyPath:@"tracks"
+                  options:(NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew)
+                  context:kPiTunesItemTracksContext];
+        __weak PiTunesEqStatusObserver *weakObserver = observer;
+        [item.asset loadValuesAsynchronouslyForKeys:@[@"tracks"] completionHandler:^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakObserver tryAttachOnMainQueue];
+            });
+        }];
     }
 
     const auto events = m_data->events;
@@ -194,6 +225,7 @@ MacTrackPlayer::~MacTrackPlayer() {
     m_data->events->seeking.store(false);
     if (m_data->item && m_data->statusObserver) {
         [m_data->item removeObserver:m_data->statusObserver forKeyPath:@"status" context:kPiTunesItemStatusContext];
+        [m_data->item removeObserver:m_data->statusObserver forKeyPath:@"tracks" context:kPiTunesItemTracksContext];
         m_data->statusObserver->observedItem = nil;
         m_data->statusObserver->eq.reset();
         m_data->statusObserver = nil;

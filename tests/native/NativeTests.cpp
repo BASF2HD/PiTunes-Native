@@ -28,6 +28,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QListView>
+#include <QListWidget>
 #include <QLocale>
 #include <QMenu>
 #include <QMouseEvent>
@@ -2695,6 +2696,105 @@ private slots:
             QTRY_COMPARE(eqToggle->text(), QString("Off"));
             QTRY_COMPARE(readEqEnabled(), false);
         }
+#endif
+    }
+
+    void defaultVolumeWhiteSliderAndNormalizedRankedSearch() {
+#ifdef PITUNES_LOCAL_BACKEND
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString dbPath = temp.filePath("search-vol.sqlite3");
+        Backend backend(temp.path(), nullptr, dbPath, true);
+
+        // 1. Standalone backend defaults to full volume (100)
+        QJsonObject state;
+        backend.transport()(QUrl("http://127.0.0.1/api/player/state"), false, {},
+            [&](QByteArray payload, QString) { state = QJsonDocument::fromJson(payload).object(); });
+        QCOMPARE(state["status"].toObject()["volume"].toInt(), 100);
+
+        // 2. Seed SQLite with quoted song title "'Brama Devan '" and another song so normalized/ranked search is exercised
+        {
+            const QString connName = "test-search-seed";
+            {
+                QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", connName);
+                db.setDatabaseName(dbPath);
+                QVERIFY(db.open());
+                QSqlQuery q(db);
+                QVERIFY(q.exec("INSERT INTO albums(id,folder,title,artist,year) VALUES(1,'navidrome:grp:ayusu|1987','Ayusu Nooru','Mano,Chithra',1987)"));
+                QVERIFY(q.exec("INSERT INTO albums(id,folder,title,artist,year) VALUES(2,'navidrome:grp:other|1990','Subramaniapuram','James Vasanthan',1990)"));
+                QVERIFY(q.exec("INSERT INTO tracks(file,album_id,title,artist,track,seconds,codec) VALUES('navidrome:t1',1,'''Brama Devan ''','Mano,Chithra',1,240,'m4a')"));
+                QVERIFY(q.exec("INSERT INTO tracks(file,album_id,title,artist,track,seconds,codec) VALUES('navidrome:t2',2,'Devanin Kovil','Ilaiyaraaja',1,220,'mp3')"));
+                QVERIFY(q.exec("INSERT INTO tracks(file,album_id,title,artist,track,seconds,codec) VALUES('navidrome:t3',2,'Kangal Irandal','Bellie Raj',2,210,'m4a')"));
+            }
+            QSqlDatabase::removeDatabase(connName);
+        }
+
+        const auto runSearch = [&backend](const QString &qStr) {
+            QJsonObject out;
+            QUrl url("http://127.0.0.1/api/search");
+            QUrlQuery qq;
+            qq.addQueryItem("limit", "120");
+            qq.addQueryItem("q", qStr);
+            url.setQuery(qq);
+            backend.transport()(url, false, {},
+                [&](QByteArray payload, QString) { out = QJsonDocument::fromJson(payload).object(); });
+            return out;
+        };
+
+        // Exact normalized title match despite leading/trailing quotes & spaces
+        const auto r1 = runSearch("Brama Devan");
+        QCOMPARE(r1["tracks"].toArray().size(), 1);
+        QCOMPARE(r1["tracks"].toArray().at(0).toObject()["title"].toString(), QString("'Brama Devan '"));
+
+        // Space-collapsed query ("bramadevan") also finds "'Brama Devan '"
+        const auto r2 = runSearch("bramadevan");
+        QCOMPARE(r2["tracks"].toArray().size(), 1);
+        QCOMPARE(r2["tracks"].toArray().at(0).toObject()["title"].toString(), QString("'Brama Devan '"));
+
+        // Multi-token across album + song ("Ayusu Brama") finds the track
+        const auto r3 = runSearch("Ayusu Brama");
+        QCOMPARE(r3["tracks"].toArray().size(), 1);
+        QCOMPARE(r3["tracks"].toArray().at(0).toObject()["title"].toString(), QString("'Brama Devan '"));
+
+        // 3. UI: white volume slider starts at 100 and search overlay displays clickable results list from Songs mode
+        MainWindow window(QUrl("http://127.0.0.1:8080"), false, false, backend.transport());
+        window.resize(1280, 720);
+        window.show();
+
+        QSlider *vol = nullptr;
+        for (auto *s : window.findChildren<QSlider *>()) {
+            if (s->accessibleName() == "Volume level") vol = s;
+        }
+        QVERIFY(vol);
+        QTRY_COMPARE(vol->value(), 100);
+        QVERIFY(vol->styleSheet().contains("add-page:vertical"));
+        QVERIFY(vol->styleSheet().contains("rgba(255, 255, 255, 242)"));
+
+        // Switch to Songs shelf, open search, search "Brama Devan"
+        for (auto *button : window.findChildren<QToolButton *>("browseTab")) {
+            if (button->accessibleName() == "Songs") QTest::mouseClick(button, Qt::LeftButton);
+        }
+        if (auto *popup = QApplication::activePopupWidget()) popup->hide();
+
+        QToolButton *searchBtn = nullptr;
+        for (auto *b : window.findChildren<QToolButton *>()) {
+            if (b->accessibleName() == "Open search") searchBtn = b;
+        }
+        QVERIFY(searchBtn);
+        QTest::mouseClick(searchBtn, Qt::LeftButton);
+        auto *searchInput = window.findChild<QLineEdit *>();
+        QVERIFY(searchInput);
+        searchInput->setText("Brama Devan");
+        QTest::keyClick(searchInput, Qt::Key_Return);
+
+        auto *meta = window.findChild<QLabel *>("librarySearchMeta");
+        auto *list = window.findChild<QListWidget *>("librarySearchResults");
+        QVERIFY(meta);
+        QVERIFY(list);
+        QTRY_VERIFY(list->isVisible());
+        QCOMPARE(list->count(), 1);
+        QVERIFY(list->item(0)->text().contains("Brama Devan"));
+        QVERIFY(meta->text().contains("1 result"));
 #endif
     }
 };

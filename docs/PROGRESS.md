@@ -1230,3 +1230,36 @@ to the standalone desktop audio engine and Settings UI:
   targeted Settings menu quick-toggle tests passed 5/5 in both standalone and
   release; `python3.12 -m py_compile backend/server.py` succeeded. Windows/Qt 6
   builds and appliance OS images to be validated in GitHub Actions CI.
+
+## Raw Navidrome streaming, default full volume, white volume slider, and ranked search
+
+26 December 2026 (Europe/London). Improved desktop audio parity and library
+search to match NaviGlassPlayer:
+
+- **Navidrome raw streaming & macOS EQ tap reliability:** Added `format=raw` to
+  Navidrome `/rest/stream` requests in `native/backend/Backend.cpp` (both play
+  and pre-prepare paths) to prevent unwanted server-side lossy transcoding and
+  chunked streams without `Content-Length`. Updated `native/backend/MacTrackPlayer.mm`
+  to observe both `status` and `tracks`, asynchronously preload `AVAsset`
+  `tracks`, and only mark the `MTAudioProcessingTap` attached once
+  `item.audioMix` is successfully assigned. Tuned `EqualizerProcessor` limiter
+  release (`45 ms`, `2 ms` attack) so brief peaks above `0 dBFS` do not duck
+  vocals while keeping bit-exact unity gain below `0 dBFS`.
+- **Full default volume, persistence, and white slider styling:** Changed
+  standalone default volume from `60` (`-4.44 dB`) to `100` (`0 dB`) with
+  `QSettings` persistence (`native/volume`), updated `m_volumeBeforeMute` to
+  `100`, generalized `PositionSlider` for vertical click-to-set support, and
+  styled `m_volume` with a crisp white active fill (`add-page:vertical`) and
+  white thumb matching NaviGlassPlayer.
+- **Normalized multi-token ranked search & live results dropdown:** Upgraded
+  `/api/search` in `native/backend/Backend.cpp` and `LibraryModel` ranking to
+  normalize punctuation/quotes/diacritics/spacing, match multi-token and
+  space-collapsed queries across song title, artist, album, album artist, and
+  year, and rank exact/prefix/word matches first. Added a compact frosted
+  result count and clickable `[Song]` / `[Album]` results list inside
+  `MainWindow`'s search panel (single-click focuses cover, double-click or
+  Return plays/opens).
+- Local validation (macOS arm64, Qt 5.15.19): `build/standalone` CTest passed
+  2/2 (`native-contracts` 66/66 passed, 1 Cocoa-only skipped;
+  `mac-navidrome-playback` passed); `build/release` CTest verified. Windows/Qt 6
+  builds remain to be validated in GitHub Actions CI.

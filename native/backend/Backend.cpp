@@ -322,6 +322,80 @@ QJsonObject song(const QSqlQuery &q) {
 
 const char joinedTracks[] = "SELECT t.*,a.title,a.year FROM tracks t JOIN albums a ON a.id=t.album_id";
 
+QString normalizeSearchText(const QString &value) {
+    const QString decomposed = value.normalized(QString::NormalizationForm_KD);
+    QString out;
+    out.reserve(decomposed.size());
+    bool lastSpace = true;
+    for (const QChar ch : decomposed) {
+        if (ch.category() == QChar::Mark_NonSpacing || ch.category() == QChar::Mark_SpacingCombining) continue;
+        if (ch.isLetterOrNumber()) {
+            out.append(ch.toLower());
+            lastSpace = false;
+        } else if (!lastSpace) {
+            out.append(QLatin1Char(' '));
+            lastSpace = true;
+        }
+    }
+    if (!out.isEmpty() && out.back() == QLatin1Char(' ')) out.chop(1);
+    return out;
+}
+
+QString collapseSearchSpaces(const QString &normalized) {
+    QString out;
+    out.reserve(normalized.size());
+    for (const QChar ch : normalized) {
+        if (ch != QLatin1Char(' ')) out.append(ch);
+    }
+    return out;
+}
+
+int rankSearchMatch(const QString &normTitle, const QString &normMeta,
+                    const QString &normQuery, const QStringList &tokens,
+                    const QString &collapsedQuery) {
+    if (normQuery.isEmpty() || tokens.isEmpty()) return -1;
+    const QString combined = normMeta.isEmpty() ? normTitle : (normTitle + QLatin1Char(' ') + normMeta);
+    const bool phraseInCombined = combined.contains(normQuery);
+    const auto matchesToken = [](const QString &haystack, const QString &token, bool wordStartOnly) {
+        if (!wordStartOnly) return haystack.contains(token);
+        return haystack.startsWith(token) || haystack.contains(QLatin1Char(' ') + token);
+    };
+    bool allTokens = phraseInCombined;
+    if (!allTokens) {
+        allTokens = true;
+        const bool requireWordStart = tokens.size() > 1;
+        for (const auto &token : tokens) {
+            if (!matchesToken(combined, token, requireWordStart)) {
+                allTokens = false;
+                break;
+            }
+        }
+    }
+    bool collapsedMatch = false;
+    if (!allTokens) {
+        if (collapsedQuery.size() >= 3 && collapseSearchSpaces(combined).contains(collapsedQuery)) {
+            collapsedMatch = true;
+        } else {
+            return -1;
+        }
+    }
+    if (normTitle == normQuery) return 0;
+    if (normTitle.startsWith(normQuery)) return 1;
+    if (normTitle.contains(QLatin1Char(' ') + normQuery)) return 2;
+    if (normTitle.contains(normQuery)) return 3;
+    if (!collapsedMatch) {
+        bool allInTitle = true;
+        const bool requireWordStart = tokens.size() > 1;
+        for (const auto &token : tokens) {
+            if (!matchesToken(normTitle, token, requireWordStart)) { allInTitle = false; break; }
+        }
+        if (allInTitle) return 4;
+    } else if (collapseSearchSpaces(normTitle).contains(collapsedQuery)) {
+        return 4;
+    }
+    return 5;
+}
+
 QString sourceClause(const QString &mode) {
     if (mode == "local") return " AND a.folder NOT LIKE 'navidrome:%'";
     if (mode == "navidrome") return " AND a.folder LIKE 'navidrome:%'";
@@ -1918,7 +1992,7 @@ struct Backend::Data {
     size_t mfOffset = 0;
 #endif
     bool playing = false, paused = false, loadingTrack = false, silent = false;
-    int position = -1, volume = 60;
+    int position = -1, volume = 100;
     bool shuffle = false;
     double seconds = 0;
     QString repeatMode = "off";
@@ -2063,6 +2137,7 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
     if (!silentOutput) {
         m_data->output = preferences.value("windows/audioOutput").toString();
         m_eqSettings = EqualizerSettings::loadFromPreferences();
+        m_data->volume = qBound(0, preferences.value("native/volume", 100).toInt(), 100);
 #ifdef Q_OS_WIN
         const auto mixer = preferences.value("windows/mixer", "software").toString();
         if (mixer == "hardware" || mixer == "none") m_data->mixer = mixer;
@@ -2735,7 +2810,84 @@ QJsonObject Backend::query(const QUrl &url) {
     const int offset = qBound(0, args.queryItemValue("offset").toInt(), libraryLimit);
     const int limit = qBound(1, args.queryItemValue("limit").toInt() ? args.queryItemValue("limit").toInt() : 200, 400);
     const auto sort = args.queryItemValue("sort");
-    const auto text = "%" + args.queryItemValue("q", QUrl::FullyDecoded).left(140) + "%";
+    const auto rawQuery = args.queryItemValue("q", QUrl::FullyDecoded).left(140).trimmed();
+    if (search) {
+        const auto normQuery = normalizeSearchText(rawQuery);
+        const auto tokens = normQuery.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const auto collapsedQuery = collapseSearchSpaces(normQuery);
+        if (normQuery.isEmpty() && rawQuery.isEmpty()) {
+            return {{"albums", QJsonArray{}}, {"tracks", QJsonArray{}}, {"total", 0}, {"offset", 0}, {"limit", limit},
+                    {"scanning", m_scanning}, {"scanError", m_data->scanError}};
+        }
+        struct RankedItem {
+            int rank;
+            QString sortKey;
+            QJsonObject json;
+        };
+        QVector<RankedItem> rankedAlbums;
+        QSqlQuery albumQ(db.connection);
+        albumQ.prepare("SELECT id,title,artist,year,folder FROM albums a WHERE EXISTS(SELECT 1 FROM tracks t WHERE t.album_id=a.id)" + albumSourceClause);
+        if (!albumQ.exec()) return error("Could not read the standalone music index.");
+        while (albumQ.next()) {
+            const QString title = albumQ.value(1).toString();
+            const QString artist = albumQ.value(2).toString();
+            const int year = albumQ.value(3).toInt();
+            const QString normTitle = normalizeSearchText(title);
+            const QString normMeta = normalizeSearchText(artist + (year > 0 ? QString(" %1").arg(year) : QString()));
+            int rank = -1;
+            if (!normQuery.isEmpty()) {
+                rank = rankSearchMatch(normTitle, normMeta, normQuery, tokens, collapsedQuery);
+            } else if (title.contains(rawQuery, Qt::CaseInsensitive) || artist.contains(rawQuery, Qt::CaseInsensitive)) {
+                rank = 3;
+            }
+            if (rank < 0) continue;
+            rankedAlbums.append({rank, normTitle.isEmpty() ? title.toLower() : normTitle,
+                                 QJsonObject{{"id", albumQ.value(0).toInt()}, {"title", title},
+                                             {"artist", artist}, {"year", year},
+                                             {"source", albumQ.value(4).toString().startsWith("navidrome:") ? "navidrome" : "local"},
+                                             {"artUrl", artPath(albumQ.value(0).toInt())}}});
+        }
+        std::stable_sort(rankedAlbums.begin(), rankedAlbums.end(), [](const RankedItem &a, const RankedItem &b) {
+            if (a.rank != b.rank) return a.rank < b.rank;
+            return QString::compare(a.sortKey, b.sortKey, Qt::CaseInsensitive) < 0;
+        });
+
+        QVector<RankedItem> rankedTracks;
+        QSqlQuery trackQ(db.connection);
+        trackQ.prepare(QString("SELECT t.*,a.title,a.year,a.artist FROM tracks t JOIN albums a ON a.id=t.album_id WHERE 1=1") + albumSourceClause);
+        if (!trackQ.exec()) return error("Could not read the standalone tracks.");
+        while (trackQ.next()) {
+            const QString title = trackQ.value(2).toString();
+            const QString artist = trackQ.value(3).toString();
+            const QString albumTitle = trackQ.value(7).toString();
+            const int year = trackQ.value(8).toInt();
+            const QString albumArtist = trackQ.value(9).toString();
+            const QString normTitle = normalizeSearchText(title);
+            const QString normMeta = normalizeSearchText(artist + QLatin1Char(' ') + albumTitle + QLatin1Char(' ') + albumArtist +
+                                                         (year > 0 ? QString(" %1").arg(year) : QString()));
+            int rank = -1;
+            if (!normQuery.isEmpty()) {
+                rank = rankSearchMatch(normTitle, normMeta, normQuery, tokens, collapsedQuery);
+            } else if (title.contains(rawQuery, Qt::CaseInsensitive) || artist.contains(rawQuery, Qt::CaseInsensitive) ||
+                       albumTitle.contains(rawQuery, Qt::CaseInsensitive)) {
+                rank = 3;
+            }
+            if (rank < 0) continue;
+            rankedTracks.append({rank, normTitle.isEmpty() ? title.toLower() : normTitle, song(trackQ)});
+        }
+        std::stable_sort(rankedTracks.begin(), rankedTracks.end(), [](const RankedItem &a, const RankedItem &b) {
+            if (a.rank != b.rank) return a.rank < b.rank;
+            return QString::compare(a.sortKey, b.sortKey, Qt::CaseInsensitive) < 0;
+        });
+
+        QJsonArray albumResults, trackResults;
+        for (int i = 0; i < qMin(rankedAlbums.size(), limit); ++i) albumResults.append(rankedAlbums[i].json);
+        for (int i = 0; i < qMin(rankedTracks.size(), limit); ++i) trackResults.append(rankedTracks[i].json);
+        const int total = rankedAlbums.size() + rankedTracks.size();
+        return {{"albums", albumResults}, {"tracks", trackResults}, {"total", total}, {"offset", 0}, {"limit", limit},
+                {"scanning", m_scanning}, {"scanError", m_data->scanError}};
+    }
+    const auto text = "%" + rawQuery + "%";
     QJsonArray albumResults, trackResults;
     int total = 0;
     if (albums) {
@@ -3222,6 +3374,9 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             return error("Could not change the selected device's hardware volume.");
 #endif
         m_data->volume = volume;
+        if (!m_data->silent) {
+            QSettings().setValue("native/volume", volume);
+        }
 #ifdef Q_OS_MACOS
         if (m_data->navTrack) m_data->navTrack->setVolume(volume);
 #endif
@@ -3382,7 +3537,8 @@ void Backend::play(int position, bool startPaused) {
         const QString songId = file.mid(10);
         const QString codec = d.track["codec"].toString().toLower();
         const QString ext = codec.isEmpty() ? QString("mp3") : codec;
-        QUrl streamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream", {{"id", songId}});
+        QUrl streamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream",
+                                     {{"id", songId}, {"format", "raw"}});
 #ifdef Q_OS_MACOS
         if (ext == "m4a" || ext == "mp3") {
             if (d.preparedTrack && !d.preparedTrack->failed()) {
@@ -3454,7 +3610,8 @@ void Backend::prepareNavidromeTrack(const QJsonObject &candidate) {
     if (!file.startsWith("navidrome:") || (codec != "m4a" && codec != "mp3") ||
         (d.navTrack && file == d.track["file"].toString())) return;
     d.preparedFile = file;
-    d.preparedStreamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream", {{"id", file.mid(10)}});
+    d.preparedStreamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream",
+                                      {{"id", file.mid(10)}, {"format", "raw"}});
     d.preparedTrack = std::make_unique<MacTrackPlayer>(d.preparedStreamUrl, d.volume, d.silent, d.eq);
     m_prepareExpiry.start();
 }

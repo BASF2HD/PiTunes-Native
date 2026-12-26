@@ -22,7 +22,9 @@
 #include <QFile>
 #include <QInputDialog>
 #include <QJsonArray>
+#include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QLocale>
 #include <QMenu>
 #include <QMouseEvent>
@@ -166,7 +168,8 @@ private:
 
 class PositionSlider : public QSlider {
 public:
-    explicit PositionSlider(QWidget *parent) : QSlider(Qt::Horizontal, parent) {}
+    explicit PositionSlider(QWidget *parent, Qt::Orientation orientation = Qt::Horizontal)
+        : QSlider(orientation, parent) {}
     std::function<void()> grooveClicked;
 
 protected:
@@ -176,13 +179,24 @@ protected:
         const auto handle = style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderHandle, this);
         if (event->button() == Qt::LeftButton && !handle.contains(event->pos())) {
             const auto groove = style()->subControlRect(QStyle::CC_Slider, &option, QStyle::SC_SliderGroove, this);
-            const int span = groove.width() - handle.width();
-            if (span > 0) {
-                const int position = qBound(0, event->x() - groove.left() - handle.width() / 2, span);
-                setValue(QStyle::sliderValueFromPosition(minimum(), maximum(), position, span, option.upsideDown));
-                event->accept();
-                if (grooveClicked) grooveClicked();
-                return;
+            if (orientation() == Qt::Vertical) {
+                const int span = groove.height() - handle.height();
+                if (span > 0) {
+                    const int position = qBound(0, event->y() - groove.top() - handle.height() / 2, span);
+                    setValue(QStyle::sliderValueFromPosition(minimum(), maximum(), position, span, !option.upsideDown));
+                    event->accept();
+                    if (grooveClicked) grooveClicked();
+                    return;
+                }
+            } else {
+                const int span = groove.width() - handle.width();
+                if (span > 0) {
+                    const int position = qBound(0, event->x() - groove.left() - handle.width() / 2, span);
+                    setValue(QStyle::sliderValueFromPosition(minimum(), maximum(), position, span, option.upsideDown));
+                    event->accept();
+                    if (grooveClicked) grooveClicked();
+                    return;
+                }
             }
         }
         QSlider::mousePressEvent(event);
@@ -385,14 +399,19 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     auto *volumeLayout = new QVBoxLayout(volumePanel);
     volumeLayout->setContentsMargins(4, 4, 4, 5);
     volumeLayout->setSpacing(3);
-    m_volume = new QSlider(Qt::Vertical, volumePanel);
+    auto *volumeSlider = new PositionSlider(volumePanel, Qt::Vertical);
+    m_volume = volumeSlider;
     m_volume->setRange(0, 100);
+    m_volume->setValue(100);
     m_volume->setFixedSize(36, 112);
     m_volume->setAccessibleName("Volume level");
     m_volume->setStyleSheet(
         "QSlider { background: transparent; }"
-        "QSlider::groove:vertical { width: 4px; background: #393c48; border-radius: 2px; }"
-        "QSlider::handle:vertical { height: 14px; margin: 0 -5px; border-radius: 7px; background: #ecedf5; }");
+        "QSlider::groove:vertical { width: 4px; background: rgba(255, 255, 255, 51); border-radius: 2px; }"
+        "QSlider::add-page:vertical { width: 4px; background: rgba(255, 255, 255, 242); border-radius: 2px; }"
+        "QSlider::sub-page:vertical { width: 4px; background: rgba(255, 255, 255, 51); border-radius: 2px; }"
+        "QSlider::handle:vertical { height: 14px; width: 14px; margin: 0 -5px; border-radius: 7px; background: #ffffff; }");
+    volumeSlider->grooveClicked = [this] { command("/api/player/volume", {{"volume", m_volume->value()}}); };
     volumeLayout->addWidget(m_volume, 0, Qt::AlignHCenter);
     m_mute = iconButton(PlayerIcon::Volume, "Mute");
     m_mute->setObjectName("roundControl");
@@ -427,6 +446,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     auto *searchBar = new QHBoxLayout;
     searchLayout->addLayout(searchBar);
     auto *search = new QLineEdit(m_searchPanel);
+    m_searchInput = search;
     search->setPlaceholderText("Search albums and songs");
     search->setAccessibleName("Search library");
     search->setClearButtonEnabled(true);
@@ -436,6 +456,27 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     searchBar->addWidget(keyboardButton);
     auto *closeSearch = iconButton(PlayerIcon::Close, "Close search");
     searchBar->addWidget(closeSearch);
+    m_searchMeta = new QLabel(m_searchPanel);
+    m_searchMeta->setObjectName("librarySearchMeta");
+    m_searchMeta->setTextFormat(Qt::PlainText);
+    m_searchMeta->setStyleSheet("QLabel#librarySearchMeta { color: rgba(220, 227, 242, 185); font-size: 11px; padding: 1px 4px; }");
+    m_searchMeta->hide();
+    searchLayout->addWidget(m_searchMeta);
+    m_searchResultsList = new QListWidget(m_searchPanel);
+    m_searchResultsList->setObjectName("librarySearchResults");
+    m_searchResultsList->setAccessibleName("Search results");
+    m_searchResultsList->setFrameShape(QFrame::NoFrame);
+    m_searchResultsList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_searchResultsList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_searchResultsList->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_searchResultsList->setMaximumHeight(220);
+    m_searchResultsList->setStyleSheet(
+        "QListWidget#librarySearchResults { background: transparent; border: 0; outline: 0; color: #f2f5fc; font-size: 12px; }"
+        "QListWidget#librarySearchResults::item { padding: 6px 8px; border-radius: 6px; margin: 1px 0; }"
+        "QListWidget#librarySearchResults::item:hover { background: rgba(255, 255, 255, 22); }"
+        "QListWidget#librarySearchResults::item:selected { background: rgba(255, 255, 255, 42); color: #ffffff; }");
+    m_searchResultsList->hide();
+    searchLayout->addWidget(m_searchResultsList);
     auto *keyboard = new TouchKeyboard(m_searchPanel);
     searchLayout->addWidget(keyboard);
     keyboard->watch(search, false);
@@ -633,6 +674,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
                 m_searchResults = false;
                 m_library->search({});
             }
+            updateSearchResults();
             m_flow->setFocus();
             scheduleReturnToPlayback();
         }
@@ -640,20 +682,64 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     auto *dismissSearch = new QShortcut(QKeySequence(Qt::Key_Escape), m_searchPanel);
     dismissSearch->setContext(Qt::WidgetWithChildrenShortcut);
     connect(dismissSearch, &QShortcut::activated, closeSearch, &QToolButton::click);
-    connect(search, &QLineEdit::textChanged, this, [this] { m_searchDelay.start(220); });
+    connect(search, &QLineEdit::textChanged, this, [this] {
+        m_searchDelay.start(220);
+        if (m_searchInput && m_searchInput->text().trimmed().isEmpty()) {
+            updateSearchResults();
+        }
+    });
     m_searchDelay.setSingleShot(true);
     connect(&m_searchDelay, &QTimer::timeout, this, [this, search] {
         if (m_demo) return;
         const auto query = search->text().trimmed();
         m_searchResults = !query.isEmpty();
+        if (m_searchResults) {
+            m_searchMeta->setText("Searching…");
+            m_searchMeta->show();
+            placeOverlays();
+        }
         m_library->search(query);
+        if (!m_searchResults) updateSearchResults();
     });
     connect(search, &QLineEdit::returnPressed, this, [this, search, keyboard] {
         keyboard->hide();
         m_searchDelay.stop();
         const auto query = search->text().trimmed();
         m_searchResults = !query.isEmpty();
-        if (!m_demo) m_library->search(query);
+        if (!m_demo) {
+            if (m_searchResults && m_library->searching() && m_library->rowCount() > 0 &&
+                !m_library->loading()) {
+                const int row = qBound(0, m_flow->currentIndex(), m_library->rowCount() - 1);
+                showAlbum(row, true);
+                return;
+            }
+            if (m_searchResults) {
+                m_searchMeta->setText("Searching…");
+                m_searchMeta->show();
+                placeOverlays();
+            }
+            m_library->search(query);
+        }
+        if (!m_searchResults) updateSearchResults();
+    });
+    connect(m_searchResultsList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (!item) return;
+        const int row = item->data(Qt::UserRole).toInt();
+        if (row >= 0 && row < m_library->rowCount()) {
+            m_initialAlbumFocused = true;
+            m_flow->select(row, true);
+            syncAlbumStrip();
+        }
+    });
+    connect(m_searchResultsList, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
+        if (!item) return;
+        const int row = item->data(Qt::UserRole).toInt();
+        if (row >= 0 && row < m_library->rowCount()) {
+            m_initialAlbumFocused = true;
+            m_flow->select(row, false);
+            syncAlbumStrip();
+            showAlbum(row, true);
+        }
     });
     connect(m_flow, &CoverFlowWidget::activated, this, [this](int row) { showAlbum(row); });
     connect(m_flow, &CoverFlowWidget::selectionChanged, this, [this](int row) {
@@ -663,6 +749,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         closeTrackDrawer();
         m_pendingAlbumRow = -1;
         syncAlbumStrip();
+        syncSearchSelection(row);
         if (!m_demo && row >= m_library->rowCount() - 24) m_library->loadNext();
         scheduleReturnToPlayback();
     });
@@ -729,6 +816,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         syncAlbumStrip();
         m_captionActions->setVisible(m_library->rowCount() > 0);
         syncCaptionHeart();
+        updateSearchResults();
         if (!m_favouritesReady) refreshFavourites();
         placeOverlays();
         setMessage({});
@@ -1340,6 +1428,12 @@ void MainWindow::placeOverlays() {
     m_captionHeart->move(caption.right() + 5, caption.top() + m_captionActions->height() + 2);
     if (m_searchPanel->isVisible()) {
         m_searchPanel->setFixedWidth(qMin(575, m_flow->width() - 16));
+        if (m_searchResultsList && m_searchResultsList->isVisible()) {
+            const int avail = qMax(88, m_flow->height() - footerHeight - 108);
+            const int itemCount = m_searchResultsList->count();
+            const int rowH = itemCount > 0 ? qMax(28, m_searchResultsList->sizeHintForRow(0)) : 32;
+            m_searchResultsList->setFixedHeight(qMin(qMin(220, avail), itemCount * rowH + 6));
+        }
         m_searchPanel->adjustSize();
         m_searchPanel->move((m_flow->width() - m_searchPanel->width()) / 2, 10);
         m_searchPanel->raise();
@@ -1366,6 +1460,66 @@ void MainWindow::placeOverlays() {
 void MainWindow::watchBrowsePopup(QMenu *menu) {
     connect(menu, &QMenu::aboutToShow, &m_snapBack, &QTimer::stop);
     connect(menu, &QMenu::aboutToHide, this, [this] { QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback); });
+}
+
+void MainWindow::updateSearchResults() {
+    if (!m_searchMeta || !m_searchResultsList) return;
+    const QString query = m_searchInput ? m_searchInput->text().trimmed() : QString();
+    if (!m_searchPanel->isVisible() || query.isEmpty() || !m_library->searching()) {
+        m_searchMeta->hide();
+        m_searchResultsList->clear();
+        m_searchResultsList->hide();
+        if (m_searchPanel->isVisible()) placeOverlays();
+        return;
+    }
+    const int count = m_library->rowCount();
+    if (m_library->loading()) {
+        m_searchMeta->setText("Searching…");
+    } else if (count == 0) {
+        m_searchMeta->setText(QString("No results for \"%1\"").arg(query));
+    } else {
+        m_searchMeta->setText(QString("%1 %2 for \"%3\"").arg(count).arg(count == 1 ? "result" : "results", query));
+    }
+    m_searchMeta->show();
+
+    const QSignalBlocker blocker(m_searchResultsList);
+    m_searchResultsList->clear();
+    const int shown = qMin(count, 80);
+    for (int i = 0; i < shown; ++i) {
+        const auto *entry = m_library->entry(i);
+        if (!entry) continue;
+        const QString badge = entry->kind == CoverEntry::AlbumCover ? "Album" : "Song";
+        const QString title = entry->face.title.trimmed().isEmpty() ? QString("Untitled") : entry->face.title.trimmed();
+        QString meta;
+        if (entry->kind == CoverEntry::TrackCover) {
+            QStringList parts;
+            if (!entry->track.artist.trimmed().isEmpty()) parts << entry->track.artist.trimmed();
+            if (!entry->track.album.trimmed().isEmpty()) parts << entry->track.album.trimmed();
+            meta = parts.join(" · ");
+        } else {
+            meta = entry->face.artist.trimmed();
+        }
+        const QString label = meta.isEmpty()
+            ? QString("[%1]  %2").arg(badge, title)
+            : QString("[%1]  %2  —  %3").arg(badge, title, meta);
+        auto *item = new QListWidgetItem(label, m_searchResultsList);
+        item->setData(Qt::UserRole, i);
+    }
+    m_searchResultsList->setVisible(shown > 0);
+    if (shown > 0) {
+        syncSearchSelection(qBound(0, m_flow->currentIndex(), shown - 1));
+    }
+    placeOverlays();
+}
+
+void MainWindow::syncSearchSelection(int row) {
+    if (!m_searchResultsList || !m_searchResultsList->isVisible()) return;
+    const QSignalBlocker blocker(m_searchResultsList);
+    if (row >= 0 && row < m_searchResultsList->count()) {
+        m_searchResultsList->setCurrentRow(row);
+    } else {
+        m_searchResultsList->clearSelection();
+    }
 }
 
 void MainWindow::command(const QString &path, const QJsonObject &body) {

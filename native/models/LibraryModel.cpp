@@ -8,6 +8,37 @@
 #include <algorithm>
 
 namespace PiTunes {
+namespace {
+QString normalizeQueryText(const QString &value) {
+    const QString decomposed = value.normalized(QString::NormalizationForm_KD);
+    QString out;
+    out.reserve(decomposed.size());
+    bool lastSpace = true;
+    for (const QChar ch : decomposed) {
+        if (ch.category() == QChar::Mark_NonSpacing || ch.category() == QChar::Mark_SpacingCombining) continue;
+        if (ch.isLetterOrNumber()) {
+            out.append(ch.toLower());
+            lastSpace = false;
+        } else if (!lastSpace) {
+            out.append(QLatin1Char(' '));
+            lastSpace = true;
+        }
+    }
+    if (!out.isEmpty() && out.back() == QLatin1Char(' ')) out.chop(1);
+    return out;
+}
+
+int searchEntryRank(const CoverEntry &entry, const QString &normQuery) {
+    if (normQuery.isEmpty()) return 0;
+    const QString title = normalizeQueryText(entry.face.title);
+    if (title == normQuery) return 0;
+    if (title.startsWith(normQuery)) return 1;
+    if (title.contains(QLatin1Char(' ') + normQuery)) return 2;
+    if (title.contains(normQuery)) return 3;
+    return 4;
+}
+} // namespace
+
 bool CoverEntry::matchesPlayback(const PlayerState &player) const {
     if (player.track.file.isEmpty()) return false;
     if (kind == StationCover) return player.source == "radio" && radioStreamUrl(station) == player.track.file;
@@ -170,6 +201,21 @@ void LibraryModel::loadNext() {
         if (searching || m_kind == CoverEntry::AlbumCover) {
             for (const auto &value : result["albums"].toArray())
                 rows.append({CoverEntry::AlbumCover, Album::fromJson(value.toObject()), {}, {}, {}});
+        }
+        if (searching && rows.size() > 1) {
+            const QString normQuery = normalizeQueryText(m_search);
+            const bool preferTracks = m_kind == CoverEntry::TrackCover;
+            QCollator collator;
+            collator.setCaseSensitivity(Qt::CaseInsensitive);
+            std::stable_sort(rows.begin(), rows.end(), [&](const CoverEntry &a, const CoverEntry &b) {
+                const int rankA = searchEntryRank(a, normQuery);
+                const int rankB = searchEntryRank(b, normQuery);
+                if (rankA != rankB) return rankA < rankB;
+                if (a.kind != b.kind) {
+                    return preferTracks ? (a.kind == CoverEntry::TrackCover) : (a.kind == CoverEntry::AlbumCover);
+                }
+                return collator.compare(a.face.title, b.face.title) < 0;
+            });
         }
         if (!searching && m_kind == CoverEntry::StationCover) {
             const auto makeStationEntry = [](const QJsonObject &station) -> CoverEntry {
