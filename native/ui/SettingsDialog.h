@@ -11,7 +11,8 @@ class SettingsDialog : public QDialog {
 public:
     SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *parent = nullptr,
                    AnimationMode animation = AnimationMode::Full, PerformanceMonitor *monitor = nullptr,
-                   bool forceReducedMotion = false, int animationFrameRate = 30);
+                   bool forceReducedMotion = false, int animationFrameRate = 30,
+                   const QString &initialTab = {});
 
 signals:
     void animationModeChanged(AnimationMode mode);

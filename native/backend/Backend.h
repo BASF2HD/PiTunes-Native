@@ -1,5 +1,6 @@
 #pragma once
 
+#include "audio/Equalizer.h"
 #include "networking/ApiClient.h"
 #include <QJsonArray>
 #include <QSet>
@@ -59,6 +60,8 @@ private:
     std::shared_ptr<std::atomic<bool>> m_radioEnrichCancel;
     QSet<QString> m_attemptedRadioFavicons;
     bool m_enrichingRadio = false;
+    EqualizerSettings m_eqSettings;
+    QJsonObject equalizerPayload(const QString &message = {}) const;
     void scan();
     void warmArtCache();
     void enrichRadioFavicons();

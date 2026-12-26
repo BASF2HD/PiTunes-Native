@@ -176,6 +176,15 @@ void drawIconVector(QPainter &painter, PlayerIcon icon, const QColor &color, con
         }
         break;
     }
+    case PlayerIcon::Equalizer: {
+        const struct { double x; double y; } sliders[]{{6., 15.}, {12., 9.}, {18., 13.}};
+        for (const auto &s : sliders) {
+            stroke({{s.x, 4.}, {s.x, s.y - 2.6}});
+            stroke({{s.x, s.y + 2.6}, {s.x, 20.}});
+            circle({s.x, s.y}, 2.1, false);
+        }
+        break;
+    }
     }
     painter.restore();
 }

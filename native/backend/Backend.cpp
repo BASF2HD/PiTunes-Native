@@ -1930,6 +1930,7 @@ struct Backend::Data {
     QStringList albumSequence;
     int albumPosition = -1;
     QJsonObject track;
+    std::shared_ptr<EqualizerProcessor> eq = std::make_shared<EqualizerProcessor>();
     std::atomic<ma_uint64> frames{0};
     std::atomic_bool eof{false};
 
@@ -1953,9 +1954,9 @@ struct Backend::Data {
 
     static void render(ma_device *device, void *output, const void *, ma_uint32 count) {
         auto *data = static_cast<Data *>(device->pUserData);
+        auto *out = static_cast<float *>(output);
         if (data->radio) {
             auto &stream = *data->radio;
-            auto *out = static_cast<float *>(output);
             ma_uint32 written = 0;
             while (written < count) {
                 ma_uint32 available = count - written;
@@ -1966,6 +1967,9 @@ struct Backend::Data {
                 written += available;
             }
             std::memset(out + written * stream.channels, 0, (count - written) * stream.channels * sizeof(float));
+            if (data->eq && stream.channels > 0 && stream.rate > 0) {
+                data->eq->processInterleaved(out, int(count), int(stream.channels), int(stream.rate));
+            }
             data->frames.fetch_add(written, std::memory_order_relaxed);
             if (written < count && stream.finished.load(std::memory_order_acquire))
                 data->eof.store(true, std::memory_order_release);
@@ -1973,7 +1977,6 @@ struct Backend::Data {
         }
 #ifdef Q_OS_WIN
         if (data->mfReader) {
-            auto *out = static_cast<float *>(output);
             const ma_uint32 ch = data->channels ? data->channels : 2;
             ma_uint32 written = 0;
             while (written < count) {
@@ -2015,6 +2018,9 @@ struct Backend::Data {
                     break;
                 }
             }
+            if (data->eq && ch > 0 && data->sampleRate > 0) {
+                data->eq->processInterleaved(out, int(count), int(ch), int(data->sampleRate));
+            }
             data->frames.fetch_add(written, std::memory_order_relaxed);
             return;
         }
@@ -2029,12 +2035,21 @@ struct Backend::Data {
                 std::memset(static_cast<char *>(output) + frames * bytesPerFrame, 0, (count - frames) * bytesPerFrame);
                 data->eof.store(true, std::memory_order_release);
             }
+            if (data->eq && data->channels > 0 && data->sampleRate > 0) {
+                data->eq->processInterleaved(out, int(count), int(data->channels), int(data->sampleRate));
+            }
             data->frames.fetch_add(frames, std::memory_order_relaxed);
             return;
         }
 #endif
         ma_uint64 read = 0;
         const auto result = ma_decoder_read_pcm_frames(&data->decoder, output, count, &read);
+        if (read < count && data->channels > 0) {
+            std::memset(out + read * data->channels, 0, (count - read) * data->channels * sizeof(float));
+        }
+        if (data->eq && data->channels > 0 && data->sampleRate > 0) {
+            data->eq->processInterleaved(out, int(count), int(data->channels), int(data->sampleRate));
+        }
         data->frames.fetch_add(read, std::memory_order_relaxed);
         if (result != MA_SUCCESS || read < count) data->eof.store(true, std::memory_order_release);
     }
@@ -2047,12 +2062,14 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
     QSettings preferences;
     if (!silentOutput) {
         m_data->output = preferences.value("windows/audioOutput").toString();
+        m_eqSettings = EqualizerSettings::loadFromPreferences();
 #ifdef Q_OS_WIN
         const auto mixer = preferences.value("windows/mixer", "software").toString();
         if (mixer == "hardware" || mixer == "none") m_data->mixer = mixer;
         if (preferences.value("windows/outputMode").toString() == "exclusive") m_data->outputMode = "exclusive";
 #endif
     }
+    if (m_data->eq) m_data->eq->applySettings(m_eqSettings);
     m_folder = initialFolder.isEmpty()
         ? preferences.value("windows/musicDirectory", QStandardPaths::writableLocation(QStandardPaths::MusicLocation)).toString()
         : QDir(initialFolder).absolutePath();
@@ -2622,10 +2639,20 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
     callback(QJsonDocument(result).toJson(QJsonDocument::Compact), {});
 }
 
+QJsonObject Backend::equalizerPayload(const QString &message) const {
+    auto obj = m_eqSettings.toJson();
+    obj["ok"] = true;
+    obj["supported"] = true;
+    obj["platform"] = "standalone";
+    if (!message.isEmpty()) obj["message"] = message;
+    return obj;
+}
+
 QJsonObject Backend::query(const QUrl &url) {
     const auto path = url.path();
     if (path == "/api/player/state") return status();
     if (path == "/api/navidrome/status") return navidromeStatus();
+    if (path == "/api/audio/equalizer") return equalizerPayload();
     if (path == "/api/settings")
         return {{"settings", QJsonObject{{"music_directory", m_folder}, {"storage_source", "local"}}}};
     if (path == "/api/audio/devices") {
@@ -2972,6 +2999,44 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             });
         }
         return {{"ok", true}, {"stationId", matchedId}};
+    }
+    if (path == "/api/audio/equalizer") {
+        const auto action = textValue(body["action"]);
+        QString msg;
+        if (action == "reset") {
+            m_eqSettings.reset();
+            msg = "Equalizer reset to Flat.";
+        } else if (action == "apply_preset") {
+            const auto id = textValue(body["presetId"]);
+            if (!m_eqSettings.applyPreset(id)) return error("Equalizer preset not found.");
+            const auto *preset = m_eqSettings.findPreset(id);
+            msg = preset ? QString("Applied preset \"%1\".").arg(preset->name) : QString("Preset applied.");
+        } else if (action == "save_preset") {
+            QString err;
+            EqualizerPreset saved;
+            if (!m_eqSettings.saveCustomPreset(textValue(body["name"]), err, &saved)) return error(err);
+            msg = QString("Saved preset \"%1\".").arg(saved.name);
+        } else if (action == "delete_preset") {
+            if (!m_eqSettings.deleteCustomPreset(textValue(body["id"]))) return error("Custom preset not found.");
+            msg = "Custom preset deleted.";
+        } else {
+            if (body.contains("enabled")) m_eqSettings.setEnabled(boolValue(body["enabled"]));
+            if (body.contains("bands") && body["bands"].isArray()) {
+                const auto arr = body["bands"].toArray();
+                for (int i = 0; i < qMin(arr.size(), kEqualizerBandCount); ++i) {
+                    m_eqSettings.setBand(i, arr.at(i).toDouble());
+                }
+            } else if (body.contains("bandIndex") && body.contains("gain")) {
+                m_eqSettings.setBand(body["bandIndex"].toInt(-1), body["gain"].toDouble());
+            } else if (body.contains("presetId")) {
+                m_eqSettings.applyPreset(textValue(body["presetId"]));
+            }
+            if (body.contains("preamp")) m_eqSettings.setPreamp(body["preamp"].toDouble());
+        }
+        if (m_data->eq) m_data->eq->applySettings(m_eqSettings);
+        const bool persist = !body.contains("persist") || boolValue(body["persist"]);
+        if (!m_data->silent && persist) m_eqSettings.saveToPreferences();
+        return equalizerPayload(msg);
     }
     if (path == "/api/audio/output") {
         if (m_data->playing || m_data->paused) return error("Stop playback before switching output.");
@@ -3325,7 +3390,7 @@ void Backend::play(int position, bool startPaused) {
                 d.navTrack = std::move(d.preparedTrack);
                 d.navTrack->setVolume(d.volume);
             } else {
-                d.navTrack = std::make_unique<MacTrackPlayer>(streamUrl, d.volume, d.silent);
+                d.navTrack = std::make_unique<MacTrackPlayer>(streamUrl, d.volume, d.silent, d.eq);
             }
             clearPreparedTrack();
             d.navStreamUrl = streamUrl;
@@ -3390,7 +3455,7 @@ void Backend::prepareNavidromeTrack(const QJsonObject &candidate) {
         (d.navTrack && file == d.track["file"].toString())) return;
     d.preparedFile = file;
     d.preparedStreamUrl = subsonicUrl(m_navUrl, m_navUser, m_navPass, "stream", {{"id", file.mid(10)}});
-    d.preparedTrack = std::make_unique<MacTrackPlayer>(d.preparedStreamUrl, d.volume, d.silent);
+    d.preparedTrack = std::make_unique<MacTrackPlayer>(d.preparedStreamUrl, d.volume, d.silent, d.eq);
     m_prepareExpiry.start();
 }
 #endif
@@ -3555,6 +3620,7 @@ void Backend::startOutput(double decodedSeconds, bool startPaused) {
         config.playback.pDeviceID = &id;
     }
 #endif
+    if (d.eq) d.eq->resetState();
     if (ma_device_init(&d.context, &config, &d.device) != MA_SUCCESS) {
         stop();
         d.problem = d.outputMode == "exclusive"

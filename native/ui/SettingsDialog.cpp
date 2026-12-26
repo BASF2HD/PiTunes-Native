@@ -2,6 +2,7 @@
 #include "PerformanceMonitor.h"
 #include "PlayerIcons.h"
 #include "TouchKeyboard.h"
+#include "audio/Equalizer.h"
 #include "models/Domain.h"
 #include <QCheckBox>
 #include <QComboBox>
@@ -27,6 +28,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSettings>
+#include <QSlider>
 #include <QCoreApplication>
 #include <QDir>
 #include <QSpinBox>
@@ -42,6 +44,8 @@
 #include <QScreen>
 #include <QGuiApplication>
 #include <QTimer>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #ifdef Q_OS_MACOS
 #include <CoreAudio/CoreAudio.h>
@@ -384,8 +388,239 @@ void populateMacOutputs(QComboBox *choice) {
 #endif
 }
 
+class EqSlider final : public QSlider {
+public:
+    explicit EqSlider(Qt::Orientation orientation, QWidget *parent = nullptr)
+        : QSlider(orientation, parent) {
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::StrongFocus);
+        setMouseTracking(true);
+        if (orientation == Qt::Vertical) {
+            setFixedWidth(26);
+            setMinimumHeight(86);
+            setMaximumHeight(104);
+        } else {
+            setFixedHeight(22);
+            setMinimumWidth(140);
+        }
+    }
+
+    void setBypassed(bool bypassed) {
+        if (m_bypassed == bypassed) return;
+        m_bypassed = bypassed;
+        update();
+    }
+
+    void setResetCallback(std::function<void()> cb) { m_onReset = std::move(cb); }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (!isEnabled()) p.setOpacity(0.38);
+        else if (m_bypassed) p.setOpacity(0.55);
+
+        const int minV = minimum();
+        const int maxV = maximum();
+        const double span = std::max(1, maxV - minV);
+        const double norm = double(value() - minV) / span;
+        const double zeroNorm = std::clamp(double(0 - minV) / span, 0.0, 1.0);
+        const bool active = m_dragging || underMouse() || hasFocus();
+
+        constexpr double trackThickness = 4.0;
+        constexpr double thumbRadius = 6.2;
+        constexpr double pad = thumbRadius + 2.0;
+
+        if (orientation() == Qt::Vertical) {
+            const double cx = width() * 0.5;
+            const double top = pad;
+            const double bottom = height() - pad;
+            const double len = std::max(1.0, bottom - top);
+            const double yZero = bottom - zeroNorm * len;
+            const double yVal = bottom - norm * len;
+
+            // Subtle 0 dB center reference tick
+            p.setPen(QPen(QColor(154, 166, 191, 95), 1.0));
+            p.drawLine(QPointF(cx - 7.5, yZero), QPointF(cx + 7.5, yZero));
+
+            // Background groove
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor("#2c3445"));
+            p.drawRoundedRect(QRectF(cx - trackThickness * 0.5, top, trackThickness, len), 2.0, 2.0);
+
+            // Active fill from 0 dB midpoint to current value
+            const double fillTop = std::min(yZero, yVal);
+            const double fillHeight = std::abs(yVal - yZero);
+            if (fillHeight > 0.5) {
+                p.setBrush(m_bypassed ? QColor("#7f8aa1") : QColor("#dfe6f5"));
+                p.drawRoundedRect(QRectF(cx - trackThickness * 0.5, fillTop, trackThickness, fillHeight), 2.0, 2.0);
+            }
+
+            // Crisp circular thumb
+            p.setBrush(active ? QColor("#ffffff") : QColor("#eef2fa"));
+            p.setPen(QPen(QColor(16, 20, 29, 170), 1.0));
+            p.drawEllipse(QPointF(cx, yVal), active ? thumbRadius + 0.6 : thumbRadius,
+                          active ? thumbRadius + 0.6 : thumbRadius);
+        } else {
+            const double cy = height() * 0.5;
+            const double left = pad;
+            const double right = width() - pad;
+            const double len = std::max(1.0, right - left);
+            const double xZero = left + zeroNorm * len;
+            const double xVal = left + norm * len;
+
+            // Subtle 0 dB reference tick
+            p.setPen(QPen(QColor(154, 166, 191, 95), 1.0));
+            p.drawLine(QPointF(xZero, cy - 6.5), QPointF(xZero, cy + 6.5));
+
+            // Background groove
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor("#2c3445"));
+            p.drawRoundedRect(QRectF(left, cy - trackThickness * 0.5, len, trackThickness), 2.0, 2.0);
+
+            // Active fill from 0 dB to current value
+            const double fillLeft = std::min(xZero, xVal);
+            const double fillWidth = std::abs(xVal - xZero);
+            if (fillWidth > 0.5) {
+                p.setBrush(m_bypassed ? QColor("#7f8aa1") : QColor("#dfe6f5"));
+                p.drawRoundedRect(QRectF(fillLeft, cy - trackThickness * 0.5, fillWidth, trackThickness), 2.0, 2.0);
+            }
+
+            // Crisp circular thumb
+            p.setBrush(active ? QColor("#ffffff") : QColor("#eef2fa"));
+            p.setPen(QPen(QColor(16, 20, 29, 170), 1.0));
+            p.drawEllipse(QPointF(xVal, cy), active ? thumbRadius + 0.6 : thumbRadius,
+                          active ? thumbRadius + 0.6 : thumbRadius);
+        }
+    }
+
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() != Qt::LeftButton || !isEnabled()) {
+            QSlider::mousePressEvent(event);
+            return;
+        }
+        m_dragging = true;
+        setValueFromPos(eventPos(event));
+        emit sliderPressed();
+        update();
+        event->accept();
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (m_dragging && (event->buttons() & Qt::LeftButton)) {
+            setValueFromPos(eventPos(event));
+            emit sliderMoved(value());
+            event->accept();
+            return;
+        }
+        QSlider::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        if (m_dragging && event->button() == Qt::LeftButton) {
+            m_dragging = false;
+            emit sliderReleased();
+            update();
+            event->accept();
+            return;
+        }
+        QSlider::mouseReleaseEvent(event);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton && isEnabled()) {
+            m_dragging = false;
+            setValue(0);
+            if (m_onReset) m_onReset();
+            event->accept();
+            return;
+        }
+        QSlider::mouseDoubleClickEvent(event);
+    }
+
+    void enterEvent(
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        QEnterEvent *event
+#else
+        QEvent *event
+#endif
+    ) override {
+        update();
+        QSlider::enterEvent(event);
+    }
+
+    void leaveEvent(QEvent *event) override {
+        update();
+        QSlider::leaveEvent(event);
+    }
+
+private:
+    static QPointF eventPos(const QMouseEvent *event) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        return event->position();
+#else
+        return event->localPos();
+#endif
+    }
+
+    void setValueFromPos(const QPointF &pos) {
+        constexpr double pad = 8.2;
+        double norm = 0.0;
+        if (orientation() == Qt::Vertical) {
+            const double len = std::max(1.0, height() - 2.0 * pad);
+            norm = (height() - pad - pos.y()) / len;
+        } else {
+            const double len = std::max(1.0, width() - 2.0 * pad);
+            norm = (pos.x() - pad) / len;
+        }
+        norm = std::clamp(norm, 0.0, 1.0);
+        const int v = int(std::lround(minimum() + norm * (maximum() - minimum())));
+        setValue(std::clamp(v, minimum(), maximum()));
+    }
+
+    bool m_bypassed = false;
+    bool m_dragging = false;
+    std::function<void()> m_onReset;
+};
+
+QString promptEqualizerPresetName(QWidget *parent) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle("Save equalizer preset");
+    dialog.setWindowModality(Qt::ApplicationModal);
+    dialog.setFixedWidth(340);
+    dialog.setStyleSheet(
+        "QDialog { background: #141821; color: #f2f4fb; }"
+        "QLabel { color: #dce3f2; font-size: 13px; background: transparent; }"
+        "QLineEdit { color: white; background: #202631; border: 1px solid #404a5c; border-radius: 5px; padding: 5px 8px; font-size: 13px; }"
+        "QPushButton { color: white; background: #202631; border: 1px solid #404a5c; border-radius: 5px; padding: 5px 12px; font-size: 13px; }"
+        "QPushButton:hover { border-color: #8393b0; }");
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(10);
+    auto *label = new QLabel("Preset name:", &dialog);
+    layout->addWidget(label);
+    auto *edit = new QLineEdit(&dialog);
+    edit->setMaxLength(40);
+    edit->setPlaceholderText("e.g. Late Night, Studio Monitors");
+    layout->addWidget(edit);
+    auto *buttons = new QHBoxLayout;
+    buttons->addStretch();
+    auto *cancel = new QPushButton("Cancel", &dialog);
+    auto *save = new QPushButton("Save", &dialog);
+    save->setDefault(true);
+    buttons->addWidget(cancel);
+    buttons->addWidget(save);
+    layout->addLayout(buttons);
+    QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    QObject::connect(save, &QPushButton::clicked, &dialog, &QDialog::accept);
+    edit->setFocus();
+    if (dialog.exec() != QDialog::Accepted) return {};
+    return edit->text().trimmed();
+}
+
 SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *parent,
-                               AnimationMode animation, PerformanceMonitor *monitor, bool forceReducedMotion, int animationFrameRate)
+                               AnimationMode animation, PerformanceMonitor *monitor, bool forceReducedMotion,
+                               int animationFrameRate, const QString &initialTab)
     : QDialog(parent) {
     setWindowTitle("Application settings");
     constexpr QSize defaultSize(520, 380);
@@ -447,7 +682,13 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         "QCheckBox::indicator:hover { border-color: #ffffff; }"
         "QCheckBox::indicator:checked { background: #e8edf8; border-color: #ffffff; }"
         "QPushButton:hover, QPushButton:focus { border-color: #8393b0; }"
-        "QPushButton:disabled { color: #8993a5; }");
+        "QPushButton:disabled { color: #8993a5; }"
+        "QPushButton#eqEnableToggle { min-width: 58px; padding: 3px 12px; border-radius: 12px; font-weight: 600; }"
+        "QPushButton#eqEnableToggle:checked { background: #e8edf8; color: #10141d; border-color: #ffffff; }"
+        "QFrame#eqBandsContainer { background: #171b25; border: 1px solid #2b3240; border-radius: 6px; }"
+        "QLabel#eqBandValue { color: #dce3f2; font-size: 10px; background: transparent; }"
+        "QLabel#eqBandFreq { color: #9aa6bf; font-size: 10px; background: transparent; }"
+        "QLabel#eqHint { color: #9aa6bf; font-size: 11px; background: transparent; }");
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     auto *surface = new QFrame(this);
@@ -645,8 +886,18 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             status->setText(saved ? "Saved " + QFileInfo(path).fileName() : "Could not save the benchmark CSV.");
         });
     };
+    const auto selectInitialTab = [tabs, initialTab] {
+        if (initialTab.isEmpty()) return;
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->tabText(i).compare(initialTab, Qt::CaseInsensitive) == 0) {
+                tabs->setCurrentIndex(i);
+                return;
+            }
+        }
+    };
     if (!api) {
         setupDisplaySettings(page("System"));
+        selectInitialTab();
         return;
     }
 
@@ -1141,6 +1392,337 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
 #endif
     setupApplianceAudio(false);
 
+    // Equalizer tab (right after Audio)
+    auto *eqForm = page("Equalizer");
+    eqForm->setSpacing(6);
+    auto *eqBanner = new QLabel(this);
+    eqBanner->setObjectName("eqUnsupportedBanner");
+    eqBanner->setWordWrap(true);
+    eqBanner->setStyleSheet("color: #c8d2e5; background: #1a202d; border: 1px solid #30394b; border-radius: 5px; padding: 6px 8px; font-size: 12px;");
+    eqBanner->hide();
+    eqForm->addRow(eqBanner);
+
+    auto *eqHeaderRow = new QHBoxLayout;
+    eqHeaderRow->setContentsMargins(0, 0, 0, 0);
+    auto *eqHeaderLabel = new QLabel("10-band graphic equalizer", this);
+    auto eqHeaderFont = eqHeaderLabel->font();
+    eqHeaderFont.setWeight(QFont::DemiBold);
+    eqHeaderLabel->setFont(eqHeaderFont);
+    auto *eqEnableToggle = new QPushButton("Off", this);
+    eqEnableToggle->setObjectName("eqEnableToggle");
+    eqEnableToggle->setCheckable(true);
+    eqEnableToggle->setCursor(Qt::PointingHandCursor);
+    eqHeaderRow->addWidget(eqHeaderLabel);
+    eqHeaderRow->addStretch();
+    eqHeaderRow->addWidget(eqEnableToggle);
+    eqForm->addRow(eqHeaderRow);
+
+    auto *eqPresetCombo = comboBox(eqForm);
+    eqPresetCombo->setObjectName("eqPresetCombo");
+    eqForm->addRow("Preset", eqPresetCombo);
+
+    auto *eqBandsFrame = new QFrame(this);
+    eqBandsFrame->setObjectName("eqBandsContainer");
+    auto *eqBandsLayout = new QHBoxLayout(eqBandsFrame);
+    eqBandsLayout->setContentsMargins(5, 5, 5, 5);
+    eqBandsLayout->setSpacing(2);
+    auto eqBandSliders = std::make_shared<std::array<EqSlider *, kEqualizerBandCount>>();
+    auto eqBandLabels = std::make_shared<std::array<QLabel *, kEqualizerBandCount>>();
+    for (int i = 0; i < kEqualizerBandCount; ++i) {
+        auto *col = new QVBoxLayout;
+        col->setContentsMargins(0, 0, 0, 0);
+        col->setSpacing(3);
+        auto *valLabel = new QLabel("0", eqBandsFrame);
+        valLabel->setObjectName("eqBandValue");
+        valLabel->setAlignment(Qt::AlignCenter);
+        valLabel->setMinimumWidth(34);
+        auto *slider = new EqSlider(Qt::Vertical, eqBandsFrame);
+        slider->setObjectName(QString("eqBandSlider%1").arg(i));
+        slider->setRange(int(kEqualizerGainMin * 2), int(kEqualizerGainMax * 2));
+        slider->setSingleStep(1);
+        slider->setPageStep(2);
+        slider->setValue(0);
+        slider->setAccessibleName(QString("%1 Hz band").arg(EqualizerSettings::formatFrequency(kEqualizerFrequencies[i])));
+        slider->setToolTip(QString("%1 Hz — double-click to reset to 0 dB").arg(EqualizerSettings::formatFrequency(kEqualizerFrequencies[i])));
+        auto *freqLabel = new QLabel(EqualizerSettings::formatFrequency(kEqualizerFrequencies[i]), eqBandsFrame);
+        freqLabel->setObjectName("eqBandFreq");
+        freqLabel->setAlignment(Qt::AlignCenter);
+        col->addWidget(valLabel, 0, Qt::AlignHCenter);
+        col->addWidget(slider, 1, Qt::AlignHCenter);
+        col->addWidget(freqLabel, 0, Qt::AlignHCenter);
+        eqBandsLayout->addLayout(col, 1);
+        (*eqBandSliders)[i] = slider;
+        (*eqBandLabels)[i] = valLabel;
+    }
+    eqForm->addRow(eqBandsFrame);
+
+    auto *eqPreampRow = new QHBoxLayout;
+    eqPreampRow->setContentsMargins(0, 0, 0, 0);
+    eqPreampRow->setSpacing(8);
+    auto *eqPreampSlider = new EqSlider(Qt::Horizontal, this);
+    eqPreampSlider->setObjectName("eqPreampSlider");
+    eqPreampSlider->setRange(int(kEqualizerPreampMin * 2), int(kEqualizerPreampMax * 2));
+    eqPreampSlider->setSingleStep(1);
+    eqPreampSlider->setPageStep(2);
+    eqPreampSlider->setValue(0);
+    eqPreampSlider->setToolTip("Preamp gain — double-click to reset to 0 dB");
+    auto *eqPreampValue = new QLabel("0 dB", this);
+    eqPreampValue->setObjectName("eqPreampValue");
+    eqPreampValue->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    eqPreampValue->setFixedWidth(52);
+    eqPreampRow->addWidget(eqPreampSlider, 1);
+    eqPreampRow->addWidget(eqPreampValue);
+    eqForm->addRow("Preamp", eqPreampRow);
+
+    auto *eqActionsRow = new QHBoxLayout;
+    eqActionsRow->setContentsMargins(0, 0, 0, 0);
+    eqActionsRow->setSpacing(6);
+    auto *eqResetBtn = new QPushButton("Reset to Flat", this);
+    eqResetBtn->setObjectName("eqResetBtn");
+    eqResetBtn->setMinimumHeight(28);
+    auto *eqSaveBtn = new QPushButton("Save preset…", this);
+    eqSaveBtn->setObjectName("eqSavePresetBtn");
+    eqSaveBtn->setMinimumHeight(28);
+    auto *eqDeleteBtn = new QPushButton("Delete preset", this);
+    eqDeleteBtn->setObjectName("eqDeletePresetBtn");
+    eqDeleteBtn->setMinimumHeight(28);
+    eqDeleteBtn->setEnabled(false);
+    eqActionsRow->addWidget(eqResetBtn);
+    eqActionsRow->addWidget(eqSaveBtn);
+    eqActionsRow->addWidget(eqDeleteBtn);
+    eqActionsRow->addStretch();
+    eqForm->addRow(eqActionsRow);
+
+    auto *eqHint = new QLabel("Double-click any slider to reset to 0 dB. A transparent limiter prevents clipping on strong boosts.", this);
+    eqHint->setObjectName("eqHint");
+    eqHint->setWordWrap(true);
+    eqForm->addRow(eqHint);
+
+    struct EqUiState {
+        EqualizerSettings settings;
+        bool supported = true;
+        bool syncing = false;
+        quint64 revision = 0;
+    };
+    auto eqState = std::make_shared<EqUiState>();
+    auto *eqDragDebounce = new QTimer(this);
+    eqDragDebounce->setSingleShot(true);
+    eqDragDebounce->setInterval(35);
+
+    const auto renderEqUi = [eqState, eqBanner, eqEnableToggle, eqPresetCombo, eqBandSliders, eqBandLabels,
+                             eqPreampSlider, eqPreampValue, eqResetBtn, eqSaveBtn, eqDeleteBtn](const QString &unsupportedMsg = {}) {
+        eqState->syncing = true;
+        const bool supported = eqState->supported;
+        const auto &s = eqState->settings;
+
+        if (!supported) {
+            eqBanner->setText(unsupportedMsg.isEmpty()
+                ? QString("Equalizer is unavailable on this audio output.")
+                : unsupportedMsg);
+            eqBanner->show();
+        } else {
+            eqBanner->hide();
+        }
+
+        {
+            const QSignalBlocker b(eqEnableToggle);
+            eqEnableToggle->setEnabled(supported);
+            eqEnableToggle->setChecked(supported && s.enabled);
+            eqEnableToggle->setText((supported && s.enabled) ? "On" : "Off");
+        }
+
+        // Rebuild preset dropdown cleanly
+        {
+            const QSignalBlocker b(eqPresetCombo);
+            eqPresetCombo->clear();
+            eqPresetCombo->setEnabled(supported);
+            if (s.presetId.isEmpty()) {
+                eqPresetCombo->addItem("Custom (unsaved)", QString());
+            }
+            for (const auto &p : EqualizerSettings::builtInPresets()) {
+                eqPresetCombo->addItem(p.name, p.id);
+            }
+            if (!s.customPresets.isEmpty()) {
+                eqPresetCombo->addItem("— Custom presets —", QString("__sep__"));
+                if (auto *model = qobject_cast<QStandardItemModel *>(eqPresetCombo->model())) {
+                    if (auto *hdr = model->item(eqPresetCombo->count() - 1)) {
+                        hdr->setEnabled(false);
+                    }
+                }
+                for (const auto &p : s.customPresets) {
+                    eqPresetCombo->addItem(p.name, p.id);
+                }
+            }
+            const int idx = eqPresetCombo->findData(s.presetId);
+            eqPresetCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+        }
+
+        const bool bypassed = !supported || !s.enabled;
+        for (int i = 0; i < kEqualizerBandCount; ++i) {
+            auto *slider = (*eqBandSliders)[i];
+            const QSignalBlocker b(slider);
+            slider->setEnabled(supported);
+            slider->setBypassed(bypassed);
+            slider->setValue(int(std::lround(s.bands[i] * 2.0)));
+            (*eqBandLabels)[i]->setText(EqualizerSettings::formatDb(s.bands[i], false));
+        }
+
+        {
+            const QSignalBlocker b(eqPreampSlider);
+            eqPreampSlider->setEnabled(supported);
+            eqPreampSlider->setBypassed(bypassed);
+            eqPreampSlider->setValue(int(std::lround(s.preamp * 2.0)));
+        }
+        eqPreampValue->setText(EqualizerSettings::formatDb(s.preamp, true));
+
+        const auto *activePreset = s.findPreset(s.presetId);
+        eqResetBtn->setEnabled(supported);
+        eqSaveBtn->setEnabled(supported);
+        eqDeleteBtn->setEnabled(supported && activePreset && !activePreset->builtIn);
+        eqState->syncing = false;
+    };
+
+    const auto applyEqResponse = [guard, eqState, renderEqUi, result](const QJsonObject &o, const QString &err,
+                                                                      bool showStatus, quint64 reqRev, bool syncUi) {
+        if (!guard) return;
+        if (!err.isEmpty()) {
+            if (showStatus) result(o, err);
+            return;
+        }
+        if (reqRev != eqState->revision) return;
+        eqState->supported = !o.contains("supported") || boolValue(o["supported"]);
+        if (syncUi || !eqState->supported) {
+            eqState->settings = EqualizerSettings::fromJson(o);
+            renderEqUi(textValue(o["message"]));
+        }
+        if (showStatus && !textValue(o["message"]).isEmpty() && eqState->supported) {
+            result(o, {});
+        }
+    };
+
+    const auto sendEqState = [api, eqState, applyEqResponse](bool persist, bool syncUi) {
+        const quint64 rev = eqState->revision;
+        QJsonArray bandsArr;
+        for (double g : eqState->settings.bands) bandsArr.append(g);
+        QJsonObject payload{
+            {"enabled", eqState->settings.enabled},
+            {"preamp", eqState->settings.preamp},
+            {"bands", bandsArr},
+            {"persist", persist}
+        };
+        api->post("/api/audio/equalizer", payload, [applyEqResponse, rev, syncUi](QJsonObject o, QString err) {
+            applyEqResponse(o, err, false, rev, syncUi);
+        });
+    };
+
+    connect(eqDragDebounce, &QTimer::timeout, this, [sendEqState] { sendEqState(false, false); });
+
+    connect(eqEnableToggle, &QPushButton::toggled, this, [eqState, renderEqUi, sendEqState](bool on) {
+        if (eqState->syncing) return;
+        ++eqState->revision;
+        eqState->settings.setEnabled(on);
+        renderEqUi();
+        sendEqState(true, true);
+    });
+
+    connect(eqPresetCombo, QOverload<int>::of(&QComboBox::activated), this, [api, eqState, eqPresetCombo, applyEqResponse](int index) {
+        if (eqState->syncing) return;
+        const auto id = eqPresetCombo->itemData(index).toString();
+        if (id.isEmpty() || id == "__sep__") return;
+        const quint64 rev = ++eqState->revision;
+        api->post("/api/audio/equalizer", {{"action", "apply_preset"}, {"presetId", id}},
+                  [applyEqResponse, rev](QJsonObject o, QString err) { applyEqResponse(o, err, true, rev, true); });
+    });
+
+    for (int i = 0; i < kEqualizerBandCount; ++i) {
+        auto *slider = (*eqBandSliders)[i];
+        auto *valLabel = (*eqBandLabels)[i];
+        connect(slider, &QSlider::valueChanged, this, [eqState, valLabel, eqPresetCombo, eqDeleteBtn, eqDragDebounce, i](int steps) {
+            if (eqState->syncing) return;
+            ++eqState->revision;
+            const double db = steps * 0.5;
+            eqState->settings.setBand(i, db);
+            valLabel->setText(EqualizerSettings::formatDb(db, false));
+            const auto matched = eqState->settings.presetId;
+            const QSignalBlocker b(eqPresetCombo);
+            if (matched.isEmpty()) {
+                if (eqPresetCombo->itemData(0).toString() != QString()) {
+                    eqPresetCombo->insertItem(0, "Custom (unsaved)", QString());
+                }
+                eqPresetCombo->setCurrentIndex(0);
+                eqDeleteBtn->setEnabled(false);
+            } else {
+                const int idx = eqPresetCombo->findData(matched);
+                if (idx >= 0) eqPresetCombo->setCurrentIndex(idx);
+                const auto *p = eqState->settings.findPreset(matched);
+                eqDeleteBtn->setEnabled(p && !p->builtIn);
+            }
+            eqDragDebounce->start();
+        });
+        connect(slider, &QSlider::sliderReleased, this, [eqState, eqDragDebounce, sendEqState] {
+            if (eqState->syncing) return;
+            eqDragDebounce->stop();
+            sendEqState(true, true);
+        });
+        slider->setResetCallback([eqState, eqDragDebounce, sendEqState] {
+            if (eqState->syncing) return;
+            eqDragDebounce->stop();
+            sendEqState(true, true);
+        });
+    }
+
+    connect(eqPreampSlider, &QSlider::valueChanged, this, [eqState, eqPreampValue, eqDragDebounce](int steps) {
+        if (eqState->syncing) return;
+        ++eqState->revision;
+        const double db = steps * 0.5;
+        eqState->settings.setPreamp(db);
+        eqPreampValue->setText(EqualizerSettings::formatDb(db, true));
+        eqDragDebounce->start();
+    });
+    connect(eqPreampSlider, &QSlider::sliderReleased, this, [eqState, eqDragDebounce, sendEqState] {
+        if (eqState->syncing) return;
+        eqDragDebounce->stop();
+        sendEqState(true, true);
+    });
+    eqPreampSlider->setResetCallback([eqState, eqDragDebounce, sendEqState] {
+        if (eqState->syncing) return;
+        eqDragDebounce->stop();
+        sendEqState(true, true);
+    });
+
+    connect(eqResetBtn, &QPushButton::clicked, this, [api, eqState, eqDragDebounce, applyEqResponse] {
+        eqDragDebounce->stop();
+        const quint64 rev = ++eqState->revision;
+        api->post("/api/audio/equalizer", {{"action", "reset"}},
+                  [applyEqResponse, rev](QJsonObject o, QString err) { applyEqResponse(o, err, true, rev, true); });
+    });
+
+    connect(eqSaveBtn, &QPushButton::clicked, this, [this, api, eqState, applyEqResponse] {
+        const QString name = promptEqualizerPresetName(this);
+        if (name.isEmpty()) return;
+        const quint64 rev = ++eqState->revision;
+        api->post("/api/audio/equalizer", {{"action", "save_preset"}, {"name", name}},
+                  [applyEqResponse, rev](QJsonObject o, QString err) { applyEqResponse(o, err, true, rev, true); });
+    });
+
+    connect(eqDeleteBtn, &QPushButton::clicked, this, [this, api, eqState, applyEqResponse] {
+        const auto *active = eqState->settings.findPreset(eqState->settings.presetId);
+        if (!active || active->builtIn) return;
+        if (QMessageBox::question(this, "Delete preset",
+                QString("Delete custom preset \"%1\"?").arg(active->name)) != QMessageBox::Yes) return;
+        const quint64 rev = ++eqState->revision;
+        api->post("/api/audio/equalizer", {{"action", "delete_preset"}, {"id", active->id}},
+                  [applyEqResponse, rev](QJsonObject o, QString err) { applyEqResponse(o, err, true, rev, true); });
+    });
+
+    renderEqUi();
+    {
+        const quint64 initialRev = eqState->revision;
+        api->get("/api/audio/equalizer", [applyEqResponse, initialRev](QJsonObject o, QString err) {
+            applyEqResponse(o, err, false, initialRev, true);
+        });
+    }
+
     if (api->isStandalone()) {
         auto *system = page("System");
         setupDisplaySettings(system);
@@ -1158,6 +1740,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             if (run.status() != QSettings::NoError) status->setText("Could not update Windows startup.");
         });
 #endif
+        selectInitialTab();
         return;
     }
 
@@ -1264,6 +1847,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
                 api->post("/api/system/control", {{"action", action}}, result);
         });
     }
+    selectInitialTab();
 }
 
 Qt::Edges SettingsDialog::hitResizeEdges(const QPoint &pos) const {

@@ -1,3 +1,4 @@
+#include "audio/Equalizer.h"
 #include "models/Domain.h"
 #include "rendering/HardwareCapabilities.h"
 #ifdef PITUNES_LOCAL_BACKEND
@@ -785,8 +786,8 @@ private slots:
         dialog.open();
         auto *tabs = dialog.findChild<QTabWidget *>();
         QVERIFY(tabs);
-        QCOMPARE(tabs->count(), 7);
-        for (const int row : {1, 2, 3, 4, 5, 6, 0}) {
+        QCOMPARE(tabs->count(), 8);
+        for (const int row : {1, 2, 3, 4, 5, 6, 7, 0}) {
             QTest::mouseClick(tabs->tabBar(), Qt::LeftButton, Qt::NoModifier, tabs->tabBar()->tabRect(row).center());
             QCOMPARE(tabs->currentIndex(), row);
             QVERIFY(tabs->widget(row)->isVisible());
@@ -875,7 +876,7 @@ private slots:
         auto *keyboard = dialog.findChild<TouchKeyboard *>("settingsKeyboard");
         QVERIFY(tabs && keyboard);
         QVERIFY(!keyboard->isVisible());
-        for (const int page : {1, 2, 4, 5}) {
+        for (const int page : {1, 2, 5, 6}) {
             tabs->setCurrentIndex(page);
             auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
             QVERIFY(scroll);
@@ -2462,6 +2463,239 @@ private slots:
         QVERIFY(hiRes.save(&buffer, "PNG"));
         const auto decoded = ArtworkCache::decode(png, 600, false);
         QCOMPARE(decoded.cover.size(), QSize(600, 600));
+    }
+
+    void equalizerSettingsPresetsAndCustomCrud() {
+        EqualizerSettings s;
+        QCOMPARE(s.enabled, false);
+        QCOMPARE(s.presetId, QString("flat"));
+        QCOMPARE(s.preamp, 0.0);
+        QCOMPARE(EqualizerSettings::builtInPresets().size(), 7);
+
+        QVERIFY(s.applyPreset("bass-boost"));
+        QCOMPARE(s.presetId, QString("bass-boost"));
+        QCOMPARE(s.bands[0], 6.0);
+        QCOMPARE(s.bands[1], 5.5);
+        QCOMPARE(s.preamp, 0.0);
+
+        s.setBand(0, 18.0);
+        QCOMPARE(s.bands[0], 12.0);
+        QVERIFY(s.presetId.isEmpty());
+        s.setPreamp(9.0);
+        QCOMPARE(s.preamp, 6.0);
+
+        QString err;
+        EqualizerPreset saved;
+        QVERIFY(!s.saveCustomPreset("Bass Boost", err));
+        QVERIFY(!err.isEmpty());
+        QVERIFY(s.saveCustomPreset("Late Night", err, &saved));
+        QVERIFY(err.isEmpty());
+        QCOMPARE(saved.name, QString("Late Night"));
+        QCOMPARE(s.customPresets.size(), 1);
+        QCOMPARE(s.presetId, saved.id);
+
+        // Overwrite by case-insensitive name
+        s.setBand(9, -4.5);
+        QVERIFY(s.saveCustomPreset("late night", err, &saved));
+        QCOMPARE(s.customPresets.size(), 1);
+        QCOMPARE(s.customPresets[0].bands[9], -4.5);
+
+        const auto roundTrip = EqualizerSettings::fromJson(s.toJson());
+        QCOMPARE(roundTrip.customPresets.size(), 1);
+        QCOMPARE(roundTrip.presetId, saved.id);
+        QCOMPARE(roundTrip.bands[9], -4.5);
+
+        QVERIFY(s.deleteCustomPreset(saved.id));
+        QCOMPARE(s.customPresets.size(), 0);
+        QVERIFY(s.presetId.isEmpty());
+
+        s.reset();
+        QCOMPARE(s.presetId, QString("flat"));
+        QCOMPARE(s.preamp, 0.0);
+        for (double b : s.bands) QCOMPARE(b, 0.0);
+    }
+
+    void equalizerProcessorDspBypassBoostAndLimiter() {
+        constexpr int sr = 48000;
+        constexpr int frames = 4800; // 100 ms so smoothers settle
+        constexpr double twoPi = 6.28318530717958647692;
+
+        // 1. Bit-exact bypass when disabled
+        EqualizerProcessor proc;
+        std::vector<float> orig(frames * 2);
+        for (int i = 0; i < frames; ++i) {
+            const float sample = float(0.25 * std::sin(twoPi * 62.0 * i / sr));
+            orig[i * 2] = sample;
+            orig[i * 2 + 1] = -sample;
+        }
+        auto bypassed = orig;
+        proc.processInterleaved(bypassed.data(), frames, 2, sr);
+        QCOMPARE(bypassed, orig);
+
+        // 2. +6 dB boost at 62 Hz lifts 62 Hz sine wave by ~+6 dB, leaves 4 kHz flat
+        EqualizerSettings boost;
+        boost.setEnabled(true);
+        boost.setBand(1, 6.0); // 62 Hz peaking band
+        proc.applySettings(boost);
+
+        auto measureRms = [&](double freqHz, bool nonInterleaved) {
+            proc.resetState();
+            const int total = 9600;
+            if (!nonInterleaved) {
+                std::vector<float> buf(total * 2);
+                for (int i = 0; i < total; ++i) {
+                    const float s = float(0.2 * std::sin(twoPi * freqHz * i / sr));
+                    buf[i * 2] = s;
+                    buf[i * 2 + 1] = s;
+                }
+                proc.processInterleaved(buf.data(), total, 2, sr);
+                double sumSq = 0.0;
+                for (int i = total / 2; i < total; ++i) sumSq += double(buf[i * 2]) * double(buf[i * 2]);
+                return std::sqrt(sumSq / (total / 2));
+            }
+            std::vector<float> left(total), right(total);
+            for (int i = 0; i < total; ++i) {
+                const float s = float(0.2 * std::sin(twoPi * freqHz * i / sr));
+                left[i] = s;
+                right[i] = s;
+            }
+            float *ptrs[2]{left.data(), right.data()};
+            proc.processNonInterleaved(ptrs, total, 2, sr);
+            double sumSq = 0.0;
+            for (int i = total / 2; i < total; ++i) sumSq += double(left[i]) * double(left[i]);
+            return std::sqrt(sumSq / (total / 2));
+        };
+
+        const double refRms = 0.2 / std::sqrt(2.0);
+        const double lowDb = 20.0 * std::log10(measureRms(62.0, false) / refRms);
+        const double lowPlanarDb = 20.0 * std::log10(measureRms(62.0, true) / refRms);
+        const double highDb = 20.0 * std::log10(measureRms(4000.0, false) / refRms);
+        QVERIFY2(lowDb > 5.0 && lowDb < 7.0, qPrintable(QString("Expected ~+6 dB at 62 Hz, got %1").arg(lowDb)));
+        QVERIFY2(lowPlanarDb > 5.0 && lowPlanarDb < 7.0, qPrintable(QString("Expected ~+6 dB planar at 62 Hz, got %1").arg(lowPlanarDb)));
+        QVERIFY2(std::abs(highDb) < 0.6, qPrintable(QString("Expected ~0 dB at 4 kHz, got %1").arg(highDb)));
+
+        // Pure frequency response helper matches
+        const auto resp = equalizerResponseDb(boost.bands, {62.0, 4000.0}, double(sr));
+        QVERIFY(resp[0] > 5.5 && resp[0] < 6.5);
+        QVERIFY(std::abs(resp[1]) < 0.3);
+
+        // 3. Brick-wall limiter prevents clipping on heavy +12 dB + +6 dB preamp hot signal
+        EqualizerSettings hot;
+        hot.setEnabled(true);
+        hot.setPreamp(6.0);
+        for (int i = 0; i < kEqualizerBandCount; ++i) hot.setBand(i, 12.0);
+        proc.applySettings(hot);
+        proc.resetState();
+        std::vector<float> hotBuf(frames * 2);
+        for (int i = 0; i < frames; ++i) {
+            const float s = float(0.9 * std::sin(twoPi * 1000.0 * i / sr));
+            hotBuf[i * 2] = s;
+            hotBuf[i * 2 + 1] = s;
+        }
+        proc.processInterleaved(hotBuf.data(), frames, 2, sr);
+        for (float s : hotBuf) {
+            QVERIFY(std::isfinite(s));
+            QVERIFY(s >= -1.0f && s <= 1.0f);
+        }
+    }
+
+    void equalizerSettingsDialogAndBackendIntegration() {
+        // 1. Appliance unsupported message renders cleanly
+        {
+            HttpFixture server;
+            server.respond = [](const QByteArray &request) {
+                if (request.startsWith("GET /api/audio/equalizer ")) {
+                    return HttpFixture::Response{R"({
+                        "ok":true,"supported":false,"platform":"appliance",
+                        "enabled":false,"preamp":0,"bands":[0,0,0,0,0,0,0,0,0,0],
+                        "presetId":"flat","custom":[],
+                        "message":"Linux MPD/ALSA hardware output stays bit-direct."
+                    })"};
+                }
+                return HttpFixture::Response{"{}"};
+            };
+            ApiClient api(server.url());
+            SettingsDialog dialog(&api, {}, nullptr, AnimationMode::Full, nullptr, false, 30, "Equalizer");
+            dialog.open();
+            auto *tabs = dialog.findChild<QTabWidget *>();
+            QVERIFY(tabs);
+            QCOMPARE(tabs->tabText(tabs->currentIndex()), QString("Equalizer"));
+            auto *banner = dialog.findChild<QLabel *>("eqUnsupportedBanner");
+            auto *toggle = dialog.findChild<QPushButton *>("eqEnableToggle");
+            QVERIFY(banner && toggle);
+            QTRY_VERIFY(!banner->isHidden());
+            QVERIFY(banner->text().contains("bit-direct"));
+            QVERIFY(!toggle->isEnabled());
+        }
+
+#ifdef PITUNES_LOCAL_BACKEND
+        // 2. Standalone backend GET/POST + live UI controls
+        {
+            QTemporaryDir temp;
+            QVERIFY(temp.isValid());
+            Backend backend(temp.path(), nullptr, temp.filePath("eq.sqlite3"), true);
+            ApiClient api(QUrl("http://127.0.0.1:8080"));
+            api.setLocalDispatch(backend.transport());
+            SettingsDialog dialog(&api, {}, nullptr, AnimationMode::Full, nullptr, false, 30, "Equalizer");
+            dialog.open();
+            auto *tabs = dialog.findChild<QTabWidget *>();
+            QVERIFY(tabs);
+            QCOMPARE(tabs->tabText(tabs->currentIndex()), QString("Equalizer"));
+            auto *toggle = dialog.findChild<QPushButton *>("eqEnableToggle");
+            auto *preset = dialog.findChild<QComboBox *>("eqPresetCombo");
+            auto *band0 = dialog.findChild<QSlider *>("eqBandSlider0");
+            auto *resetBtn = dialog.findChild<QPushButton *>("eqResetBtn");
+            QVERIFY(toggle && preset && band0 && resetBtn);
+            QTRY_VERIFY(toggle->isEnabled());
+            QCOMPARE(toggle->isChecked(), false);
+
+            toggle->click();
+            QTRY_COMPARE(toggle->text(), QString("On"));
+            const int rockIdx = preset->findData("rock");
+            QVERIFY(rockIdx >= 0);
+            preset->setCurrentIndex(rockIdx);
+            emit preset->activated(rockIdx);
+            QTRY_COMPARE(band0->value(), 10); // +5.0 dB * 2 steps/dB
+
+            // Verify backend persisted state in memory
+            bool checked = false;
+            api.get("/api/audio/equalizer", [&](QJsonObject o, QString err) {
+                QVERIFY(err.isEmpty());
+                QCOMPARE(o["enabled"].toBool(), true);
+                QCOMPARE(o["presetId"].toString(), QString("rock"));
+                QCOMPARE(o["bands"].toArray().at(0).toDouble(), 5.0);
+                checked = true;
+            });
+            QTRY_VERIFY(checked);
+
+            resetBtn->click();
+            QTRY_COMPARE(band0->value(), 0);
+        }
+
+        // 3. Settings popup menu quick Equalizer On/Off toggle updates backend immediately
+        {
+            QTemporaryDir temp;
+            QVERIFY(temp.isValid());
+            Backend backend(temp.path(), nullptr, temp.filePath("eq-menu.sqlite3"), true);
+            MainWindow window(QUrl("http://127.0.0.1:8080"), false, false, backend.transport());
+            window.show();
+            auto *eqToggle = window.findChild<QPushButton *>("eqMenuToggle");
+            QVERIFY(eqToggle);
+            QCOMPARE(eqToggle->isChecked(), false);
+            const auto readEqEnabled = [&backend] {
+                QJsonObject eqState;
+                backend.transport()(QUrl("http://127.0.0.1/api/audio/equalizer"), false, {},
+                    [&](QByteArray payload, QString) { eqState = QJsonDocument::fromJson(payload).object(); });
+                return eqState["enabled"].toBool();
+            };
+            eqToggle->click();
+            QTRY_COMPARE(eqToggle->text(), QString("On"));
+            QTRY_COMPARE(readEqEnabled(), true);
+            eqToggle->click();
+            QTRY_COMPARE(eqToggle->text(), QString("Off"));
+            QTRY_COMPARE(readEqEnabled(), false);
+        }
+#endif
     }
 };
 QTEST_MAIN(NativeTests)

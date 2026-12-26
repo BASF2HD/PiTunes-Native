@@ -1036,9 +1036,10 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
     });
 
     auto *settings = tab(PlayerIcon::Settings, "Settings", false);
-    action(settings, PlayerIcon::Settings, "Application settings", [this] {
+    const auto openSettings = [this](const QString &initialTab) {
         auto *dialog = new SettingsDialog(m_demo ? nullptr : m_api, m_flow->captionFontSizes(),
-                                          this, m_flow->animationMode(), m_monitor, m_forceReducedMotion, m_flow->frameRate());
+                                          this, m_flow->animationMode(), m_monitor, m_forceReducedMotion,
+                                          m_flow->frameRate(), initialTab);
         connect(dialog, &SettingsDialog::animationFrameRateChanged, this, [this](int fps) {
             m_flow->setFrameRate(fps);
             QSettings().setValue("native/animationFrameRate", m_flow->frameRate());
@@ -1060,7 +1061,80 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         connect(dialog, &QDialog::finished, this, [this] { QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback); });
         dialog->setWindowModality(Qt::ApplicationModal);
         dialog->show();
-    });
+    };
+    action(settings, PlayerIcon::Settings, "Application settings", [openSettings] { openSettings({}); });
+    if (!m_demo) {
+        auto *eqAction = new QWidgetAction(settings);
+        auto *eqRow = new QWidget(settings);
+        eqRow->setObjectName("eqMenuRow");
+        eqRow->setStyleSheet("QWidget#eqMenuRow { background: transparent; }");
+        auto *eqLayout = new QHBoxLayout(eqRow);
+        eqLayout->setContentsMargins(0, 0, 6, 0);
+        eqLayout->setSpacing(6);
+
+        auto *eqOpen = new QToolButton(eqRow);
+        eqOpen->setObjectName("eqMenuOpenButton");
+        eqOpen->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        eqOpen->setIcon(playerIcon(PlayerIcon::Equalizer));
+        eqOpen->setIconSize(QSize(15, 15));
+        eqOpen->setText("Equalizer");
+        eqOpen->setCursor(Qt::PointingHandCursor);
+        eqOpen->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        eqOpen->setStyleSheet(
+            "QToolButton#eqMenuOpenButton { background: transparent; color: #f0f2fa; border: 0; border-radius: 4px;"
+            "padding: 4px 8px 4px 6px; font-size: 12px; text-align: left; }"
+            "QToolButton#eqMenuOpenButton:hover, QToolButton#eqMenuOpenButton:focus { background: rgba(206,219,248,46); }");
+        connect(eqOpen, &QToolButton::clicked, this, [settings, openSettings] {
+            settings->close();
+            openSettings("Equalizer");
+        });
+
+        auto *eqToggle = new QPushButton("Off", eqRow);
+        eqToggle->setObjectName("eqMenuToggle");
+        eqToggle->setAccessibleName("Toggle equalizer");
+        eqToggle->setCheckable(true);
+        eqToggle->setFixedSize(40, 20);
+        eqToggle->setCursor(Qt::PointingHandCursor);
+        eqToggle->setStyleSheet(
+            "QPushButton#eqMenuToggle { background: rgba(255,255,255,14); color: #aeb6c6; border: 1px solid rgba(255,255,255,48);"
+            "border-radius: 10px; font-size: 10px; font-weight: 600; padding: 0; }"
+            "QPushButton#eqMenuToggle:hover { border-color: rgba(255,255,255,120); color: #f2f4fb; }"
+            "QPushButton#eqMenuToggle:checked { background: #e8edf8; color: #10141d; border: 1px solid #ffffff; }"
+            "QPushButton#eqMenuToggle:disabled { opacity: 0.45; color: #6e7788; }");
+
+        eqLayout->addWidget(eqOpen, 1);
+        eqLayout->addWidget(eqToggle, 0, Qt::AlignVCenter);
+        eqAction->setDefaultWidget(eqRow);
+        settings->addAction(eqAction);
+
+        const QPointer<QPushButton> toggleGuard(eqToggle);
+        const auto syncToggle = [toggleGuard](const QJsonObject &o) {
+            if (!toggleGuard) return;
+            const bool supported = !o.contains("supported") || boolValue(o["supported"]);
+            const bool enabled = supported && boolValue(o["enabled"]);
+            const QSignalBlocker b(toggleGuard);
+            toggleGuard->setVisible(supported);
+            toggleGuard->setEnabled(supported);
+            toggleGuard->setChecked(enabled);
+            toggleGuard->setText(enabled ? "On" : "Off");
+        };
+
+        connect(settings, &QMenu::aboutToShow, this, [this, syncToggle] {
+            if (!m_api) return;
+            m_api->get("/api/audio/equalizer", [syncToggle](QJsonObject o, QString err) {
+                if (err.isEmpty()) syncToggle(o);
+            });
+        });
+
+        connect(eqToggle, &QPushButton::toggled, this, [this, toggleGuard, syncToggle](bool on) {
+            if (!m_api || !toggleGuard) return;
+            toggleGuard->setText(on ? "On" : "Off");
+            m_api->post("/api/audio/equalizer", {{"enabled", on}, {"persist", true}},
+                        [syncToggle](QJsonObject o, QString err) {
+                            if (err.isEmpty()) syncToggle(o);
+                        });
+        });
+    }
 }
 
 void MainWindow::requestBrowseMenuCount(QMenu *menu, QLabel *label) {

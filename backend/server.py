@@ -2282,6 +2282,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(compat_services())
             elif parsed.path == "/api/audio/devices":
                 self.send_json(compat_audio_devices())
+            elif parsed.path == "/api/audio/equalizer":
+                self.send_json({
+                    "ok": True,
+                    "supported": False,
+                    "platform": "appliance",
+                    "enabled": False,
+                    "preamp": 0.0,
+                    "bands": [0.0] * 10,
+                    "presetId": "flat",
+                    "custom": [],
+                    "message": "Real-time equalizer is available in the standalone desktop player; Linux MPD/ALSA hardware output stays bit-direct.",
+                })
             elif parsed.path == "/api/filesystem/roots":
                 self.send_json(filesystem_roots())
             elif parsed.path == "/api/filesystem/browse":
@@ -2428,6 +2440,18 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(400, str(exc)) from exc
                 except RuntimeError as exc:
                     raise ApiError(409, str(exc)) from exc
+            elif parsed.path == "/api/audio/equalizer":
+                self.send_json({
+                    "ok": True,
+                    "supported": False,
+                    "platform": "appliance",
+                    "enabled": False,
+                    "preamp": 0.0,
+                    "bands": [0.0] * 10,
+                    "presetId": "flat",
+                    "custom": [],
+                    "message": "Real-time equalizer is available in the standalone desktop player; Linux MPD/ALSA hardware output stays bit-direct.",
+                })
             elif parsed.path == "/api/audio/output":
                 if not apply_audio_output:
                     self.send_json({"ok": True, "message": "Audio output API unavailable."})

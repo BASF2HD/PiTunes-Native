@@ -1202,3 +1202,31 @@ first unified public preview pre-release (`v0.1.0-preview.1`):
   62/62 offscreen (1 Cocoa-only skipped); Cocoa AVFoundation playback test
   (`standaloneMacStartsNavidromeBeforeTheDownloadFinishes`) passed 3/3 (100 ms
   playback in 306 ms); `build/release/native-tests` passed 59/59 offscreen.
+
+## Native 10-band Equalizer and Settings menu quick toggle
+
+25 December 2026 (Europe/London). Added a real-time 10-band graphic equalizer
+to the standalone desktop audio engine and Settings UI:
+
+- Implemented `EqualizerSettings` and lock-free `EqualizerProcessor` in
+  `native/audio/Equalizer.{h,cpp}`: 10 ISO bands (`31 Hz`–`16 kHz`, Low Shelf +
+  8 Peaking `Q=1.41` + High Shelf), `-12` to `+12 dB` in `0.5 dB` steps, preamp
+  (`-12` to `+6 dB`), 7 built-in presets, up to 50 custom presets persisted in
+  `QSettings`, bit-exact bypass when off, 12 ms dry/wet crossfade, 15 ms
+  per-band parameter slewing, and a transparent brick-wall limiter.
+- Wired `EqualizerProcessor` directly into `Backend::Data::render()` (local
+  files, Internet Radio, Windows playback) and into macOS `MacTrackPlayer`
+  (Navidrome M4A/MP3 streaming) via `MTAudioProcessingTap`. Added
+  `GET`/`POST /api/audio/equalizer` in `Backend.cpp` and a `supported: false`
+  bit-direct response in `backend/server.py` for Linux MPD/ALSA appliances.
+- Added an **Equalizer** tab in `SettingsDialog` right after **Audio** with
+  antialiased center-zero sliders (double-click to reset to 0 dB), preset
+  save/delete/reset controls, and a quick **Equalizer** row with an inline
+  **On/Off** toggle directly in the **Settings** popup menu.
+- Local validation (macOS arm64, Qt 5.15.19): `build/standalone/native-tests`
+  passed 65/65 offscreen (1 Cocoa-only skipped); Cocoa AVFoundation streaming
+  test (`standaloneMacStartsNavidromeBeforeTheDownloadFinishes`) passed 3/3
+  with `MTAudioProcessingTap`; `build/release/native-tests` passed 62/62;
+  targeted Settings menu quick-toggle tests passed 5/5 in both standalone and
+  release; `python3.12 -m py_compile backend/server.py` succeeded. Windows/Qt 6
+  builds and appliance OS images to be validated in GitHub Actions CI.

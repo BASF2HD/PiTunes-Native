@@ -16,6 +16,7 @@ else()
 endif()
 include(CTest)
 add_library(pitunes-core
+  native/audio/Equalizer.cpp
   native/models/Domain.cpp native/models/LibraryModel.cpp
   native/networking/ApiClient.cpp native/artwork/ArtworkCache.cpp
   native/coverflow/CoverFlowGeometry.cpp native/coverflow/CoverFlowWidget.cpp
@@ -95,11 +96,12 @@ if(PITUNES_LOCAL_BACKEND)
     enable_language(OBJCXX)
     find_library(AV_FOUNDATION_FRAMEWORK AVFoundation)
     find_library(CORE_MEDIA_FRAMEWORK CoreMedia)
+    find_library(MEDIA_TOOLBOX_FRAMEWORK MediaToolbox)
     find_library(FOUNDATION_FRAMEWORK Foundation)
     target_sources(pitunes-backend PRIVATE native/backend/MacTrackPlayer.mm)
     set_target_properties(pitunes-backend PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
     set_source_files_properties(native/backend/MacTrackPlayer.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-    target_link_libraries(pitunes-backend PRIVATE "${AV_FOUNDATION_FRAMEWORK}" "${CORE_MEDIA_FRAMEWORK}" "${FOUNDATION_FRAMEWORK}")
+    target_link_libraries(pitunes-backend PRIVATE "${AV_FOUNDATION_FRAMEWORK}" "${CORE_MEDIA_FRAMEWORK}" "${MEDIA_TOOLBOX_FRAMEWORK}" "${FOUNDATION_FRAMEWORK}")
   endif()
   if(WIN32)
     target_compile_definitions(pitunes-backend PRIVATE _WIN32_WINNT=${PITUNES_WIN_VER} WINVER=${PITUNES_WIN_VER} NOMINMAX WIN32_LEAN_AND_MEAN)

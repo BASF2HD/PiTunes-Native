@@ -5,6 +5,8 @@
 class QUrl;
 
 namespace PiTunes {
+class EqualizerProcessor;
+
 class MacTrackPlayer {
 public:
     struct State {
@@ -15,7 +17,8 @@ public:
         bool failed;
     };
 
-    MacTrackPlayer(const QUrl &url, int volume, bool silent);
+    MacTrackPlayer(const QUrl &url, int volume, bool silent,
+                   std::shared_ptr<EqualizerProcessor> equalizer = nullptr);
     ~MacTrackPlayer();
 
     void play();
