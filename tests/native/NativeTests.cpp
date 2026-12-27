@@ -2805,8 +2805,8 @@ private slots:
         // 1. Hardware-adaptive GPU texture VRAM budgets (512 MiB Pi Zero 2 W -> 1 GiB Atom/Pi 3 -> 4+ GiB Pi 4/5/PC)
         constexpr double kMiB = 1024.0 * 1024.0;
         QCOMPARE(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 512.0 * kMiB}}), 16ll * 1024 * 1024);
-        QCOMPARE(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 1024.0 * kMiB}}), 24ll * 1024 * 1024);
-        QVERIFY(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 4096.0 * kMiB}, {"availableMemoryBytes", 3072.0 * kMiB}}) >= 32ll * 1024 * 1024);
+        QCOMPARE(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 1024.0 * kMiB}}), 48ll * 1024 * 1024);
+        QVERIFY(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 4096.0 * kMiB}, {"availableMemoryBytes", 3072.0 * kMiB}}) >= 48ll * 1024 * 1024);
         QVERIFY(GlShelf::recommendedTextureBudgetBytes({{"physicalMemoryBytes", 16384.0 * kMiB}, {"availableMemoryBytes", 12288.0 * kMiB}}) <= 96ll * 1024 * 1024);
 
         // 2. Software vs real hardware GPU classification (Pi Zero 2 W VC4, Pi 4/5 V3D, Intel Atom, QEMU virgl, Apple)

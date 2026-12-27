@@ -1,0 +1,12 @@
+[Unit]
+Description=Tune cpufreq ondemand threshold for responsive GPU-assisted UI scrolling
+ConditionPathExists=/etc/pitunes-pc-image
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'if [ -w /sys/devices/system/cpu/cpufreq/ondemand/up_threshold ]; then echo 25 > /sys/devices/system/cpu/cpufreq/ondemand/up_threshold; fi; if [ -w /sys/devices/system/cpu/cpufreq/ondemand/sampling_down_factor ]; then echo 5 > /sys/devices/system/cpu/cpufreq/ondemand/sampling_down_factor; fi; if [ -w /sys/devices/system/cpu/cpufreq/conservative/up_threshold ]; then echo 25 > /sys/devices/system/cpu/cpufreq/conservative/up_threshold; fi'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

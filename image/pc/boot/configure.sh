@@ -29,7 +29,8 @@ install -D -m 0644 "${here}/hardware-report.service" /etc/systemd/system/pitunes
 install -D -m 0644 "${here}/hardware-report.timer" /etc/systemd/system/pitunes-pc-hardware-report.timer
 install -D -m 0644 "${here}/b43-firmware.service" /etc/systemd/system/pitunes-b43-firmware.service
 install -D -m 0644 "${here}/pc-audio.service" /etc/systemd/system/pitunes-pc-audio.service
-systemctl enable pitunes-pc-hardware-report.timer pitunes-b43-firmware.service pitunes-pc-audio.service pitunes-pc-installer.service
+install -D -m 0644 "${here}/cpufreq-tune.service" /etc/systemd/system/pitunes-pc-cpufreq.service
+systemctl enable pitunes-pc-hardware-report.timer pitunes-b43-firmware.service pitunes-pc-audio.service pitunes-pc-installer.service pitunes-pc-cpufreq.service
 install -d /etc/modules-load.d
 cat >/etc/modules-load.d/pitunes-input.conf <<'EOF'
 evdev
@@ -45,11 +46,12 @@ if [[ "$(cat /etc/pitunes-pc-image)" = i386 ]]; then
   install -d /etc/X11/xorg.conf.d
   cat > /etc/X11/xorg.conf.d/20-pitunes-intel.conf <<'EOF'
 Section "OutputClass"
-    Identifier "PiTunes Intel TearFree"
+    Identifier "PiTunes Intel Graphics"
     MatchDriver "i915"
     Driver "intel"
-    Option "TearFree" "true"
-    Option "DRI" "2"
+    Option "DRI" "3"
+    Option "SwapbuffersWait" "true"
+    Option "TearFree" "false"
 EndSection
 EOF
 fi

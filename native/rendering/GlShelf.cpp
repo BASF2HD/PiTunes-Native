@@ -158,6 +158,7 @@ struct GlShelf::Data {
     bool hasDepthBuffer = false;
     bool isGles = false;
     bool legacyGpu = false;
+    bool supportsNpotMipmaps = false;
     std::map<qint64, Texture> textures;
     quint64 frame = 0;
     qint64 budget = 24ll * 1024 * 1024;
@@ -180,14 +181,15 @@ qint64 GlShelf::recommendedTextureBudgetBytes(const QJsonObject &systemCaps) {
         return 16ll * 1024 * 1024;
     }
     if (physBytes > 0.0 && physBytes <= 1280.0 * kMiB) {
-        // 1 GiB boards (e.g. Pi 3 / Intel Atom N270/N280).
-        return 24ll * 1024 * 1024;
+        // 1 GiB boards (e.g. Pi 3 / Intel Atom N270/N280): match D3dShelf's 48 MiB
+        // budget so full shelves stay resident without eviction thrashing.
+        return 48ll * 1024 * 1024;
     }
     const double basis = availBytes > 0.0 ? availBytes : physBytes;
     if (basis > 0.0) {
-        return std::clamp<qint64>(qint64(basis / 24.0), 32ll * 1024 * 1024, 96ll * 1024 * 1024);
+        return std::clamp<qint64>(qint64(basis / 24.0), 48ll * 1024 * 1024, 96ll * 1024 * 1024);
     }
-    return 32ll * 1024 * 1024;
+    return 48ll * 1024 * 1024;
 }
 
 void GlShelf::release() {
@@ -312,6 +314,10 @@ bool GlShelf::initialize(QOpenGLContext *context, const QJsonObject &systemCaps)
         }
     }
 
+    state->supportsNpotMipmaps = (!state->isGles &&
+        (fmt.majorVersion() > 2 || context->hasExtension(QByteArrayLiteral("GL_ARB_texture_non_power_of_two")))) ||
+        (state->isGles && context->hasExtension(QByteArrayLiteral("GL_OES_texture_npot")));
+
     state->budget = recommendedTextureBudgetBytes(systemCaps);
     backend = state->isGles ? QString("OpenGL ES GPU") : QString("OpenGL GPU");
     capabilities["backend"] = backend;
@@ -322,6 +328,7 @@ bool GlShelf::initialize(QOpenGLContext *context, const QJsonObject &systemCaps)
     capabilities["maximumTextureHeight"] = state->maxTextureSize;
     capabilities["maxAnisotropy"] = double(state->maxAnisotropy);
     capabilities["mipmaps"] = true;
+    capabilities["npotTextures"] = state->supportsNpotMipmaps;
     capabilities["textureBudgetBytes"] = double(state->budget);
     capabilities["fallback"] = QString();
 
@@ -366,8 +373,12 @@ bool GlShelf::draw(QSize viewportPixels, const QVector<Card> &cards,
             prepared = prepared.scaled(limit, limit, Qt::KeepAspectRatio, Qt::SmoothTransformation);
         }
         const QImage rgba = prepared.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
-        const int width = qMin(d->maxTextureSize, nextPowerOfTwo(rgba.width() + pad * 2));
-        const int height = qMin(d->maxTextureSize, nextPowerOfTwo(rgba.height() + pad * 2));
+        const int rawWidth = rgba.width() + pad * 2;
+        const int rawHeight = rgba.height() + pad * 2;
+        const int width = qMin(d->maxTextureSize,
+                               d->supportsNpotMipmaps ? rawWidth : nextPowerOfTwo(rawWidth));
+        const int height = qMin(d->maxTextureSize,
+                                d->supportsNpotMipmaps ? rawHeight : nextPowerOfTwo(rawHeight));
         const bool mipmapped = !card.overlay;
         const qint64 bytes = mipmapped
             ? (qint64(width) * height * 16 / 3)

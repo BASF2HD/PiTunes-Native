@@ -1376,3 +1376,24 @@ issues now fixed:
   to `/api/audio/equalizer` (switching MPD outputs via `disableoutput`/`enableoutput`
   without restarting MPD, applying real-time 10-band + preamp adjustments via
   `amixer -D pitunes_equal`, and persisting custom presets in `/etc/pitunes/equalizer.json`).
+
+### Physical Atom N280 Wi-Fi confirmation (`02a6dd5`) and `GlShelf` NPOT + `DRI 3` + `cpufreq` tuning
+
+27 December 2026 (Europe/London). Physical Atom N280 test of `02a6dd5` confirmed
+Broadcom BCM4312 Wi-Fi working and smooth tearing-free GPU scrolling, while
+exposing three FPS bottlenecks on the `945GME` (`27.1 FPS`, `avg 6.42 ms`,
+`peak 24.46 ms`, `Textures 24.2 MiB · draws 35`, `CPU 997 MHz`):
+
+- Enabled exact non-power-of-two (`GL_ARB_texture_non_power_of_two` /
+  `GL_OES_texture_npot`) textures in `GlShelf.cpp` (~2.5× less VRAM and upload
+  bandwidth than `512×512` POT padding) and raised the 1 GiB texture cache
+  budget from `24 MiB` to `48 MiB` (matching Windows `D3dShelf`) to eliminate
+  mid-scroll texture eviction thrashing.
+- Switched `20-pitunes-intel.conf` on `i386` from SNA `TearFree` shadow-copy
+  blitting to zero-copy `Option "DRI" "3"` + `Option "SwapbuffersWait" "true"`,
+  restored `setSwapInterval(1)` paired with `frameSwapped()` and a 4 ms vblank
+  timer-slack margin in `CoverFlowWidget::scheduleNextFrame()`.
+- Added `pitunes-pc-cpufreq.service` (`image/pc/boot/cpufreq-tune.service`) to
+  lower `ondemand/up_threshold` to `25%` (`sampling_down_factor=5`) when
+  present, preserving idle downclocking and hardware thermal limits while
+  letting the Atom boost above `997 MHz` during GPU-assisted scrolling.

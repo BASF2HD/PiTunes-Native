@@ -321,6 +321,7 @@ Simple mixer control 'Auto-Mute Mode',0
         self.assertIn("xserver-xorg-legacy", builder)
         self.assertIn("pitunes-input.conf", configure)
         self.assertIn('Option "DisableWhileTyping" "false"', configure)
-        self.assertIn('Option "TearFree" "true"', configure)
+        self.assertIn('Option "DRI" "3"', configure)
+        self.assertIn("pitunes-pc-cpufreq.service", configure)
         self.assertIn("i8042.nomux=1 i8042.reset=1", configure)
         self.assertIn("PITUNES_SOFTWARE_RENDER=1", session)

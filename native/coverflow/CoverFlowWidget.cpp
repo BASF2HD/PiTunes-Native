@@ -222,13 +222,9 @@ public:
         setUpdateBehavior(QOpenGLWidget::NoPartialUpdate);
         QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
         fmt.setDepthBufferSize(16);
-#ifdef Q_OS_MACOS
+        // Sync swaps to display vblank (DRI3 zero-copy page flip on Linux, Metal
+        // VSync on macOS) and pace the next frame from frameSwapped().
         fmt.setSwapInterval(1);
-#else
-        // CoverFlow paces frames on its own timer; forcing SwapInterval(1) on a
-        // Linux X11 QOpenGLWidget can stall DRI2 input processing on older Mesa drivers.
-        fmt.setSwapInterval(0);
-#endif
         setFormat(fmt);
     }
 
@@ -685,6 +681,11 @@ void CoverFlowWidget::scheduleNextFrame() {
     m_framePending = false;
     const int fps = m_frameRate ? m_frameRate : m_displayFps;
     const qint64 remaining = 1'000'000'000 / fps - m_frameClock.nsecsElapsed();
+    if (m_glViewport && !m_frameRate && remaining <= 4'000'000) {
+        // Avoid Linux timer slack pushing a VSynced frame past the next vblank.
+        m_timer.start(0);
+        return;
+    }
     m_timer.start(remaining > 0 ? int((remaining + 500'000) / 1'000'000) : 0);
 }
 
