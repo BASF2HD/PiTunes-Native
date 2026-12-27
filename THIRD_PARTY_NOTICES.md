@@ -45,3 +45,6 @@ The standalone Windows and macOS packages also include:
   Qt modules can be replaced with compatible versions. Corresponding Qt source
   is at https://download.qt.io/archive/qt/5.15/5.15.2/single/ and
   https://download.qt.io/archive/qt/6.7/6.7.3/single/.
+- rclone 1.69.1 under the MIT License for built-in read-only Google Drive,
+  OneDrive, and SMB NAS browsing and direct streaming. Source and licence:
+  https://github.com/rclone/rclone/tree/v1.69.1.

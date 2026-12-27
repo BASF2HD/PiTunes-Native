@@ -293,7 +293,7 @@ def unmount_remote(entry: dict[str, Any]) -> None:
 def mount_remote(entry: dict[str, Any], folder: str) -> None:
     binary = rclone_binary()
     if not binary:
-        raise CloudSourceError("rclone is not installed on this device.", 503)
+        raise CloudSourceError("Cloud streaming component is unavailable on this device.", 503)
     unmount_remote(entry)
     local_path = Path(str(entry["localPath"]))
     local_path.mkdir(parents=True, exist_ok=True)
@@ -318,10 +318,7 @@ def mount_remote(entry: dict[str, Any], folder: str) -> None:
             with _lock:
                 if _mounts.get(str(entry["id"])) is proc:
                     _mounts.pop(str(entry["id"]), None)
-            raise CloudSourceError(
-                f'Unable to mount remote source ({detail}). Enable "Copy music to local storage" to import instead.',
-                502,
-            )
+            raise CloudSourceError(f"Unable to stream remote folder ({detail}).", 502)
         if _is_mounted(local_path):
             return
         try:
@@ -339,19 +336,15 @@ def _public_entry(entry: dict[str, Any], active_music_dir: str = "") -> dict[str
         job = dict(_jobs.get(sid) or {})
         proc = _mounts.get(sid)
     mounted = bool((proc is not None and proc.poll() is None) or (local_path and _is_mounted(Path(local_path))))
-    progress = entry.get("progress") if isinstance(entry.get("progress"), dict) else {}
     return {
         "id": sid,
         "name": str(entry.get("name") or sid),
         "provider": str(entry.get("provider") or ""),
         "folder": str(entry.get("folder") or "") if entry.get("folder") is not None else "",
         "hasFolder": entry.get("folder") is not None,
-        "copyToLocal": bool(entry.get("copyToLocal", False)),
         "localPath": local_path,
         "status": str(job.get("status") or entry.get("status") or "ready"),
         "stage": str(job.get("stage") or ""),
-        "copied": int(job.get("copied") if job.get("copied") is not None else progress.get("copied", 0)),
-        "total": job.get("total") if job.get("total") is not None else progress.get("total"),
         "mounted": mounted,
         "active": bool(active_music_dir and local_path and os.path.normpath(active_music_dir) == os.path.normpath(local_path)),
         "error": str(job.get("message") or entry.get("error") or ""),
@@ -370,7 +363,7 @@ def list_sources(active_music_dir: str = "") -> dict[str, Any]:
         "ok": True,
         "rcloneAvailable": bool(rclone_binary()),
         "mountSupported": fuse_mount_available(),
-        "localBrowserAuth": False,  # Headless Linux appliance uses token paste or OAuth redirect
+        "localBrowserAuth": bool(rclone_binary()),
         "sources": entries,
     }
 
@@ -399,7 +392,7 @@ def _register_source(record: dict[str, Any], config: dict[str, str]) -> dict[str
 
 def connect_smb_nas(body: dict[str, Any]) -> dict[str, Any]:
     if not rclone_binary():
-        raise CloudSourceError("rclone is not installed on this device.", 503)
+        raise CloudSourceError("Cloud streaming component is unavailable on this device.", 503)
     host = _required(body.get("host"), "NAS host or IP address", max_len=255)
     if not _HOST_RE.fullmatch(host):
         raise CloudSourceError("Enter a valid NAS hostname or IP address.", 400)
@@ -428,50 +421,145 @@ def connect_smb_nas(body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "source": _public_entry(entry), "message": f'Connected to NAS "{name}".'}
 
 
-def connect_cloud_token(body: dict[str, Any]) -> dict[str, Any]:
-    """Connect Google Drive or OneDrive using an rclone authorize JSON token (ideal for headless Pi/Atom)."""
-    provider = str(body.get("provider") or "").strip().lower()
-    if provider not in PROVIDERS:
-        raise CloudSourceError("Select Google Drive or OneDrive.", 400)
-    token_raw = _required(body.get("token"), "authorization token", max_len=16384)
-    try:
-        parsed = json.loads(token_raw)
-    except json.JSONDecodeError as exc:
-        raise CloudSourceError('Paste the JSON token printed by rclone authorize (starting with {"access_token": ...}).', 400) from exc
-    if not isinstance(parsed, dict) or not parsed.get("access_token"):
-        raise CloudSourceError("Token JSON must include an access_token field.", 400)
-
-    name = str(body.get("name") or "").strip() or PROVIDERS[provider]["label"]
-    config: dict[str, str] = {"type": provider, "token": json.dumps(parsed, separators=(",", ":"))}
+def _finalize_oauth_token(provider: str, name: str, token_obj: dict[str, Any]) -> dict[str, Any]:
+    config: dict[str, str] = {"type": provider, "token": json.dumps(token_obj, separators=(",", ":"))}
     record: dict[str, Any] = {"name": name, "provider": provider}
     if provider == "drive":
         config["scope"] = "drive.readonly"
     else:
-        drive_id, drive_type = _select_main_onedrive(str(parsed["access_token"]))
+        drive_id, drive_type = _select_main_onedrive(str(token_obj["access_token"]))
         config["drive_id"] = drive_id
         config["drive_type"] = drive_type
         config["access_scopes"] = PROVIDERS["onedrive"]["scope"]
         record["accountKey"] = _onedrive_account_key(drive_id)
         record["mainDriveVerified"] = True
+    return _register_source(record, config)
 
-    entry = _register_source(record, config)
-    return {"ok": True, "source": _public_entry(entry), "message": f'Connected to {PROVIDERS[provider]["label"]}.'}
+
+def oauth_status(oauth_id: str) -> dict[str, Any]:
+    oid = _identifier(oauth_id)
+    with _lock:
+        sess = _local_oauth.get(oid)
+        if not sess:
+            raise CloudSourceError("Unknown sign-in session.", 404)
+        return {
+            "ok": True,
+            "id": oid,
+            "status": sess["status"],
+            "url": sess.get("url", ""),
+            "sourceId": sess.get("sourceId", ""),
+            "error": sess.get("error", ""),
+        }
+
+
+def cancel_oauth(oauth_id: str) -> dict[str, Any]:
+    oid = _identifier(oauth_id)
+    proc = None
+    with _lock:
+        sess = _local_oauth.get(oid)
+        if not sess:
+            raise CloudSourceError("Unknown sign-in session.", 404)
+        sess["cancelled"] = True
+        sess["status"] = "cancelled"
+        proc = sess.get("proc")
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+    return {"ok": True, "status": "cancelled"}
 
 
 def start_oauth(body: dict[str, Any], host_origin: str = "") -> dict[str, Any]:
     provider = str(body.get("provider") or "").strip().lower()
     if provider not in PROVIDERS:
         raise CloudSourceError("Select Google Drive or OneDrive.", 400)
-    mode = str(body.get("mode") or "token").strip().lower()
-    if mode == "token" or body.get("token"):
-        return connect_cloud_token(body)
+    mode = str(body.get("mode") or "local").strip().lower()
+    name = str(body.get("name") or "").strip() or PROVIDERS[provider]["label"]
 
     if mode != "advanced":
-        cmd = f'rclone authorize "{provider}"'
-        raise CloudSourceError(
-            f'This Linux appliance has no local browser. Run `{cmd}` on your Mac or PC and paste the JSON token, or use Advanced OAuth credentials.',
-            400,
-        )
+        binary = rclone_binary()
+        if not binary:
+            raise CloudSourceError("Cloud streaming component is unavailable on this device.", 503)
+        with _lock:
+            if any(s.get("status") == "running" for s in _local_oauth.values()):
+                raise CloudSourceError("Complete or cancel the current cloud sign-in first.", 409)
+        _ensure_dirs()
+        oid = secrets.token_hex(12)
+        conf_path = SOURCES_CONFIG_DIR / f"oauth-{oid}.conf"
+        args = [
+            binary, "--config", str(conf_path),
+            "config", "create", "music", provider,
+            "config_is_local=true", "config_auth_no_browser=false", "--no-output",
+        ]
+        if provider == "drive":
+            args.append("scope=drive.readonly")
+        else:
+            args.extend([
+                "access_scopes=Files.Read offline_access",
+                "auth_url=https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=select_account",
+            ])
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        sess: dict[str, Any] = {
+            "id": oid,
+            "status": "running",
+            "url": "",
+            "sourceId": "",
+            "error": "",
+            "cancelled": False,
+            "proc": proc,
+        }
+        with _lock:
+            _local_oauth[oid] = sess
+
+        def watch_oauth() -> None:
+            recent = ""
+            try:
+                if proc.stderr is not None:
+                    for line in proc.stderr:
+                        recent = (recent + line)[-4096:]
+                        m = re.search(r"http://127\.0\.0\.1:53682/auth\?state=[A-Za-z0-9_-]+", recent)
+                        if m:
+                            with _lock:
+                                sess["url"] = m.group(0)
+                code = proc.wait(timeout=600)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                code = -1
+            except Exception:
+                code = -1
+
+            try:
+                with _lock:
+                    cancelled = bool(sess.get("cancelled"))
+                if cancelled or code != 0 or not conf_path.is_file():
+                    with _lock:
+                        sess["status"] = "cancelled" if cancelled else "failed"
+                        if not cancelled and not sess["error"]:
+                            sess["error"] = "Cloud sign-in did not complete."
+                    return
+                raw = conf_path.read_text(encoding="utf-8")
+                m = re.search(r"(?m)^token\s*=\s*(.+)$", raw)
+                if not m:
+                    with _lock:
+                        sess["status"] = "failed"
+                        sess["error"] = "No authorization token was saved."
+                    return
+                token_obj = json.loads(m.group(1).strip())
+                entry = _finalize_oauth_token(provider, name, token_obj)
+                with _lock:
+                    sess["sourceId"] = entry["id"]
+                    sess["status"] = "complete"
+                    sess["url"] = ""
+            except Exception as exc:
+                msg = exc.message if isinstance(exc, CloudSourceError) else "Cloud sign-in failed."
+                with _lock:
+                    sess["status"] = "failed"
+                    sess["error"] = msg
+            finally:
+                conf_path.unlink(missing_ok=True)
+                with _lock:
+                    sess["proc"] = None
+
+        threading.Thread(target=watch_oauth, name=f"cloud-oauth-{oid[:8]}", daemon=True).start()
+        return {"ok": True, "local": True, "id": oid, "message": "Complete sign-in in your browser…"}
 
     client_id = _required(body.get("clientId"), "application client ID")
     client_secret = _required(body.get("clientSecret"), "application client secret")
@@ -610,27 +698,22 @@ def activate_source(
 ) -> dict[str, Any]:
     sid = _identifier(body.get("id"))
     folder = _remote_path(body.get("folder", ""))
-    copy_to_local = bool(body.get("copyToLocal", False))
     remotes = _read_remotes()
     entry = remotes.get(sid)
     if not entry or entry.get("removed"):
         raise CloudSourceError("Unknown music source.", 404)
     with _lock:
         if (_jobs.get(sid) or {}).get("status") == "running":
-            raise CloudSourceError("This music source is already syncing.", 409)
+            raise CloudSourceError("This music source is already connecting.", 409)
         job: dict[str, Any] = {
             "status": "running",
-            "stage": "mounting" if not copy_to_local else "counting",
-            "copied": 0,
-            "total": None,
-            "copyToLocal": copy_to_local,
+            "stage": "mounting",
             "message": "",
         }
         _jobs[sid] = job
 
     entry = _update_remote(sid, {
         "folder": folder,
-        "copyToLocal": copy_to_local,
         "status": "running",
         "error": "",
     })
@@ -638,54 +721,13 @@ def activate_source(
     def worker() -> None:
         local_path = Path(str(entry["localPath"]))
         try:
-            if not copy_to_local:
-                job["stage"] = "mounting"
-                mount_remote(entry, folder)
-                job["stage"] = "indexing"
-                if on_ready:
-                    on_ready(local_path)
-                job["status"] = "complete"
-                _update_remote(sid, {"status": "complete", "error": ""})
-                return
-
-            unmount_remote(entry)
-            local_path.mkdir(parents=True, exist_ok=True)
-            size_raw = _run_rclone([
-                "--config", str(_config_path(entry)),
-                "size", f"music:{folder}", "--json", "--ignore-case", *MUSIC_FILTERS,
-            ], timeout=600)
-            total = int((json.loads(size_raw) if size_raw.strip() else {}).get("count", 0))
-            job["total"] = total
-            if total <= 0:
-                raise CloudSourceError("No audio files were found in the selected folder.", 400)
-            job["stage"] = "copying"
-            stop_poll = threading.Event()
-
-            def poll_copied() -> None:
-                while not stop_poll.wait(2.5):
-                    job["copied"] = _count_local_audio(local_path)
-
-            poller = threading.Thread(target=poll_copied, daemon=True)
-            poller.start()
-            try:
-                _run_rclone([
-                    "--config", str(_config_path(entry)),
-                    "copy", f"music:{folder}", str(local_path),
-                    "--transfers", "3", "--ignore-case", *MUSIC_FILTERS, *EXTRA_COPY_FILTERS,
-                ], timeout=24 * 3600)
-            finally:
-                stop_poll.set()
-                poller.join(timeout=2)
-            job["copied"] = _count_local_audio(local_path)
+            job["stage"] = "mounting"
+            mount_remote(entry, folder)
             job["stage"] = "indexing"
             if on_ready:
                 on_ready(local_path)
             job["status"] = "complete"
-            _update_remote(sid, {
-                "status": "complete",
-                "progress": {"total": total, "copied": job["copied"]},
-                "error": "",
-            })
+            _update_remote(sid, {"status": "complete", "error": ""})
         except Exception as exc:
             msg = exc.message if isinstance(exc, CloudSourceError) else f"Source activation failed: {exc}"
             job["status"] = "failed"
@@ -697,7 +739,7 @@ def activate_source(
         "ok": True,
         "id": sid,
         "status": "running",
-        "message": "Mounting remote music source for direct streaming…" if not copy_to_local else "Importing music from source…",
+        "message": "Connecting read-only cloud music stream…",
     }
 
 
@@ -729,7 +771,7 @@ def restore_active_mounts(active_music_dir: str) -> None:
         return
     norm_active = os.path.normpath(active_music_dir)
     for entry in _read_remotes().values():
-        if entry.get("removed") or entry.get("copyToLocal") or entry.get("folder") is None:
+        if entry.get("removed") or entry.get("folder") is None:
             continue
         local_path = str(entry.get("localPath") or "")
         if local_path and os.path.normpath(local_path) == norm_active:

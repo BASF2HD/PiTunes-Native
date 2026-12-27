@@ -1425,8 +1425,15 @@ desktop apps (macOS / Windows):
   SMB/NFS mount on appliances), connected sources list, interactive remote
   folder browser (`Root`/`Up`/`Refresh` + audio count), and default direct
   streaming with optional "Copy music to local storage" toggle.
-- **Validation:** `bash -n install.sh`, `py_compile`, 33/33 Python tests
-  (including 5 new `tests/test_cloud_sources.py` tests and `test_native_staging`
-  patch verification), `build/release` (`native-contracts`: 100% pass), and
-  `build/standalone` (`native-contracts` + `mac-navidrome-playback`: 100% pass)
-  all passed locally.
+- **Validation:** `bash -n install.sh tools/package-macos-app.sh`, `py_compile`,
+  33/33 Python tests (including 5 `tests/test_cloud_sources.py` tests and
+  `test_native_staging` patch verification), `build/release` (`native-contracts`),
+  and `build/standalone` (`native-contracts` + `mac-navidrome-playback`) all
+  passed locally.
+- **Zero-setup packaging & UX polish:** Bundled SHA-256 verified MIT-licensed
+  `rclone v1.69.1` directly inside macOS (`Contents/MacOS/rclone`) and Windows
+  (`PiTunes/rclone.exe`) packages so users never install external tools.
+  Removed copy-to-local mode and headless token UI (read-only direct streaming
+  with normal browser Google/Microsoft sign-in only), fixed transparent
+  container styling, compacted `Connected` into a single-line dropdown matching
+  other inputs, and styled combo-box scrollbars for small screens.

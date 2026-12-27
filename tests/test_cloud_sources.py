@@ -86,20 +86,19 @@ class CloudSourcesTests(unittest.TestCase):
             self.assertEqual(listing["musicCount"], 1)
             self.assertEqual(listing["music"][0]["name"], "01 Song.flac")
 
-    def test_onedrive_token_selects_main_drive_and_deduplicates_account(self):
-        token = json.dumps({"access_token": "tok-1", "refresh_token": "ref-1"})
+    def test_onedrive_oauth_selects_main_drive_and_deduplicates_account(self):
+        token = {"access_token": "tok-1", "refresh_token": "ref-1"}
         with patch.object(cloud_sources, "_select_main_onedrive", return_value=("drv-123", "personal")):
-            first = cloud_sources.connect_cloud_token({"provider": "onedrive", "token": token})
-            second = cloud_sources.connect_cloud_token({"provider": "onedrive", "token": token, "name": "My OneDrive"})
-        self.assertEqual(first["source"]["id"], second["source"]["id"])
-        conf_text = (self.cfg_dir / f"{first['source']['id']}.conf").read_text(encoding="utf-8")
+            first = cloud_sources._finalize_oauth_token("onedrive", "OneDrive", token)
+            second = cloud_sources._finalize_oauth_token("onedrive", "My OneDrive", token)
+        self.assertEqual(first["id"], second["id"])
+        conf_text = (self.cfg_dir / f"{first['id']}.conf").read_text(encoding="utf-8")
         self.assertIn("drive_id = drv-123", conf_text)
         self.assertIn("drive_type = personal", conf_text)
 
-    def test_activate_streams_by_default_and_removes_cleanly(self):
-        token = json.dumps({"access_token": "tok-g", "refresh_token": "ref-g"})
-        created = cloud_sources.connect_cloud_token({"provider": "drive", "token": token})
-        sid = created["source"]["id"]
+    def test_activate_streams_readonly_and_removes_cleanly(self):
+        created = cloud_sources._finalize_oauth_token("drive", "Google Drive", {"access_token": "tok-g", "refresh_token": "ref-g"})
+        sid = created["id"]
         mounted_calls: list[tuple[str, str]] = []
         ready_paths: list[Path] = []
         restored = []
@@ -110,7 +109,7 @@ class CloudSourcesTests(unittest.TestCase):
         with patch.object(cloud_sources, "mount_remote", side_effect=fake_mount), \
                 patch.object(cloud_sources, "unmount_remote"):
             act = cloud_sources.activate_source(
-                {"id": sid, "folder": "MyMusic", "copyToLocal": False},
+                {"id": sid, "folder": "MyMusic"},
                 on_ready=lambda p: ready_paths.append(p),
             )
             self.assertEqual(act["status"], "running")

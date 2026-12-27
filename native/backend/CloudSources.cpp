@@ -41,21 +41,6 @@ const QStringList &musicExtensions() {
     return exts;
 }
 
-QStringList musicFilterArgs() {
-    QStringList args;
-    for (const auto &ext : musicExtensions()) {
-        args << "--include" << ("*." + ext);
-    }
-    return args;
-}
-
-QStringList extraCopyFilterArgs() {
-    return {
-        "--include", "cover.*", "--include", "folder.jpg", "--include", "front.jpg",
-        "--include", "*.lrc", "--include", "*.cue", "--include", "*.m3u", "--include", "*.m3u8",
-    };
-}
-
 QString randomHex(int bytes) {
     QByteArray buf(bytes, Qt::Uninitialized);
     for (int i = 0; i < bytes; ++i) {
@@ -125,26 +110,12 @@ bool writePrivateText(const QString &path, const QString &content) {
     return true;
 }
 
-int countLocalAudioFiles(const QString &root) {
-    if (!QFileInfo(root).isDir()) return 0;
-    int count = 0;
-    QDirIterator it(root, QDir::Files, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        it.next();
-        if (CloudSources::isMusicFileName(it.fileName())) ++count;
-    }
-    return count;
-}
-
 } // namespace
 
 struct CloudSources::Impl {
     struct JobState {
         QString status;
         QString stage;
-        int copied = 0;
-        int total = -1;
-        bool copyToLocal = false;
         QString message;
     };
 
@@ -221,13 +192,13 @@ struct CloudSources::Impl {
                        const QByteArray &stdinData = {}, int timeoutMs = 60000) const {
         const auto bin = CloudSources::findRcloneExecutable();
         if (bin.isEmpty()) {
-            errOut = "rclone is not installed. Install rclone (macOS: brew install rclone · Windows: winget install Rclone.Rclone) to connect cloud & SMB sources.";
+            errOut = "Cloud & NAS streaming component is missing. Reinstall PiTunes Native.";
             return false;
         }
         QProcess proc;
         proc.start(bin, args);
         if (!proc.waitForStarted(5000)) {
-            errOut = "Could not start rclone.";
+            errOut = "Could not start the cloud streaming helper.";
             return false;
         }
         if (!stdinData.isEmpty()) proc.write(stdinData);
@@ -279,7 +250,7 @@ struct CloudSources::Impl {
     bool mountRemoteBlocking(const QJsonObject &entry, const QString &folder, QString &errOut) {
         const auto bin = CloudSources::findRcloneExecutable();
         if (bin.isEmpty()) {
-            errOut = "rclone is not installed.";
+            errOut = "Cloud & NAS streaming component is missing. Reinstall PiTunes Native.";
             return false;
         }
         const auto id = entry["id"].toString();
@@ -290,7 +261,7 @@ struct CloudSources::Impl {
         const QString conf = confPathFor(entry);
         QStringList args;
 #ifdef Q_OS_MACOS
-        // rclone nfsmount uses macOS's built-in kernel NFS client — zero macFUSE required!
+        // Built-in macOS kernel NFS mount — zero extra driver required.
         args << "--config" << conf << "nfsmount" << ("music:" + folder) << localPath
              << "--read-only" << "--vfs-cache-mode" << "minimal" << "--dir-cache-time" << "5m";
 #else
@@ -301,7 +272,7 @@ struct CloudSources::Impl {
         proc->setProcessChannelMode(QProcess::SeparateChannels);
         proc->start(bin, args);
         if (!proc->waitForStarted(5000)) {
-            errOut = "Could not start rclone mount.";
+            errOut = "Could not start read-only streaming mount.";
             proc->deleteLater();
             return false;
         }
@@ -321,7 +292,7 @@ struct CloudSources::Impl {
                     if (mounts.value(id) == proc) mounts.remove(id);
                 }
                 proc->deleteLater();
-                errOut = QString("Unable to mount remote source (%1). Enable \"Copy music to local storage\" to import instead.").arg(detail);
+                errOut = QString("Unable to stream remote folder (%1).").arg(detail);
                 return false;
             }
             const auto entries = QDir(localPath).entryList(QDir::NoDotAndDotDot | QDir::AllEntries);
@@ -341,27 +312,21 @@ struct CloudSources::Impl {
             if (jobs.contains(id)) { job = jobs.value(id); hasJob = true; }
             if (auto *p = mounts.value(id, nullptr)) mounted = (p->state() == QProcess::Running);
         }
-        const auto progress = entry["progress"].toObject();
         const bool active = !activeFolder.isEmpty() && !localPath.isEmpty() &&
             QDir::cleanPath(activeFolder) == QDir::cleanPath(localPath);
-        QJsonObject out{
+        return {
             {"id", id},
             {"name", entry["name"].toString(id)},
             {"provider", entry["provider"].toString()},
             {"folder", entry["folder"].toString()},
             {"hasFolder", entry.contains("folder") && !entry["folder"].isNull()},
-            {"copyToLocal", entry["copyToLocal"].toBool(false)},
             {"localPath", localPath},
             {"status", hasJob && !job.status.isEmpty() ? job.status : entry["status"].toString("ready")},
             {"stage", hasJob ? job.stage : QString()},
-            {"copied", hasJob ? job.copied : progress["copied"].toInt(0)},
             {"mounted", mounted},
             {"active", active},
             {"error", hasJob && !job.message.isEmpty() ? job.message : entry["error"].toString()},
         };
-        if (hasJob && job.total >= 0) out["total"] = job.total;
-        else if (progress.contains("total")) out["total"] = progress["total"].toInt();
-        return out;
     }
 
     QJsonObject registerSource(const QJsonObject &record, const QMap<QString, QString> &config) {
@@ -459,19 +424,26 @@ bool CloudSources::isMusicFileName(const QString &name) {
 }
 
 QString CloudSources::findRcloneExecutable() {
-    if (const auto fromPath = QStandardPaths::findExecutable("rclone"); !fromPath.isEmpty()) return fromPath;
     const QString appDir = QCoreApplication::applicationDirPath();
+    QStringList bundledFirst;
+#ifdef Q_OS_WIN
+    bundledFirst << (appDir + "/rclone.exe");
+#else
+    bundledFirst << (appDir + "/rclone");
+#endif
+    for (const auto &c : bundledFirst) {
+        if (QFileInfo(c).isExecutable()) return c;
+    }
+    if (const auto fromPath = QStandardPaths::findExecutable("rclone"); !fromPath.isEmpty()) return fromPath;
     QStringList candidates;
 #ifdef Q_OS_WIN
-    candidates << (appDir + "/rclone.exe")
-               << "C:/Program Files/rclone/rclone.exe"
+    candidates << "C:/Program Files/rclone/rclone.exe"
                << (qEnvironmentVariable("LOCALAPPDATA") + "/Microsoft/WinGet/Links/rclone.exe");
 #elif defined(Q_OS_MACOS)
-    candidates << (appDir + "/rclone")
-               << "/opt/homebrew/bin/rclone"
+    candidates << "/opt/homebrew/bin/rclone"
                << "/usr/local/bin/rclone";
 #else
-    candidates << (appDir + "/rclone") << "/usr/bin/rclone" << "/usr/local/bin/rclone";
+    candidates << "/usr/bin/rclone" << "/usr/local/bin/rclone";
 #endif
     for (const auto &c : candidates) {
         if (QFileInfo(c).isExecutable()) return c;
@@ -549,42 +521,11 @@ QJsonObject CloudSources::startOAuth(const QJsonObject &body) {
     }
     const auto label = provider == "onedrive" ? QString("OneDrive") : QString("Google Drive");
     const auto name = body["name"].toString().trimmed().isEmpty() ? label : body["name"].toString().trimmed();
-    const auto tokenRaw = body["token"].toString().trimmed();
-    const auto mode = body["mode"].toString().trimmed().toLower();
 
-    // Direct rclone authorize token paste mode
-    if (mode == "token" || !tokenRaw.isEmpty()) {
-        QString err;
-        cleanRequired(tokenRaw, "authorization token", 16384, true, err);
-        if (!err.isEmpty()) return {{"error", err}};
-        const auto doc = QJsonDocument::fromJson(tokenRaw.toUtf8());
-        if (!doc.isObject() || doc.object()["access_token"].toString().isEmpty()) {
-            return {{"error", "Paste the JSON token printed by rclone authorize (starting with {\"access_token\": ...})."}};
-        }
-        const auto compactToken = QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
-        QMap<QString, QString> cfg{{"type", provider}, {"token", compactToken}};
-        QJsonObject record{{"name", name}, {"provider", provider}};
-        if (provider == "drive") {
-            cfg["scope"] = "drive.readonly";
-        } else {
-            QString driveId, driveType;
-            if (!selectMainOneDrive(doc.object()["access_token"].toString(), driveId, driveType, err)) {
-                return {{"error", err}};
-            }
-            cfg["drive_id"] = driveId;
-            cfg["drive_type"] = driveType;
-            cfg["access_scopes"] = "Files.Read offline_access";
-            record["accountKey"] = oneDriveAccountKey(driveId);
-            record["mainDriveVerified"] = true;
-        }
-        const auto entry = d->registerSource(record, cfg);
-        return {{"ok", true}, {"source", d->publicEntry(entry, {})}, {"message", "Connected to " + label + "."}};
-    }
-
-    // Local browser OAuth via rclone (desktop macOS / Windows)
+    // Browser OAuth sign-in (normal Google / Microsoft account login)
     const auto bin = findRcloneExecutable();
     if (bin.isEmpty()) {
-        return {{"error", "rclone is not installed. Install rclone (macOS: brew install rclone · Windows: winget install Rclone.Rclone) to sign in to " + label + "."}};
+        return {{"error", "Cloud streaming component is missing. Reinstall PiTunes Native to sign in to " + label + "."}};
     }
     {
         QMutexLocker lock(&d->mutex);
@@ -779,56 +720,27 @@ QJsonObject CloudSources::activateSource(const QJsonObject &body, std::function<
     if (!isValidIdentifier(id)) return {{"error", "Invalid source identifier."}};
     QString folder;
     if (!isValidRemotePath(body["folder"].toString(), &folder)) return {{"error", "Invalid remote folder path."}};
-    const bool copyToLocal = body["copyToLocal"].toBool(false);
 
     QJsonObject entry;
     {
         QMutexLocker lock(&d->mutex);
         entry = d->readRemotesUnlocked()[id].toObject();
         if (entry.isEmpty() || entry["removed"].toBool()) return {{"error", "Unknown music source."}};
-        if (d->jobs.value(id).status == "running") return {{"error", "This music source is already syncing."}};
-        d->jobs.insert(id, {"running", copyToLocal ? "counting" : "mounting", 0, -1, copyToLocal, {}});
+        if (d->jobs.value(id).status == "running") return {{"error", "This music source is already connecting."}};
+        d->jobs.insert(id, {"running", "mounting", {}});
     }
 
     entry = d->updateRemote(id, {
         {"folder", folder},
-        {"copyToLocal", copyToLocal},
         {"status", "running"},
         {"error", ""},
     });
 
     auto *self = this;
-    d->workers.emplace_back([this, self, entry, id, folder, copyToLocal, onReady = std::move(onReady)]() {
+    d->workers.emplace_back([this, self, entry, id, folder, onReady = std::move(onReady)]() {
         const auto localPath = entry["localPath"].toString();
         QString err;
-        if (!copyToLocal) {
-            if (!d->mountRemoteBlocking(entry, folder, err)) {
-                {
-                    QMutexLocker lock(&d->mutex);
-                    d->jobs[id].status = "failed";
-                    d->jobs[id].message = err;
-                }
-                d->updateRemote(id, {{"status", "failed"}, {"error", err}});
-                return;
-            }
-            {
-                QMutexLocker lock(&d->mutex);
-                d->jobs[id].stage = "indexing";
-                d->jobs[id].status = "complete";
-            }
-            d->updateRemote(id, {{"status", "complete"}, {"error", ""}});
-            if (onReady && !d->shuttingDown.load()) {
-                QMetaObject::invokeMethod(self, [onReady, localPath] { onReady(localPath); }, Qt::QueuedConnection);
-            }
-            return;
-        }
-
-        d->unmountRemote(id, localPath);
-        QDir().mkpath(localPath);
-        QString sizeRaw;
-        QStringList sizeArgs{"--config", d->confPathFor(entry), "size", "music:" + folder, "--json", "--ignore-case"};
-        sizeArgs << musicFilterArgs();
-        if (!d->runRcloneSync(sizeArgs, sizeRaw, err, {}, 600000)) {
+        if (!d->mountRemoteBlocking(entry, folder, err)) {
             {
                 QMutexLocker lock(&d->mutex);
                 d->jobs[id].status = "failed";
@@ -837,47 +749,12 @@ QJsonObject CloudSources::activateSource(const QJsonObject &body, std::function<
             d->updateRemote(id, {{"status", "failed"}, {"error", err}});
             return;
         }
-        const int total = QJsonDocument::fromJson(sizeRaw.toUtf8()).object()["count"].toInt(0);
-        if (total <= 0) {
-            const QString noneErr = "No audio files were found in the selected folder.";
-            {
-                QMutexLocker lock(&d->mutex);
-                d->jobs[id].status = "failed";
-                d->jobs[id].message = noneErr;
-            }
-            d->updateRemote(id, {{"status", "failed"}, {"error", noneErr}});
-            return;
-        }
         {
             QMutexLocker lock(&d->mutex);
-            d->jobs[id].total = total;
-            d->jobs[id].stage = "copying";
-        }
-        QString copyOut;
-        QStringList copyArgs{"--config", d->confPathFor(entry), "copy", "music:" + folder, localPath,
-                             "--transfers", "3", "--ignore-case"};
-        copyArgs << musicFilterArgs() << extraCopyFilterArgs();
-        if (!d->runRcloneSync(copyArgs, copyOut, err, {}, 24 * 3600 * 1000)) {
-            {
-                QMutexLocker lock(&d->mutex);
-                d->jobs[id].status = "failed";
-                d->jobs[id].message = err;
-            }
-            d->updateRemote(id, {{"status", "failed"}, {"error", err}});
-            return;
-        }
-        const int copied = countLocalAudioFiles(localPath);
-        {
-            QMutexLocker lock(&d->mutex);
-            d->jobs[id].copied = copied;
             d->jobs[id].stage = "indexing";
             d->jobs[id].status = "complete";
         }
-        d->updateRemote(id, {
-            {"status", "complete"},
-            {"progress", QJsonObject{{"total", total}, {"copied", copied}}},
-            {"error", ""},
-        });
+        d->updateRemote(id, {{"status", "complete"}, {"error", ""}});
         if (onReady && !d->shuttingDown.load()) {
             QMetaObject::invokeMethod(self, [onReady, localPath] { onReady(localPath); }, Qt::QueuedConnection);
         }
@@ -887,7 +764,7 @@ QJsonObject CloudSources::activateSource(const QJsonObject &body, std::function<
         {"ok", true},
         {"id", id},
         {"status", "running"},
-        {"message", copyToLocal ? "Importing music from source…" : "Mounting remote music source for direct streaming…"},
+        {"message", "Connecting read-only cloud music stream…"},
     };
 }
 
@@ -923,7 +800,7 @@ void CloudSources::restoreActiveMount(const QString &activeFolder) {
     const QString normActive = QDir::cleanPath(activeFolder);
     for (auto it = remotes.begin(); it != remotes.end(); ++it) {
         const auto entry = it.value().toObject();
-        if (entry["removed"].toBool() || entry["copyToLocal"].toBool(false) || !entry.contains("folder")) continue;
+        if (entry["removed"].toBool() || !entry.contains("folder")) continue;
         const auto localPath = entry["localPath"].toString();
         if (!localPath.isEmpty() && QDir::cleanPath(localPath) == normActive) {
             QString err;

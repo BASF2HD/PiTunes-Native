@@ -16,8 +16,30 @@ mkdir -p "$output"
 app="$output/PiTunes Native.app"
 test ! -e "$app"
 resources="$app/Contents/Resources"
-mkdir -p "$app/Contents/MacOS" "$resources/licenses/"{qt,taglib,miniaudio}
+mkdir -p "$app/Contents/MacOS" "$resources/licenses/"{qt,taglib,miniaudio,rclone}
 install -m 755 "$binary" "$app/Contents/MacOS/pitunes-native"
+
+# Bundle MIT-licensed rclone for zero-setup Google Drive, OneDrive, and SMB streaming.
+RCLONE_VERSION="1.69.1"
+if [ "$arch" = "arm64" ]; then
+    rclone_arch="arm64"
+    rclone_sha256="09b42295c30ba6b41a0d9c6741e4b5769de9ddecf5069f93c33f01bb46caa228"
+else
+    rclone_arch="amd64"
+    rclone_sha256="ebe1d5e13b0255605becfafbfa7c1809bc985272bcea0b342675c7e29c57629b"
+fi
+rclone_tmp="$output/rclone-pkg"
+mkdir -p "$rclone_tmp"
+curl --fail --silent --show-error --location --retry 3 \
+    "https://downloads.rclone.org/v${RCLONE_VERSION}/rclone-v${RCLONE_VERSION}-osx-${rclone_arch}.zip" \
+    -o "$rclone_tmp/rclone.zip"
+echo "${rclone_sha256}  $rclone_tmp/rclone.zip" | shasum -a 256 -c -
+ditto -x -k "$rclone_tmp/rclone.zip" "$rclone_tmp"
+install -m 755 "$rclone_tmp/rclone-v${RCLONE_VERSION}-osx-${rclone_arch}/rclone" "$app/Contents/MacOS/rclone"
+curl --fail --silent --show-error --location --retry 3 \
+    "https://raw.githubusercontent.com/rclone/rclone/v${RCLONE_VERSION}/COPYING" \
+    -o "$resources/licenses/rclone/COPYING"
+rm -rf "$rclone_tmp"
 cat > "$app/Contents/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

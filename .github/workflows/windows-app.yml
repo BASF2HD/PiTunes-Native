@@ -110,7 +110,22 @@ jobs:
             Copy-Item "$mingw/$runtime" PiTunes
           }
           Get-ChildItem "$mingw/libgcc_s_*-1.dll" | Copy-Item -Destination PiTunes
-          New-Item PiTunes/licenses/taglib, PiTunes/licenses/miniaudio, PiTunes/licenses/qt -ItemType Directory -Force | Out-Null
+          New-Item PiTunes/licenses/taglib, PiTunes/licenses/miniaudio, PiTunes/licenses/qt, PiTunes/licenses/rclone -ItemType Directory -Force | Out-Null
+          $rcloneVer = '1.69.1'
+          $rcloneArch = if ($env:PACKAGE_ARCH -eq 'x86') { '386' } else { 'amd64' }
+          $rcloneSha = if ($env:PACKAGE_ARCH -eq 'x86') {
+            'c7fdcf976c14fee0b493508088aeb11a2b9b028b51444b69101b291aad59e5fb'
+          } else {
+            '0803f06d721e5399e48794538294099b195d51cc84b27bdb67e131096ad93ee4'
+          }
+          Invoke-WebRequest "https://downloads.rclone.org/v$rcloneVer/rclone-v$rcloneVer-windows-$rcloneArch.zip" -OutFile "rclone.zip"
+          if ((Get-FileHash "rclone.zip" -Algorithm SHA256).Hash.ToLowerInvariant() -ne $rcloneSha) {
+            throw "Unexpected SHA-256 for rclone-v$rcloneVer-windows-$rcloneArch.zip"
+          }
+          Expand-Archive -Path "rclone.zip" -DestinationPath "rclone-pkg" -Force
+          Copy-Item "rclone-pkg/rclone-v$rcloneVer-windows-$rcloneArch/rclone.exe" "PiTunes/rclone.exe"
+          Invoke-WebRequest "https://raw.githubusercontent.com/rclone/rclone/v$rcloneVer/COPYING" -OutFile "PiTunes/licenses/rclone/COPYING"
+          Remove-Item -Recurse -Force "rclone.zip", "rclone-pkg"
           Copy-Item build/_deps/taglib-src/COPYING.* PiTunes/licenses/taglib
           Copy-Item build/_deps/miniaudio-src/LICENSE PiTunes/licenses/miniaudio
           if ($env:QT_MAJOR -eq '6') {

@@ -891,6 +891,12 @@ private slots:
         QVERIFY(!keyboard->isVisible());
         for (const int page : {1, 2, 3, 6}) {
             tabs->setCurrentIndex(page);
+            if (page == 3) {
+                if (auto *prov = dialog.findChild<QComboBox *>("cloudSourceProvider")) {
+                    const int smbIdx = prov->findData("smb");
+                    if (smbIdx >= 0) prov->setCurrentIndex(smbIdx);
+                }
+            }
             auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
             QVERIFY(scroll);
             QList<QLineEdit *> fields;
@@ -2899,12 +2905,12 @@ private slots:
         QCOMPARE(listed["localBrowserAuth"].toBool(), true);
         QCOMPARE(listed["sources"].toArray().size(), 0);
         QVERIFY(!sources.connectSmbNas({{"host", ""}})["error"].toString().isEmpty());
-        QVERIFY(!sources.startOAuth({{"provider", "drive"}, {"mode", "token"}, {"token", "not-json"}})["error"].toString().isEmpty());
+        QVERIFY(!sources.startOAuth({{"provider", "unknown"}})["error"].toString().isEmpty());
         QVERIFY(!sources.listRemoteContents("missing-id", {})["error"].toString().isEmpty());
         QVERIFY(!sources.removeSource("../bad", {}, nullptr)["error"].toString().isEmpty());
 #endif
 
-        // 2. Unified Settings -> Sources tab UI flow (stream directly by default)
+        // 2. Streamlined Settings -> Sources tab UI flow (read-only direct streaming, no headless token / copy)
         HttpFixture server;
         bool fetchedSources = false;
         bool browsedRemote = false;
@@ -2935,7 +2941,6 @@ private slots:
                         {"name", "My Drive"},
                         {"folder", ""},
                         {"hasFolder", false},
-                        {"copyToLocal", false},
                         {"status", "ready"},
                         {"active", false},
                     }}},
@@ -2945,7 +2950,7 @@ private slots:
                 activatePayload = body;
                 return HttpFixture::Response{QJsonDocument(QJsonObject{
                     {"ok", true},
-                    {"message", "Streaming directly from remote folder."},
+                    {"message", "Connecting read-only cloud music stream…"},
                 }).toJson(QJsonDocument::Compact)};
             }
             return HttpFixture::Response{"{}"};
@@ -2960,20 +2965,23 @@ private slots:
         tabs->setCurrentIndex(3);
 
         auto *provider = dialog.findChild<QComboBox *>("cloudSourceProvider");
-        auto *connected = dialog.findChild<QListWidget *>("cloudConnectedSources");
+        auto *connected = dialog.findChild<QComboBox *>("cloudConnectedSources");
+        auto *browseBtn = dialog.findChild<QPushButton *>("cloudBrowseFolderButton");
         auto *smbHost = dialog.findChild<QLineEdit *>("smbNasHost");
         auto *signInBtn = dialog.findChild<QPushButton *>("cloudSignInButton");
-        auto *copyCheck = dialog.findChild<QCheckBox *>("cloudCopyToLocalCheck");
         auto *remoteDirs = dialog.findChild<QListWidget *>("cloudRemoteFolderList");
         auto *activateBtn = dialog.findChild<QPushButton *>("cloudActivateFolderButton");
-        QVERIFY(provider && connected && smbHost && signInBtn && copyCheck && remoteDirs && activateBtn);
+        QVERIFY(provider && connected && browseBtn && smbHost && signInBtn && remoteDirs && activateBtn);
+        // No headless token field and no copy-to-local checkbox in the consumer UI
+        QVERIFY(!dialog.findChild<QLineEdit *>("cloudTokenInput"));
+        QVERIFY(!dialog.findChild<QCheckBox *>("cloudCopyToLocalCheck"));
         QVERIFY(provider->findData("drive") >= 0);
         QVERIFY(provider->findData("onedrive") >= 0);
         QVERIFY(provider->findData("smb") >= 0);
-        QCOMPARE(copyCheck->isChecked(), false);
 
         QTRY_VERIFY(fetchedSources);
-        QTRY_COMPARE(connected->count(), 1);
+        QTRY_COMPARE(connected->currentData().toString(), QString("drive-1"));
+        QVERIFY(browseBtn->isEnabled());
 
         // Provider switch toggles Cloud vs SMB forms
         const int smbIdx = provider->findData("smb");
@@ -2981,14 +2989,14 @@ private slots:
         QVERIFY(smbHost->isVisible());
         QVERIFY(!signInBtn->isVisible());
 
-        // Browse folder and activate with default stream mode (copyToLocal == false)
-        emit connected->itemDoubleClicked(connected->item(0));
+        // Browse folder and activate read-only direct streaming
+        browseBtn->click();
         QTRY_VERIFY(browsedRemote);
         QTRY_COMPARE(remoteDirs->count(), 2);
         activateBtn->click();
         QTRY_COMPARE(activatePayload["id"].toString(), QString("drive-1"));
         QCOMPARE(activatePayload["folder"].toString(), QString(""));
-        QCOMPARE(activatePayload["copyToLocal"].toBool(), false);
+        QVERIFY(!activatePayload.contains("copyToLocal"));
     }
 };
 QTEST_MAIN(NativeTests)

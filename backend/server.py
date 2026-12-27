@@ -2301,6 +2301,13 @@ class Handler(BaseHTTPRequestHandler):
                     ))
                 except lib_cloud_sources.CloudSourceError as exc:
                     raise ApiError(exc.status, exc.message) from exc
+            elif parsed.path == "/api/sources/oauth/status":
+                if not lib_cloud_sources:
+                    raise ApiError(503, "Cloud authorization is unavailable.")
+                try:
+                    self.send_json(lib_cloud_sources.oauth_status(first_value(query.get("id"))))
+                except lib_cloud_sources.CloudSourceError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
             elif parsed.path == "/api/sources/oauth/callback":
                 if not lib_cloud_sources:
                     raise ApiError(503, "Cloud authorization is unavailable.")
@@ -2462,6 +2469,13 @@ class Handler(BaseHTTPRequestHandler):
                 origin = f"http://{host_header}"
                 try:
                     self.send_json(lib_cloud_sources.start_oauth(post_json(self), host_origin=origin))
+                except lib_cloud_sources.CloudSourceError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
+            elif parsed.path == "/api/sources/oauth/cancel":
+                if not lib_cloud_sources:
+                    raise ApiError(503, "Cloud and NAS sources are unavailable.")
+                try:
+                    self.send_json(lib_cloud_sources.cancel_oauth(str(post_json(self).get("id") or "")))
                 except lib_cloud_sources.CloudSourceError as exc:
                     raise ApiError(exc.status, exc.message) from exc
             elif parsed.path == "/api/sources/activate":
