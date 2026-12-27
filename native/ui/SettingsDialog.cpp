@@ -1285,7 +1285,7 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     };
     auto cloudUi = std::make_shared<CloudUiState>();
     auto *cloudPollTimer = new QTimer(this);
-    cloudPollTimer->setInterval(1500);
+    cloudPollTimer->setInterval(500);
 
     const auto updateProviderUi = [=] {
         const auto prov = srcProvider->currentData().toString();
@@ -1519,13 +1519,24 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
         if (!cloudUi->activeOAuthId.isEmpty()) {
             api->get("/api/sources/oauth/status?id=" + cloudUi->activeOAuthId,
                      [guard, cloudUi, cloudSignInBtn, cloudOpenUrlBtn, cloudCancelBtn,
-                      refreshCloudSources, loadRemoteFolder, status](QJsonObject o, QString err) {
-                if (!guard || !err.isEmpty()) return;
+                      cloudPollTimer, refreshCloudSources, loadRemoteFolder, status](QJsonObject o, QString err) {
+                if (!guard) return;
+                if (!err.isEmpty()) {
+                    cloudUi->activeOAuthId.clear();
+                    cloudUi->activeOAuthUrl.clear();
+                    cloudOpenUrlBtn->hide();
+                    cloudCancelBtn->hide();
+                    cloudSignInBtn->setEnabled(true);
+                    status->setText(err);
+                    if (!cloudUi->hadRunningJob) cloudPollTimer->stop();
+                    return;
+                }
                 const auto st = o["status"].toString();
                 const auto url = o["url"].toString();
                 if (!url.isEmpty() && url != cloudUi->activeOAuthUrl) {
                     cloudUi->activeOAuthUrl = url;
                     cloudOpenUrlBtn->show();
+                    QDesktopServices::openUrl(QUrl(url));
                 }
                 if (st == "complete") {
                     const auto sid = o["sourceId"].toString();
@@ -1535,21 +1546,32 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
                     cloudCancelBtn->hide();
                     cloudSignInBtn->setEnabled(true);
                     status->setText("Cloud account connected.");
+                    if (!cloudUi->hadRunningJob) cloudPollTimer->stop();
                     (*refreshCloudSources)();
                     if (!sid.isEmpty()) (*loadRemoteFolder)(sid, {});
                 } else if (st == "failed" || st == "cancelled") {
+                    const QString detail = !o["message"].toString().isEmpty()
+                        ? o["message"].toString() : o["error"].toString();
                     cloudUi->activeOAuthId.clear();
                     cloudUi->activeOAuthUrl.clear();
                     cloudOpenUrlBtn->hide();
                     cloudCancelBtn->hide();
                     cloudSignInBtn->setEnabled(true);
-                    status->setText(o["error"].toString().isEmpty() ? "Cloud sign-in cancelled." : o["error"].toString());
+                    status->setText(detail.isEmpty() ? "Cloud sign-in cancelled." : detail);
+                    if (!cloudUi->hadRunningJob) cloudPollTimer->stop();
                 }
             });
         }
         if (cloudUi->hadRunningJob) (*refreshCloudSources)();
     });
 
+    connect(this, &QDialog::finished, this, [api, cloudUi](int) {
+        if (!cloudUi->activeOAuthId.isEmpty()) {
+            const auto id = cloudUi->activeOAuthId;
+            cloudUi->activeOAuthId.clear();
+            api->post("/api/sources/oauth/cancel", {{"id", id}}, [](QJsonObject, QString) {});
+        }
+    });
     connect(tabs, &QTabWidget::currentChanged, this, [tabs, sourcesPage, refreshCloudSources](int index) {
         auto *scroll = qobject_cast<QScrollArea *>(tabs->widget(index));
         if ((scroll && scroll->widget() == sourcesPage->parentWidget()) || tabs->widget(index) == sourcesPage->parentWidget()) {

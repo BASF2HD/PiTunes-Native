@@ -448,7 +448,7 @@ def oauth_status(oauth_id: str) -> dict[str, Any]:
             "status": sess["status"],
             "url": sess.get("url", ""),
             "sourceId": sess.get("sourceId", ""),
-            "error": sess.get("error", ""),
+            "message": sess.get("error", ""),
         }
 
 
@@ -484,19 +484,16 @@ def start_oauth(body: dict[str, Any], host_origin: str = "") -> dict[str, Any]:
         _ensure_dirs()
         oid = secrets.token_hex(12)
         conf_path = SOURCES_CONFIG_DIR / f"oauth-{oid}.conf"
-        args = [
-            binary, "--config", str(conf_path),
-            "config", "create", "music", provider,
-            "config_is_local=true", "config_auth_no_browser=false", "--no-output",
-        ]
+        env = dict(os.environ)
         if provider == "drive":
-            args.append("scope=drive.readonly")
+            env["RCLONE_DRIVE_SCOPE"] = "drive.readonly"
         else:
-            args.extend([
-                "access_scopes=Files.Read offline_access",
-                "auth_url=https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=select_account",
-            ])
-        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            env["RCLONE_ONEDRIVE_ACCESS_SCOPES"] = "Files.Read offline_access"
+            env["RCLONE_ONEDRIVE_AUTH_URL"] = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=select_account"
+        args = [binary, "--config", str(conf_path), "authorize", provider, "--auth-no-open-browser"]
+        proc = subprocess.Popen(
+            args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+        )
         sess: dict[str, Any] = {
             "id": oid,
             "status": "running",
@@ -511,6 +508,7 @@ def start_oauth(body: dict[str, Any], host_origin: str = "") -> dict[str, Any]:
 
         def watch_oauth() -> None:
             recent = ""
+            stdout_text = ""
             try:
                 if proc.stderr is not None:
                     for line in proc.stderr:
@@ -519,6 +517,7 @@ def start_oauth(body: dict[str, Any], host_origin: str = "") -> dict[str, Any]:
                         if m:
                             with _lock:
                                 sess["url"] = m.group(0)
+                stdout_text = proc.stdout.read() if proc.stdout is not None else ""
                 code = proc.wait(timeout=600)
             except subprocess.TimeoutExpired:
                 proc.kill()
@@ -529,20 +528,29 @@ def start_oauth(body: dict[str, Any], host_origin: str = "") -> dict[str, Any]:
             try:
                 with _lock:
                     cancelled = bool(sess.get("cancelled"))
-                if cancelled or code != 0 or not conf_path.is_file():
+                if cancelled or code != 0:
                     with _lock:
                         sess["status"] = "cancelled" if cancelled else "failed"
                         if not cancelled and not sess["error"]:
                             sess["error"] = "Cloud sign-in did not complete."
                     return
-                raw = conf_path.read_text(encoding="utf-8")
-                m = re.search(r"(?m)^token\s*=\s*(.+)$", raw)
-                if not m:
+                token_obj = None
+                for raw_line in stdout_text.splitlines():
+                    line = raw_line.strip()
+                    if not (line.startswith("{") and line.endswith("}")):
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed, dict) and parsed.get("access_token"):
+                        token_obj = parsed
+                        break
+                if not token_obj:
                     with _lock:
                         sess["status"] = "failed"
-                        sess["error"] = "No authorization token was saved."
+                        sess["error"] = "No authorization token was received from sign-in."
                     return
-                token_obj = json.loads(m.group(1).strip())
                 entry = _finalize_oauth_token(provider, name, token_obj)
                 with _lock:
                     sess["sourceId"] = entry["id"]

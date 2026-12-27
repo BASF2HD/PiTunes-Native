@@ -544,27 +544,33 @@ QJsonObject CloudSources::startOAuth(const QJsonObject &body) {
 
     auto *proc = new QProcess(this);
     sess->process = proc;
-    QStringList args{
-        "--config", sess->confPath, "config", "create", "music", provider,
-        "config_is_local=true", "config_auth_no_browser=false", "--no-output",
-    };
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     if (provider == "drive") {
-        args << "scope=drive.readonly";
+        env.insert("RCLONE_DRIVE_SCOPE", "drive.readonly");
     } else {
-        args << "access_scopes=Files.Read offline_access"
-             << "auth_url=https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=select_account";
+        env.insert("RCLONE_ONEDRIVE_ACCESS_SCOPES", "Files.Read offline_access");
+        env.insert("RCLONE_ONEDRIVE_AUTH_URL",
+                   "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=select_account");
     }
+    proc->setProcessEnvironment(env);
+    QStringList args{
+        "--config", sess->confPath, "authorize", provider, "--auth-no-open-browser",
+    };
 
     {
         QMutexLocker lock(&d->mutex);
         d->oauthSessions.insert(sess->id, sess);
     }
 
-    auto recent = std::make_shared<QString>();
-    connect(proc, &QProcess::readyReadStandardError, this, [this, sess, proc, recent] {
-        *recent = (*recent + QString::fromUtf8(proc->readAllStandardError())).right(4096);
+    auto recentErr = std::make_shared<QString>();
+    auto capturedOut = std::make_shared<QString>();
+    connect(proc, &QProcess::readyReadStandardOutput, this, [proc, capturedOut] {
+        *capturedOut += QString::fromUtf8(proc->readAllStandardOutput());
+    });
+    connect(proc, &QProcess::readyReadStandardError, this, [this, sess, proc, recentErr] {
+        *recentErr = (*recentErr + QString::fromUtf8(proc->readAllStandardError())).right(4096);
         static const QRegularExpression urlRe("http://127\\.0\\.0\\.1:53682/auth\\?state=[A-Za-z0-9_-]+");
-        const auto m = urlRe.match(*recent);
+        const auto m = urlRe.match(*recentErr);
         if (m.hasMatch()) {
             QMutexLocker lock(&d->mutex);
             sess->url = m.captured(0);
@@ -572,34 +578,45 @@ QJsonObject CloudSources::startOAuth(const QJsonObject &body) {
     });
 
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, sess, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+            [this, sess, proc, capturedOut, recentErr](int exitCode, QProcess::ExitStatus exitStatus) {
+        *capturedOut += QString::fromUtf8(proc->readAllStandardOutput());
+        *recentErr = (*recentErr + QString::fromUtf8(proc->readAllStandardError())).right(4096);
         proc->deleteLater();
+        QFile::remove(sess->confPath);
         bool cancelled = false;
         {
             QMutexLocker lock(&d->mutex);
             cancelled = sess->cancelled;
         }
         if (cancelled || exitStatus != QProcess::NormalExit || exitCode != 0) {
-            QFile::remove(sess->confPath);
+            const auto errLines = recentErr->trimmed().split('\n', Qt::SkipEmptyParts);
             QMutexLocker lock(&d->mutex);
             sess->status = cancelled ? "cancelled" : "failed";
-            if (!cancelled && sess->error.isEmpty()) sess->error = "Cloud sign-in did not complete.";
+            if (!cancelled && sess->error.isEmpty()) {
+                sess->error = errLines.isEmpty()
+                    ? QString("Cloud sign-in did not complete.")
+                    : errLines.last().trimmed().left(180);
+            }
             return;
         }
-        QFile f(sess->confPath);
-        const QString text = f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
-        f.close();
-        static const QRegularExpression tokenRe("(?m)^token\\s*=\\s*(.+)$");
-        const auto match = tokenRe.match(text);
-        if (!match.hasMatch()) {
-            QFile::remove(sess->confPath);
+        QJsonObject tokenObj;
+        QString tokenStr;
+        for (const auto &rawLine : capturedOut->split('\n', Qt::SkipEmptyParts)) {
+            const QString line = rawLine.trimmed();
+            if (!line.startsWith('{') || !line.endsWith('}')) continue;
+            const auto doc = QJsonDocument::fromJson(line.toUtf8());
+            if (doc.isObject() && !doc.object()["access_token"].toString().isEmpty()) {
+                tokenObj = doc.object();
+                tokenStr = QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
+                break;
+            }
+        }
+        if (tokenStr.isEmpty()) {
             QMutexLocker lock(&d->mutex);
             sess->status = "failed";
-            sess->error = "No authorization token was saved.";
+            sess->error = "No authorization token was received from sign-in.";
             return;
         }
-        const QString tokenStr = match.captured(1).trimmed();
-        const auto tokenObj = QJsonDocument::fromJson(tokenStr.toUtf8()).object();
         QMap<QString, QString> cfg{{"type", sess->provider}, {"token", tokenStr}};
         QJsonObject record{{"name", sess->name}, {"provider", sess->provider}};
         if (sess->provider == "drive") {
@@ -607,7 +624,6 @@ QJsonObject CloudSources::startOAuth(const QJsonObject &body) {
         } else {
             QString driveId, driveType, err;
             if (!selectMainOneDrive(tokenObj["access_token"].toString(), driveId, driveType, err)) {
-                QFile::remove(sess->confPath);
                 QMutexLocker lock(&d->mutex);
                 sess->status = "failed";
                 sess->error = err;
@@ -619,7 +635,6 @@ QJsonObject CloudSources::startOAuth(const QJsonObject &body) {
             record["accountKey"] = oneDriveAccountKey(driveId);
             record["mainDriveVerified"] = true;
         }
-        QFile::remove(sess->confPath);
         const auto entry = d->registerSource(record, cfg);
         QMutexLocker lock(&d->mutex);
         sess->sourceId = entry["id"].toString();
@@ -650,7 +665,7 @@ QJsonObject CloudSources::oauthStatus(const QString &oauthId) const {
         {"status", sess->status},
         {"url", sess->url},
         {"sourceId", sess->sourceId},
-        {"error", sess->error},
+        {"message", sess->error},
     };
 }
 
