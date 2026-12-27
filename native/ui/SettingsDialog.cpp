@@ -150,7 +150,8 @@ protected:
             const auto *mouse = static_cast<QMouseEvent *>(event);
             auto *popup = view()->window();
             if (watched == popup && mouse->button() == Qt::LeftButton) {
-                const int tab = popup->rect().contains(popup->mapFromGlobal(mouse->globalPos()))
+                const int tab = (!m_tabs || !m_tabs->isVisible() ||
+                                 popup->rect().contains(popup->mapFromGlobal(mouse->globalPos())))
                     ? -1 : m_tabs->tabAt(m_tabs->mapFromGlobal(mouse->globalPos()));
                 if (tab >= 0 && m_tabs->isTabEnabled(tab)) {
                     if (event->type() == QEvent::MouseButtonPress) m_pressedTab = tab;
@@ -890,11 +891,15 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
             status->setText(saved ? "Saved " + QFileInfo(path).fileName() : "Could not save the benchmark CSV.");
         });
     };
-    const auto selectInitialTab = [tabs, initialTab] {
+    const auto selectInitialTab = [this, tabs, titleText, initialTab] {
         if (initialTab.isEmpty()) return;
         for (int i = 0; i < tabs->count(); ++i) {
             if (tabs->tabText(i).compare(initialTab, Qt::CaseInsensitive) == 0) {
                 tabs->setCurrentIndex(i);
+                const QString sectionTitle = tabs->tabText(i);
+                setWindowTitle(sectionTitle);
+                titleText->setText(sectionTitle);
+                tabs->tabBar()->hide();
                 return;
             }
         }

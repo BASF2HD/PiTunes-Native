@@ -626,7 +626,7 @@ private slots:
         window.show();
         const QMap<QString, QString> items{
             {"Albums", "Favourite"}, {"Songs", "Group by album"}, {"Artists", "Browse artists"},
-            {"Playlists", "Playlist order"}, {"More", "Genres"}, {"Settings", "Application settings"}
+            {"Playlists", "Playlist order"}, {"More", "Genres"}, {"Settings", "Font"}
         };
         int found = 0;
         QVector<int> centres;
@@ -1163,14 +1163,16 @@ private slots:
         auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
         QVERIFY(menu);
         for (auto *action : menu->actions()) {
-            if (action->text() != "Application settings") continue;
+            if (action->text() != "Font") continue;
             menu->hide();
             action->trigger();
         }
         auto *dialog = window.findChild<SettingsDialog *>();
         QVERIFY(dialog);
+        QCOMPARE(dialog->windowTitle(), QString("Font"));
         auto *tabs = dialog->findChild<QTabWidget *>();
         QVERIFY(tabs);
+        QVERIFY(tabs->tabBar()->isHidden());
         QCOMPARE(tabs->tabText(tabs->currentIndex()), QString("Font"));
         auto *title = dialog->findChild<QSpinBox *>("captionTitleSize");
         auto *artist = dialog->findChild<QSpinBox *>("captionArtistSize");
@@ -2997,6 +2999,14 @@ private slots:
         QTRY_COMPARE(activatePayload["id"].toString(), QString("drive-1"));
         QCOMPARE(activatePayload["folder"].toString(), QString(""));
         QVERIFY(!activatePayload.contains("copyToLocal"));
+
+        // Single-section modal mode hides the tab bar and titles the modal after the section
+        SettingsDialog singleModal(&api, {}, nullptr, AnimationMode::Full, nullptr, false, 30, "Sources");
+        singleModal.open();
+        QCOMPARE(singleModal.windowTitle(), QString("Sources"));
+        auto *modalTabs = singleModal.findChild<QTabWidget *>();
+        QVERIFY(modalTabs && modalTabs->tabBar()->isHidden());
+        QCOMPARE(modalTabs->tabText(modalTabs->currentIndex()), QString("Sources"));
     }
 };
 QTEST_MAIN(NativeTests)

@@ -1437,3 +1437,9 @@ desktop apps (macOS / Windows):
   with normal browser Google/Microsoft sign-in only), fixed transparent
   container styling, compacted `Connected` into a single-line dropdown matching
   other inputs, and styled combo-box scrollbars for small screens.
+- **Direct Settings menu & single-section modals:** Moved every settings section
+  (`Font`, `Library`, `Navidrome`, `Sources`, `Audio`, `Equalizer` with quick
+  On/Off toggle, `Network` on Linux appliances, and `System`) directly into the
+  **Settings** popup menu with matching vector icons (`PlayerIcons.cpp`),
+  opening each item as a clean single-section modal with the tab bar hidden for
+  instant 1-click access and extra vertical space on small screens.

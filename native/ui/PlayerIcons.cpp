@@ -185,6 +185,60 @@ void drawIconVector(QPainter &painter, PlayerIcon icon, const QColor &color, con
         }
         break;
     }
+    case PlayerIcon::Font: {
+        stroke({{5., 19.}, {12., 4.5}, {19., 19.}});
+        stroke({{7.8, 13.8}, {16.2, 13.8}});
+        break;
+    }
+    case PlayerIcon::Folder: {
+        QPainterPath path;
+        path.moveTo(3.5, 7.);
+        path.lineTo(9.2, 7.);
+        path.lineTo(11., 9.2);
+        path.lineTo(20.5, 9.2);
+        path.lineTo(20.5, 19.);
+        path.lineTo(3.5, 19.);
+        path.closeSubpath();
+        painter.setPen(line);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(path);
+        break;
+    }
+    case PlayerIcon::Server: {
+        painter.setPen(line);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(QRectF(4., 4.5, 16., 6.), 1.8, 1.8);
+        painter.drawRoundedRect(QRectF(4., 13.5, 16., 6.), 1.8, 1.8);
+        circle({7.5, 7.5}, 0.9, true);
+        circle({7.5, 16.5}, 0.9, true);
+        stroke({{11.5, 7.5}, {16.8, 7.5}});
+        stroke({{11.5, 16.5}, {16.8, 16.5}});
+        break;
+    }
+    case PlayerIcon::Cloud: {
+        QPainterPath path;
+        path.moveTo(7.2, 18.);
+        path.lineTo(17.4, 18.);
+        path.cubicTo(19.9, 18., 21., 16.2, 21., 14.3);
+        path.cubicTo(21., 12.4, 19.6, 10.9, 17.7, 10.7);
+        path.cubicTo(17.1, 7.6, 14.6, 5.5, 11.5, 5.5);
+        path.cubicTo(8.3, 5.5, 5.8, 7.9, 5.6, 11.);
+        path.cubicTo(3.9, 11.5, 3., 12.9, 3., 14.6);
+        path.cubicTo(3., 16.5, 4.7, 18., 7.2, 18.);
+        painter.setPen(line);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(path);
+        break;
+    }
+    case PlayerIcon::Wifi: {
+        painter.setPen(line);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawArc(QRectF(3.5, 6., 17., 17.), 45 * 16, 90 * 16);
+        painter.drawArc(QRectF(6.8, 9.5, 10.4, 10.4), 45 * 16, 90 * 16);
+        painter.drawArc(QRectF(9.8, 12.8, 4.4, 4.4), 45 * 16, 90 * 16);
+        circle({12., 18.2}, 1.1, true);
+        break;
+    }
     }
     painter.restore();
 }

@@ -1130,8 +1130,15 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         dialog->setWindowModality(Qt::ApplicationModal);
         dialog->show();
     };
-    action(settings, PlayerIcon::Settings, "Application settings", [openSettings] { openSettings({}); });
-    if (!m_demo) {
+    action(settings, PlayerIcon::Font, "Font", [openSettings] { openSettings("Font"); });
+    if (m_demo) {
+        action(settings, PlayerIcon::Settings, "System", [openSettings] { openSettings("System"); });
+    } else {
+        action(settings, PlayerIcon::Folder, "Library", [openSettings] { openSettings("Library"); });
+        action(settings, PlayerIcon::Server, "Navidrome", [openSettings] { openSettings("Navidrome"); });
+        action(settings, PlayerIcon::Cloud, "Sources", [openSettings] { openSettings("Sources"); });
+        action(settings, PlayerIcon::Volume, "Audio", [openSettings] { openSettings("Audio"); });
+
         auto *eqAction = new QWidgetAction(settings);
         auto *eqRow = new QWidget(settings);
         eqRow->setObjectName("eqMenuRow");
@@ -1169,6 +1176,11 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         eqLayout->addWidget(eqToggle, 0, Qt::AlignVCenter);
         eqAction->setDefaultWidget(eqRow);
         settings->addAction(eqAction);
+
+        if (!m_api || !m_api->isStandalone()) {
+            action(settings, PlayerIcon::Wifi, "Network", [openSettings] { openSettings("Network"); });
+        }
+        action(settings, PlayerIcon::Settings, "System", [openSettings] { openSettings("System"); });
 
         const QPointer<QPushButton> toggleGuard(eqToggle);
         const auto syncToggle = [toggleGuard](const QJsonObject &o) {
