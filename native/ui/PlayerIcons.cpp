@@ -239,6 +239,42 @@ void drawIconVector(QPainter &painter, PlayerIcon icon, const QColor &color, con
         circle({12., 18.2}, 1.1, true);
         break;
     }
+    case PlayerIcon::GroupAlbum:
+        circle({12., 12.}, 8.5, false);
+        circle({12., 12.}, 2.5, false);
+        break;
+    case PlayerIcon::ListOrder:
+        stroke({{8., 6.}, {20., 6.}});
+        stroke({{8., 12.}, {20., 12.}});
+        stroke({{8., 18.}, {20., 18.}});
+        circle({4., 6.}, 1.0, true);
+        circle({4., 12.}, 1.0, true);
+        circle({4., 18.}, 1.0, true);
+        break;
+    case PlayerIcon::SortDesc:
+        stroke({{3.5, 16.}, {7., 19.5}, {10.5, 16.}});
+        stroke({{7., 19.5}, {7., 4.5}});
+        stroke({{11.5, 5.}, {20.5, 5.}});
+        stroke({{11.5, 9.}, {18., 9.}});
+        stroke({{11.5, 13.}, {15.5, 13.}});
+        break;
+    case PlayerIcon::SortAsc:
+        stroke({{3.5, 8.}, {7., 4.5}, {10.5, 8.}});
+        stroke({{7., 4.5}, {7., 19.5}});
+        stroke({{11.5, 11.}, {15.5, 11.}});
+        stroke({{11.5, 15.}, {18., 15.}});
+        stroke({{11.5, 19.}, {20.5, 19.}});
+        break;
+    case PlayerIcon::SortAlpha:
+        stroke({{3.5, 16.}, {7., 19.5}, {10.5, 16.}});
+        stroke({{7., 19.5}, {7., 4.5}});
+        stroke({{14.5, 10.5}, {17.5, 4.5}, {20.5, 10.5}});
+        stroke({{15.5, 8.5}, {19.5, 8.5}});
+        stroke({{14.5, 14.}, {20.5, 14.}, {14.5, 19.5}, {20.5, 19.5}});
+        break;
+    case PlayerIcon::Check:
+        stroke({{5., 12.5}, {9.8, 17.3}, {19., 7.}});
+        break;
     }
     painter.restore();
 }

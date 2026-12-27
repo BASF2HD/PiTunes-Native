@@ -12,6 +12,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QComboBox>
+#include <QStyle>
 #include <QStyleOption>
 #include <algorithm>
 #include <limits>
@@ -1012,58 +1013,134 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         watchBrowsePopup(menu);
         return menu;
     };
-    const auto options = [this](QMenu *menu, const QVector<QPair<QString, QString>> &items,
-                                const QString &selected, std::function<void(QString)> apply) {
-        auto *group = new QActionGroup(menu);
+    struct MenuChoice {
+        PlayerIcon icon;
+        QString label;
+        QString value;
+    };
+    const auto addCheckRow = [this](QMenu *menu, PlayerIcon icon, const QString &label,
+                                    std::function<bool()> isChecked, std::function<void()> onTrigger) {
+        auto *wa = new QWidgetAction(menu);
+        wa->setText(label);
+        wa->setIcon(playerIcon(icon));
+        wa->setIconVisibleInMenu(true);
+        wa->setCheckable(true);
+        auto *btn = new QPushButton(menu);
+        btn->setFlat(true);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setAccessibleName(label);
+        btn->setObjectName("menuOptionRow");
+        btn->setStyleSheet(
+            "QPushButton#menuOptionRow { background: transparent; border: 0; border-radius: 4px; padding: 0; }"
+            "QPushButton#menuOptionRow:hover { background: rgba(206,219,248,46); }"
+            "QPushButton#menuOptionRow[checkedOption=\"true\"] { background: rgba(112,128,255,44); }"
+            "QPushButton#menuOptionRow[checkedOption=\"true\"]:hover { background: rgba(146,166,255,64); }");
+        auto *row = new QHBoxLayout(btn);
+        row->setContentsMargins(6, 4, 8, 4);
+        row->setSpacing(7);
+        auto *iconLbl = new QLabel(btn);
+        iconLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
+        iconLbl->setStyleSheet("background: transparent;");
+        iconLbl->setFixedSize(15, 15);
+        iconLbl->setPixmap(playerIcon(icon).pixmap(15, 15));
+        auto *textLbl = new QLabel(label, btn);
+        textLbl->setTextFormat(Qt::PlainText);
+        textLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
+        textLbl->setStyleSheet("background: transparent; color: #f0f2fa; font-size: 12px;");
+        auto *checkLbl = new QLabel(btn);
+        checkLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
+        checkLbl->setStyleSheet("background: transparent;");
+        checkLbl->setFixedSize(14, 14);
+        const QPixmap checkPm = playerIcon(PlayerIcon::Check).pixmap(14, 14);
+        row->addWidget(iconLbl, 0, Qt::AlignVCenter);
+        row->addWidget(textLbl, 1, Qt::AlignVCenter);
+        row->addWidget(checkLbl, 0, Qt::AlignVCenter);
+        btn->setMinimumHeight(24);
+        const auto refreshVisual = [wa, btn, checkLbl, checkPm, isChecked]() {
+            const bool on = isChecked();
+            {
+                const QSignalBlocker block(wa);
+                wa->setChecked(on);
+            }
+            checkLbl->setPixmap(on ? checkPm : QPixmap());
+            btn->setProperty("checkedOption", on);
+            btn->style()->unpolish(btn);
+            btn->style()->polish(btn);
+        };
+        refreshVisual();
+        connect(menu, &QMenu::aboutToShow, btn, refreshVisual);
+        connect(wa, &QAction::triggered, this, [onTrigger = std::move(onTrigger), refreshVisual]() {
+            onTrigger();
+            refreshVisual();
+        });
+        connect(btn, &QPushButton::clicked, this, [menu, wa]() {
+            menu->close();
+            wa->trigger();
+        });
+        wa->setDefaultWidget(btn);
+        menu->addAction(wa);
+    };
+    const auto options = [addCheckRow](QMenu *menu, const QVector<MenuChoice> &items,
+                                       const QString *selectedVar, std::function<void(QString)> apply) {
         for (const auto &item : items) {
-            auto *action = menu->addAction(item.first);
-            group->addAction(action);
-            action->setCheckable(true);
-            action->setChecked(item.second == selected);
-            connect(action, &QAction::triggered, this, [apply, value = item.second] { apply(value); });
+            addCheckRow(
+                menu,
+                item.icon,
+                item.label,
+                [selectedVar, value = item.value]() { return *selectedVar == value; },
+                [apply, value = item.value]() { apply(value); }
+            );
         }
     };
-    const QVector<QPair<QString, QString>> sorts = {
-        {"Year (newest first)", "year-desc"}, {"Year (oldest first)", "year-asc"}, {"Title (A–Z)", "title"}
+    const QVector<MenuChoice> sorts = {
+        {PlayerIcon::SortDesc, "Year (newest first)", "year-desc"},
+        {PlayerIcon::SortAsc, "Year (oldest first)", "year-asc"},
+        {PlayerIcon::SortAlpha, "Title (A–Z)", "title"}
     };
     const auto action = [this](QMenu *menu, PlayerIcon icon, const QString &label, std::function<void()> apply) {
         connect(menu->addAction(playerIcon(icon), label), &QAction::triggered, this, std::move(apply));
     };
 
     auto *albums = tab(PlayerIcon::Albums, "Albums");
-    options(albums, {{"All albums", ""}, {"Favourite", "favourite"}}, m_albumScope, [this](const QString &scope) {
+    options(albums, {
+        {PlayerIcon::Albums, "All albums", ""},
+        {PlayerIcon::Favourite, "Favourite", "favourite"}
+    }, &m_albumScope, [this](const QString &scope) {
         m_albumScope = scope;
         browseAlbums(scope, m_albumSort);
     });
     heading(albums, "Sort by");
     auto albumSorts = sorts;
-    albumSorts.append(QPair<QString, QString>{"Artist (A–Z)", "artist"});
-    options(albums, albumSorts, m_albumSort, [this](const QString &sort) {
+    albumSorts.append(MenuChoice{PlayerIcon::Artists, "Artist (A–Z)", "artist"});
+    options(albums, albumSorts, &m_albumSort, [this](const QString &sort) {
         m_albumSort = sort;
         browseAlbums(m_albumScope, sort);
     });
 
     auto *songs = tab(PlayerIcon::Songs, "Songs");
-    options(songs, {{"All songs", "all"}, {"Favourite", "favourite"}},
-            m_songScope, [this](const QString &scope) {
+    options(songs, {
+        {PlayerIcon::Songs, "All songs", "all"},
+        {PlayerIcon::Favourite, "Favourite", "favourite"}
+    }, &m_songScope, [this](const QString &scope) {
         m_songScope = scope;
         browseSongs();
     });
     songs->addSeparator();
-    auto *groupByAlbum = songs->addAction("Group by album");
-    groupByAlbum->setCheckable(true);
-    groupByAlbum->setChecked(m_songGroupByAlbum);
-    connect(songs, &QMenu::aboutToShow, this, [this, groupByAlbum] {
-        groupByAlbum->setChecked(m_songGroupByAlbum);
-    });
-    connect(groupByAlbum, &QAction::triggered, this, [this](bool checked) {
-        m_songGroupByAlbum = checked;
-        browseSongs();
-    });
+    addCheckRow(
+        songs,
+        PlayerIcon::GroupAlbum,
+        "Group by album",
+        [this]() { return m_songGroupByAlbum; },
+        [this]() {
+            m_songGroupByAlbum = !m_songGroupByAlbum;
+            browseSongs();
+        }
+    );
     heading(songs, "Sort by");
     auto songSorts = sorts;
-    songSorts.prepend({"Library order", ""});
-    options(songs, songSorts, m_songSort, [this](const QString &sort) {
+    songSorts.prepend(MenuChoice{PlayerIcon::ListOrder, "Library order", ""});
+    options(songs, songSorts, &m_songSort, [this](const QString &sort) {
         m_songSort = sort;
         browseSongs();
     });
@@ -1076,7 +1153,7 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         showCollection("Composers", "/api/library/composers", "composers", "composer:", m_artistSort);
     });
     heading(artists, "Sort albums by");
-    options(artists, sorts, m_artistSort, [this](const QString &sort) {
+    options(artists, sorts, &m_artistSort, [this](const QString &sort) {
         m_artistSort = sort;
         if (m_activeBrowse == "Artists") browseArtistShelf();
     });
@@ -1087,8 +1164,8 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
     });
     heading(playlists, "Sort songs by");
     auto playlistSorts = sorts;
-    playlistSorts.prepend({"Playlist order", ""});
-    options(playlists, playlistSorts, m_playlistSort, [this](const QString &sort) {
+    playlistSorts.prepend(MenuChoice{PlayerIcon::ListOrder, "Playlist order", ""});
+    options(playlists, playlistSorts, &m_playlistSort, [this](const QString &sort) {
         m_playlistSort = sort;
         browsePlaylistShelf();
     });
