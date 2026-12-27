@@ -2898,6 +2898,16 @@ private slots:
         QVERIFY(CloudSources::isMusicFileName("song.MP3"));
         QVERIFY(!CloudSources::isMusicFileName("cover.jpg"));
         QVERIFY(!CloudSources::isMusicFileName("notes.txt"));
+        QVERIFY(CloudSources::isArtworkFileName("cover.jpg"));
+        QVERIFY(CloudSources::isArtworkFileName("Folder.PNG"));
+        QVERIFY(!CloudSources::isArtworkFileName("song.mp3"));
+
+        QString parsedSid, parsedRel;
+        QVERIFY(CloudSources::parseCloudRef("cloud:abc123/Albums/Track 01.mp3", parsedSid, parsedRel));
+        QCOMPARE(parsedSid, QString("abc123"));
+        QCOMPARE(parsedRel, QString("Albums/Track 01.mp3"));
+        QVERIFY(!CloudSources::parseCloudRef("cloud:abc123/../secret.mp3", parsedSid, parsedRel));
+        QVERIFY(!CloudSources::parseCloudRef("navidrome:123", parsedSid, parsedRel));
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -2909,7 +2919,7 @@ private slots:
         QVERIFY(!sources.connectSmbNas({{"host", ""}})["error"].toString().isEmpty());
         QVERIFY(!sources.startOAuth({{"provider", "unknown"}})["error"].toString().isEmpty());
         QVERIFY(!sources.listRemoteContents("missing-id", {})["error"].toString().isEmpty());
-        QVERIFY(!sources.removeSource("../bad", {}, nullptr)["error"].toString().isEmpty());
+        QVERIFY(!sources.removeSource("../bad", nullptr)["error"].toString().isEmpty());
 #endif
 
         // 2. Streamlined Settings -> Sources tab UI flow (read-only direct streaming, no headless token / copy)

@@ -119,7 +119,7 @@ QString scanLibrary(const QString &index, const QString &root) {
     Database db(index);
     if (!db.connection.isOpen() || !schema(db.connection) || !db.connection.transaction()) return "Could not open the local music index.";
     QSqlQuery remove(db.connection);
-    if (!remove.exec("DELETE FROM tracks WHERE file NOT LIKE 'navidrome:%'")) return remove.lastError().text();
+    if (!remove.exec("DELETE FROM tracks WHERE file NOT LIKE 'navidrome:%' AND file NOT LIKE 'cloud:%'")) return remove.lastError().text();
     QSqlQuery album(db.connection), albumId(db.connection), track(db.connection);
     album.prepare("INSERT INTO albums(folder,title,artist,year,art) VALUES(?,?,?,?,?) "
                   "ON CONFLICT(folder) DO UPDATE SET title=excluded.title,artist=excluded.artist,year=excluded.year,art=excluded.art");
@@ -882,6 +882,180 @@ QByteArray ensureNavidromeArtCached(const QString &cacheDir, const QString &cove
     if (wantMicro) return microBytes.isEmpty() ? raw : microBytes;
     const QByteArray displayBytes = saveJpegTier(decoded, tierEdge, tierQuality, displayPath);
     return displayBytes.isEmpty() ? raw : displayBytes;
+}
+
+QString cloudArtCacheKey(const QString &artRef) {
+    return "cloud-" + QString::fromLatin1(QCryptographicHash::hash(artRef.toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+QByteArray ensureCloudArtCached(const QString &cacheDir, const QString &artRef, CloudSources *cloudSources,
+                                int requestedSize, int displayEdge, int microEdge, bool cacheOnly = false,
+                                QNetworkAccessManager *session = nullptr) {
+    if (artRef.isEmpty() || !artRef.startsWith("cloud:")) return {};
+    const int tierEdge = qBound(320, displayEdge, 600);
+    const int tierMicro = qBound(64, microEdge, 256);
+    const int tierQuality = tierEdge >= 600 ? 92 : 88;
+    const bool wantMicro = requestedSize > 0 && requestedSize <= tierMicro;
+    const auto key = cloudArtCacheKey(artRef);
+    const auto microPath = coverCachePath(cacheDir, tierMicro, key);
+    const auto displayPath = coverCachePath(cacheDir, tierEdge, key);
+    const QString &preferredPath = wantMicro ? microPath : displayPath;
+    if (!cacheDir.isEmpty()) {
+        QFile cached(preferredPath);
+        if (cached.size() > 0 && cached.size() <= 4 * 1024 * 1024 && cached.open(QIODevice::ReadOnly)) {
+            return cached.readAll();
+        }
+    }
+    if (cacheOnly || !cloudSources) return {};
+    QString err;
+    const QUrl url = cloudSources->streamUrlForRef(artRef, err);
+    if (!url.isValid()) return {};
+    const auto raw = httpGetBytes(url, 4 * 1024 * 1024, err, session);
+    if (raw.isEmpty() || cacheDir.isEmpty()) return raw;
+    QBuffer buffer;
+    buffer.setData(raw);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer);
+    const auto original = reader.size();
+    if (!original.isValid() || qint64(original.width()) * original.height() > 4096 * 1024) return {};
+    const int edge = wantMicro ? tierMicro : tierEdge;
+    if (qMax(original.width(), original.height()) > edge)
+        reader.setScaledSize(original.scaled(edge, edge, Qt::KeepAspectRatio));
+    const auto decoded = reader.read();
+    if (decoded.isNull()) return {};
+    const QByteArray microBytes = saveJpegTier(decoded, tierMicro, tierMicro >= 128 ? 85 : 82, microPath);
+    if (wantMicro) return microBytes.isEmpty() ? raw : microBytes;
+    const QByteArray displayBytes = saveJpegTier(decoded, tierEdge, tierQuality, displayPath);
+    return displayBytes.isEmpty() ? raw : displayBytes;
+}
+
+int artworkPriorityScore(const QString &fileName) {
+    const QString lower = fileName.toLower();
+    if (lower.startsWith("cover.") || lower.startsWith("folder.") || lower.startsWith("front.")) return 3;
+    if (lower.contains("albumart") || lower.contains("cover") || lower.contains("front")) return 2;
+    return 1;
+}
+
+QString removeCloudSourceFromDb(const QString &indexPath, const QString &sourceId) {
+    if (sourceId.isEmpty()) return {};
+    Database db(indexPath);
+    if (!db.connection.isOpen() || !schema(db.connection) || !db.connection.transaction())
+        return "Could not open the music index.";
+    const QString likePrefix = "cloud:" + sourceId + "/%";
+    QSqlQuery q(db.connection);
+    q.prepare("DELETE FROM tracks WHERE file LIKE ?");
+    q.addBindValue(likePrefix);
+    q.exec();
+    q.prepare("DELETE FROM albums WHERE folder LIKE ?");
+    q.addBindValue(likePrefix);
+    q.exec();
+    q.prepare("DELETE FROM albums WHERE folder = ?");
+    q.addBindValue("cloud:" + sourceId);
+    q.exec();
+    if (!db.connection.commit()) return db.connection.lastError().text();
+    return {};
+}
+
+QString indexCloudSourceInDb(const QString &indexPath, const CloudSources::ActivatedFolder &activated) {
+    Database db(indexPath);
+    if (!db.connection.isOpen() || !schema(db.connection) || !db.connection.transaction())
+        return "Could not open the music index.";
+    const QString sid = activated.sourceId;
+    const QString likePrefix = "cloud:" + sid + "/%";
+    {
+        QSqlQuery del(db.connection);
+        del.prepare("DELETE FROM tracks WHERE file LIKE ?");
+        del.addBindValue(likePrefix);
+        del.exec();
+        del.prepare("DELETE FROM albums WHERE folder LIKE ? OR folder = ?");
+        del.addBindValue(likePrefix);
+        del.addBindValue("cloud:" + sid);
+        del.exec();
+    }
+
+    QHash<QString, QPair<int, QString>> dirArtwork;
+    struct CloudAudioFile { QString relPath; QString relDir; QString name; };
+    QVector<CloudAudioFile> audioFiles;
+    audioFiles.reserve(activated.files.size());
+    for (const auto &v : activated.files) {
+        const auto obj = v.toObject();
+        const QString relPath = obj["path"].toString();
+        const QString name = obj["name"].toString();
+        const QString kind = obj["kind"].toString();
+        const int lastSlash = relPath.lastIndexOf('/');
+        const QString relDir = lastSlash >= 0 ? relPath.left(lastSlash) : QString();
+        if (kind == "art") {
+            const int score = artworkPriorityScore(name);
+            if (!dirArtwork.contains(relDir) || score > dirArtwork[relDir].first) {
+                dirArtwork[relDir] = {score, "cloud:" + sid + "/" + relPath};
+            }
+        } else if (kind == "audio") {
+            audioFiles.append({relPath, relDir, name});
+        }
+    }
+
+    QSqlQuery albumQ(db.connection), albumIdQ(db.connection), trackQ(db.connection);
+    albumQ.prepare("INSERT INTO albums(folder,title,artist,year,art) VALUES(?,?,?,?,?) "
+                   "ON CONFLICT(folder) DO UPDATE SET title=excluded.title,artist=excluded.artist,year=excluded.year,art=excluded.art");
+    albumIdQ.prepare("SELECT id FROM albums WHERE folder=?");
+    trackQ.prepare("INSERT OR IGNORE INTO tracks VALUES(?,?,?,?,?,?,?)");
+
+    static const QRegularExpression yearRe("(?:^|[\\s(\\[_-])((?:19|20)\\d{2})(?:$|[\\s)\\]_-])");
+    static const QRegularExpression trackNumRe("^(\\d{1,3})\\s*(?:[-._)]\\s*|\\s+)(.+)$");
+
+    const QString rootLeaf = activated.folder.isEmpty()
+        ? activated.sourceName
+        : activated.folder.section('/', -1);
+
+    QHash<QString, int> albumIds;
+    int indexed = 0;
+    for (const auto &f : audioFiles) {
+        if (indexed >= libraryLimit) break;
+        ++indexed;
+        const QString folderKey = f.relDir.isEmpty() ? ("cloud:" + sid) : ("cloud:" + sid + "/" + f.relDir);
+        int aid = albumIds.value(folderKey);
+        if (!aid) {
+            const auto dirParts = f.relDir.split('/', Qt::SkipEmptyParts);
+            QString albumTitle = dirParts.isEmpty() ? rootLeaf : dirParts.last();
+            QString artistName = dirParts.size() >= 2 ? dirParts.at(dirParts.size() - 2) : activated.sourceName;
+            int year = 0;
+            const auto ym = yearRe.match(albumTitle);
+            if (ym.hasMatch()) year = ym.captured(1).toInt();
+            const QString artRef = dirArtwork.value(f.relDir).second;
+            albumQ.bindValue(0, folderKey);
+            albumQ.bindValue(1, albumTitle.isEmpty() ? activated.sourceName : albumTitle);
+            albumQ.bindValue(2, artistName.isEmpty() ? QString("Unknown artist") : artistName);
+            albumQ.bindValue(3, year);
+            albumQ.bindValue(4, artRef);
+            if (!albumQ.exec()) return albumQ.lastError().text();
+            albumIdQ.bindValue(0, folderKey);
+            if (!albumIdQ.exec() || !albumIdQ.next()) return "Could not identify indexed cloud album.";
+            aid = albumIdQ.value(0).toInt();
+            albumIdQ.finish();
+            albumIds.insert(folderKey, aid);
+        }
+        const QFileInfo fi(f.name);
+        const QString suffix = fi.suffix().toLower();
+        QString title = fi.completeBaseName().trimmed();
+        int trackNum = 0;
+        const auto tm = trackNumRe.match(title);
+        if (tm.hasMatch()) {
+            trackNum = tm.captured(1).toInt();
+            title = tm.captured(2).trimmed();
+        }
+        const auto dirParts = f.relDir.split('/', Qt::SkipEmptyParts);
+        const QString artistName = dirParts.size() >= 2 ? dirParts.at(dirParts.size() - 2) : activated.sourceName;
+        trackQ.bindValue(0, "cloud:" + sid + "/" + f.relPath);
+        trackQ.bindValue(1, aid);
+        trackQ.bindValue(2, title.isEmpty() ? fi.completeBaseName() : title);
+        trackQ.bindValue(3, artistName.isEmpty() ? QString("Unknown artist") : artistName);
+        trackQ.bindValue(4, trackNum);
+        trackQ.bindValue(5, 0);
+        trackQ.bindValue(6, suffix);
+        if (!trackQ.exec()) return trackQ.lastError().text();
+    }
+    if (!db.connection.commit()) return db.connection.lastError().text();
+    return {};
 }
 
 QString syncNavidromeLibrary(const QString &indexPath, const QString &baseUrl, const QString &user,
@@ -2148,6 +2322,11 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
     m_folder = initialFolder.isEmpty()
         ? preferences.value("windows/musicDirectory", QStandardPaths::writableLocation(QStandardPaths::MusicLocation)).toString()
         : QDir(initialFolder).absolutePath();
+    // Auto-heal legacy mount paths so startup never touches stale kernel mounts.
+    if (initialFolder.isEmpty() && (m_folder.contains("/cloud-sources/") || m_folder.contains("\\cloud-sources\\"))) {
+        m_folder = QStandardPaths::writableLocation(QStandardPaths::MusicLocation);
+        if (!silentOutput) preferences.setValue("windows/musicDirectory", m_folder);
+    }
     if (indexPath.isEmpty()) {
         const auto storage = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         QDir().mkpath(storage);
@@ -2175,9 +2354,6 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
         if (db.connection.isOpen()) schema(db.connection);
     }
     m_cloudSources = std::make_unique<CloudSources>(QFileInfo(m_index).dir().absolutePath());
-    if (!silentOutput) {
-        m_cloudSources->restoreActiveMount(m_folder);
-    }
     loadNavidromeConfig();
 #ifdef Q_OS_MACOS
     m_prepareExpiry.setSingleShot(true);
@@ -2253,6 +2429,7 @@ Backend::~Backend() {
     stop();
     m_artWarmer.waitForDone(1500);
     QThreadPool::globalInstance()->waitForDone(1500);
+    m_cloudSources.reset();
 #ifdef Q_OS_WIN
     if (m_data->mfStarted && mf().shutdown) mf().shutdown();
 #endif
@@ -2287,11 +2464,12 @@ void Backend::warmArtCache() {
     const int displayEdge = m_artDisplayEdge;
     const int microEdge = m_artMicroEdge;
     const QString navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
+    CloudSources *cloudPtr = m_cloudSources.get();
     m_artWarmCancel->store(true, std::memory_order_release);
     const auto cancel = std::make_shared<std::atomic<bool>>(false);
     m_artWarmCancel = cancel;
     m_artWarmer.clear();
-    (void)QtConcurrent::run(&m_artWarmer, [index, cacheDir, displayEdge, microEdge, navUrl, navUser, navPass, cancel] {
+    (void)QtConcurrent::run(&m_artWarmer, [index, cacheDir, displayEdge, microEdge, navUrl, navUser, navPass, cloudPtr, cancel] {
         const int warmEdge = displayEdge >= 600 ? displayEdge : microEdge;
         struct AlbumArtSource { int id; QString trackPath; QString folderArt; };
         QVector<AlbumArtSource> pending;
@@ -2306,6 +2484,7 @@ void Backend::warmArtCache() {
                 const int id = q.value(0).toInt();
                 const auto art = q.value(2).toString();
                 if (art.startsWith("navidrome:") && navUrl.isEmpty()) continue;
+                if (art.startsWith("cloud:") && !cloudPtr) continue;
                 pending.append({id, q.value(1).toString(), art});
             }
         }
@@ -2314,16 +2493,20 @@ void Backend::warmArtCache() {
         QNetworkAccessManager session;
         for (const auto &item : pending) {
             if (cancel->load(std::memory_order_acquire)) break;
-            const bool remote = item.folderArt.startsWith("navidrome:");
-            const auto key = remote ? navidromeArtCacheKey(navUrl, navUser, item.folderArt.mid(10))
-                                    : localArtCacheKey(item.trackPath, item.folderArt);
+            const bool isNav = item.folderArt.startsWith("navidrome:");
+            const bool isCloud = item.folderArt.startsWith("cloud:");
+            const auto key = isNav ? navidromeArtCacheKey(navUrl, navUser, item.folderArt.mid(10))
+                             : isCloud ? cloudArtCacheKey(item.folderArt)
+                                       : localArtCacheKey(item.trackPath, item.folderArt);
             if (QFileInfo(coverCachePath(cacheDir, warmEdge, key)).size() > 0) continue;
             storage.refresh();
             if (storage.isValid() && storage.bytesAvailable() >= 0 && storage.bytesAvailable() < 256LL * 1024 * 1024) break;
-            if (remote) {
+            if (isNav) {
                 ensureNavidromeArtCached(cacheDir, item.folderArt.mid(10), navUrl, navUser, navPass, warmEdge,
                                          displayEdge, microEdge, false, &session);
-            } else {
+            } else if (isCloud) {
+                ensureCloudArtCached(cacheDir, item.folderArt, cloudPtr, warmEdge, displayEdge, microEdge, false, &session);
+            } else if (!item.trackPath.startsWith("cloud:")) {
                 ensureArtCached(cacheDir, item.id, item.trackPath, item.folderArt, warmEdge, displayEdge, microEdge);
             }
         }
@@ -2736,10 +2919,15 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
             callback(bytes, bytes.isEmpty() ? QString("No album artwork.") : QString());
         });
         const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
-        watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize, displayEdge, microEdge, cacheOnly, navUrl, navUser, navPass] {
+        CloudSources *cloudPtr = m_cloudSources.get();
+        watcher->setFuture(QtConcurrent::run([cacheDir, albumId, path, trackPath, reqSize, displayEdge, microEdge, cacheOnly, navUrl, navUser, navPass, cloudPtr] {
             if (path.startsWith("navidrome:")) {
                 return ensureNavidromeArtCached(cacheDir, path.mid(10), navUrl, navUser, navPass, reqSize, displayEdge, microEdge, cacheOnly);
             }
+            if (path.startsWith("cloud:")) {
+                return ensureCloudArtCached(cacheDir, path, cloudPtr, reqSize, displayEdge, microEdge, cacheOnly);
+            }
+            if (trackPath.startsWith("cloud:")) return QByteArray();
             return ensureArtCached(cacheDir, albumId, trackPath, path, reqSize, displayEdge, microEdge, cacheOnly);
         }));
         return;
@@ -3198,20 +3386,17 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
     if (path == "/api/sources/oauth/cancel" && m_cloudSources)
         return m_cloudSources->cancelOAuth(body["id"].toString());
     if (path == "/api/sources/activate" && m_cloudSources) {
-        const bool silent = m_data->silent;
-        return m_cloudSources->activateSource(body, [this, silent](QString localPath) {
-            if (localPath.isEmpty()) return;
-            m_folder = localPath;
-            if (!silent) QSettings().setValue("windows/musicDirectory", localPath);
-            scan();
+        return m_cloudSources->activateSource(body, [this](CloudSources::ActivatedFolder activated) {
+            const auto err = indexCloudSourceInDb(m_index, activated);
+            if (!err.isEmpty()) m_data->problem = err;
+            emit libraryChanged();
+            warmArtCache();
         });
     }
     if (path == "/api/sources/remove" && m_cloudSources) {
-        const bool silent = m_data->silent;
-        return m_cloudSources->removeSource(body["id"].toString(), m_folder, [this, silent] {
-            m_folder = QStandardPaths::writableLocation(QStandardPaths::MusicLocation);
-            if (!silent) QSettings().setValue("windows/musicDirectory", m_folder);
-            scan();
+        return m_cloudSources->removeSource(body["id"].toString(), [this](QString removedId) {
+            removeCloudSourceFromDb(m_index, removedId);
+            emit libraryChanged();
         });
     }
     if (path == "/api/audio/equalizer") {
@@ -3610,6 +3795,34 @@ void Backend::play(int position, bool startPaused) {
             } else {
                 d.navTrack = std::make_unique<MacTrackPlayer>(streamUrl, d.volume, d.silent, d.eq);
             }
+            clearPreparedTrack();
+            d.navStreamUrl = streamUrl;
+            d.seconds = fallbackDuration;
+            d.playing = !startPaused;
+            d.paused = startPaused;
+            d.navStartup.start();
+            if (!startPaused) {
+                d.navTrack->play();
+                m_finishPlayback.start();
+            }
+            return;
+        }
+#endif
+        downloadNavidromeTrack(streamUrl, ext, fallbackDuration, startPaused);
+        return;
+    }
+    if (file.startsWith("cloud:") && m_cloudSources) {
+        QString err;
+        const QUrl streamUrl = m_cloudSources->streamUrlForRef(file, err);
+        if (!streamUrl.isValid()) {
+            d.problem = err.isEmpty() ? "This cloud song is currently unavailable." : err;
+            return;
+        }
+        const QString codec = d.track["codec"].toString().toLower();
+        const QString ext = codec.isEmpty() ? QFileInfo(file).suffix().toLower() : codec;
+#ifdef Q_OS_MACOS
+        if (ext == "m4a" || ext == "mp3") {
+            d.navTrack = std::make_unique<MacTrackPlayer>(streamUrl, d.volume, d.silent, d.eq);
             clearPreparedTrack();
             d.navStreamUrl = streamUrl;
             d.seconds = fallbackDuration;

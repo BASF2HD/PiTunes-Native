@@ -8,6 +8,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMetaObject>
@@ -22,6 +23,8 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTimer>
 #include <QUrl>
 #include <algorithm>
@@ -39,6 +42,19 @@ const QStringList &musicExtensions() {
         "wma", "aiff", "aif", "ape", "dsf", "dff", "ac3", "mka", "mpc", "mp4", "wv",
     };
     return exts;
+}
+
+const QStringList &artworkExtensions() {
+    static const QStringList exts{"jpg", "jpeg", "png", "webp"};
+    return exts;
+}
+
+QString encodeUrlPath(const QString &relativePath) {
+    QStringList encoded;
+    for (const auto &seg : relativePath.split('/', Qt::SkipEmptyParts)) {
+        encoded.append(QString::fromLatin1(QUrl::toPercentEncoding(seg)));
+    }
+    return encoded.join('/');
 }
 
 QString randomHex(int bytes) {
@@ -132,12 +148,18 @@ struct CloudSources::Impl {
         QPointer<QProcess> process;
     };
 
+    struct HttpServer {
+        QProcess *proc = nullptr;
+        quint16 port = 0;
+        QString folder;
+    };
+
     QString configDir;
-    QString storageDir;
     QString remotesFile;
     mutable QMutex mutex;
+    mutable QMutex serverMutex;
     QHash<QString, JobState> jobs;
-    QHash<QString, QProcess *> mounts;
+    QHash<QString, HttpServer> servers;
     QHash<QString, std::shared_ptr<LocalOAuthSession>> oauthSessions;
     std::atomic<bool> shuttingDown{false};
     std::vector<std::thread> workers;
@@ -148,10 +170,8 @@ struct CloudSources::Impl {
             root = base.isEmpty() ? QDir::homePath() + "/.pitunes-native" : base;
         }
         configDir = QDir(root).filePath("cloud-config");
-        storageDir = QDir(root).filePath("cloud-sources");
         remotesFile = QDir(configDir).filePath("remotes.json");
         QDir().mkpath(configDir);
-        QDir().mkpath(storageDir);
     }
 
     QJsonObject readRemotesUnlocked() const {
@@ -220,111 +240,137 @@ struct CloudSources::Impl {
         return true;
     }
 
-    void unmountRemote(const QString &id, const QString &localPath) {
+    void stopHttpServer(const QString &id) {
         QProcess *existing = nullptr;
         {
-            QMutexLocker lock(&mutex);
-            existing = mounts.take(id);
+            QMutexLocker lock(&serverMutex);
+            if (servers.contains(id)) {
+                existing = servers.take(id).proc;
+            }
         }
         if (existing) {
             if (existing->state() != QProcess::NotRunning) {
                 existing->terminate();
-                if (!existing->waitForFinished(3000)) {
+                if (!existing->waitForFinished(2000)) {
                     existing->kill();
-                    existing->waitForFinished(1500);
+                    existing->waitForFinished(1000);
                 }
             }
-            existing->deleteLater();
-        }
-        if (!localPath.isEmpty() && QFileInfo(localPath).isDir()) {
-#ifdef Q_OS_MACOS
-            QProcess::execute("/sbin/umount", {localPath});
-#elif defined(Q_OS_LINUX)
-            if (QProcess::execute("fusermount3", {"-u", localPath}) != 0) {
-                QProcess::execute("fusermount", {"-u", localPath});
-            }
-#endif
+            delete existing;
         }
     }
 
-    bool mountRemoteBlocking(const QJsonObject &entry, const QString &folder, QString &errOut) {
+    // Pure userspace localhost HTTP streaming server (zero kernel NFS/FUSE/WinFsp mounts).
+    quint16 ensureHttpServer(const QJsonObject &entry, const QString &folder, QString &errOut) {
+        const auto id = entry["id"].toString();
+        QMutexLocker lock(&serverMutex);
+        if (servers.contains(id)) {
+            const auto &cur = servers[id];
+            if (cur.proc && cur.proc->state() == QProcess::Running && cur.folder == folder && cur.port != 0) {
+                return cur.port;
+            }
+            QProcess *old = servers.take(id).proc;
+            if (old) {
+                if (old->state() != QProcess::NotRunning) {
+                    old->terminate();
+                    if (!old->waitForFinished(1500)) {
+                        old->kill();
+                        old->waitForFinished(1000);
+                    }
+                }
+                delete old;
+            }
+        }
+
         const auto bin = CloudSources::findRcloneExecutable();
         if (bin.isEmpty()) {
             errOut = "Cloud & NAS streaming component is missing. Reinstall PiTunes Native.";
-            return false;
+            return 0;
         }
-        const auto id = entry["id"].toString();
-        const auto localPath = entry["localPath"].toString();
-        unmountRemote(id, localPath);
-        QDir().mkpath(localPath);
+
+        QTcpServer probePort;
+        if (!probePort.listen(QHostAddress::LocalHost, 0)) {
+            errOut = "Could not reserve a local streaming port.";
+            return 0;
+        }
+        const quint16 port = probePort.serverPort();
+        probePort.close();
 
         const QString conf = confPathFor(entry);
-        QStringList args;
-#ifdef Q_OS_MACOS
-        // Built-in macOS kernel NFS mount — zero extra driver required.
-        args << "--config" << conf << "nfsmount" << ("music:" + folder) << localPath
-             << "--read-only" << "--vfs-cache-mode" << "minimal" << "--dir-cache-time" << "5m";
-#else
-        args << "--config" << conf << "mount" << ("music:" + folder) << localPath
-             << "--read-only" << "--vfs-cache-mode" << "minimal" << "--dir-cache-time" << "5m";
-#endif
+        const QStringList args{
+            "--config", conf,
+            "serve", "http", "music:" + folder,
+            "--addr", QString("127.0.0.1:%1").arg(port),
+            "--read-only",
+            "--vfs-cache-mode", "minimal",
+            "--dir-cache-time", "5m",
+            "--no-modtime",
+        };
         auto *proc = new QProcess();
-        proc->setProcessChannelMode(QProcess::SeparateChannels);
+        proc->setProcessChannelMode(QProcess::MergedChannels);
         proc->start(bin, args);
         if (!proc->waitForStarted(5000)) {
-            errOut = "Could not start read-only streaming mount.";
-            proc->deleteLater();
-            return false;
-        }
-        {
-            QMutexLocker lock(&mutex);
-            mounts.insert(id, proc);
+            errOut = "Could not start the read-only cloud streaming helper.";
+            delete proc;
+            return 0;
         }
 
-        // Wait up to 10 s for the remote folder to become readable (or fail early).
-        for (int i = 0; i < 40 && !shuttingDown.load(); ++i) {
-            if (proc->waitForFinished(250)) {
-                const QString stderrText = QString::fromUtf8(proc->readAllStandardError()).trimmed();
-                const auto lines = stderrText.split('\n', Qt::SkipEmptyParts);
-                const QString detail = lines.isEmpty() ? QString("exit %1").arg(proc->exitCode()) : lines.last().trimmed().left(200);
-                {
-                    QMutexLocker lock(&mutex);
-                    if (mounts.value(id) == proc) mounts.remove(id);
-                }
-                proc->deleteLater();
+        // Wait up to 6 s in fast 40 ms increments for localhost HTTP socket readiness (typically ~50 ms).
+        for (int i = 0; i < 150 && !shuttingDown.load(); ++i) {
+            if (proc->waitForFinished(40)) {
+                const QString outText = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+                const auto lines = outText.split('\n', Qt::SkipEmptyParts);
+                const QString detail = lines.isEmpty() ? QString("exit %1").arg(proc->exitCode()) : lines.last().trimmed().left(180);
+                delete proc;
                 errOut = QString("Unable to stream remote folder (%1).").arg(detail);
-                return false;
+                return 0;
             }
-            const auto entries = QDir(localPath).entryList(QDir::NoDotAndDotDot | QDir::AllEntries);
-            if (!entries.isEmpty()) return true;
+            QTcpSocket sock;
+            sock.connectToHost(QHostAddress::LocalHost, port);
+            if (sock.waitForConnected(40)) {
+                sock.disconnectFromHost();
+                servers.insert(id, {proc, port, folder});
+                return port;
+            }
         }
-        return proc->state() == QProcess::Running;
+        if (proc->state() == QProcess::Running) {
+            servers.insert(id, {proc, port, folder});
+            return port;
+        }
+        delete proc;
+        errOut = "Timed out starting the read-only cloud music stream.";
+        return 0;
     }
 
     QJsonObject publicEntry(const QJsonObject &entry, const QString &activeFolder) const {
+        Q_UNUSED(activeFolder);
         const auto id = entry["id"].toString();
-        const auto localPath = entry["localPath"].toString();
         JobState job;
         bool hasJob = false;
-        bool mounted = false;
+        bool serving = false;
         {
             QMutexLocker lock(&mutex);
             if (jobs.contains(id)) { job = jobs.value(id); hasJob = true; }
-            if (auto *p = mounts.value(id, nullptr)) mounted = (p->state() == QProcess::Running);
         }
-        const bool active = !activeFolder.isEmpty() && !localPath.isEmpty() &&
-            QDir::cleanPath(activeFolder) == QDir::cleanPath(localPath);
+        {
+            QMutexLocker lock(&serverMutex);
+            if (servers.contains(id)) {
+                const auto &srv = servers[id];
+                serving = srv.proc && srv.proc->state() == QProcess::Running;
+            }
+        }
+        const bool hasFolder = entry.contains("folder") && !entry["folder"].isNull();
+        const QString effectiveStatus = hasJob && !job.status.isEmpty() ? job.status : entry["status"].toString("ready");
         return {
             {"id", id},
             {"name", entry["name"].toString(id)},
             {"provider", entry["provider"].toString()},
             {"folder", entry["folder"].toString()},
-            {"hasFolder", entry.contains("folder") && !entry["folder"].isNull()},
-            {"localPath", localPath},
-            {"status", hasJob && !job.status.isEmpty() ? job.status : entry["status"].toString("ready")},
+            {"hasFolder", hasFolder},
+            {"status", effectiveStatus},
             {"stage", hasJob ? job.stage : QString()},
-            {"mounted", mounted},
-            {"active", active},
+            {"mounted", serving},
+            {"active", hasFolder && effectiveStatus == "complete"},
             {"error", hasJob && !job.message.isEmpty() ? job.message : entry["error"].toString()},
         };
     }
@@ -347,28 +393,15 @@ struct CloudSources::Impl {
         }
         const auto id = randomHex(12);
         writeRcloneConf(id, config);
-        const auto localPath = QDir(storageDir).filePath(id);
-        QDir().mkpath(localPath);
         QJsonObject stored = record;
         stored["id"] = id;
-        stored["localPath"] = localPath;
         stored["status"] = "ready";
         stored["error"] = "";
         return updateRemote(id, stored);
     }
 
     bool mountSupported() const {
-        if (CloudSources::findRcloneExecutable().isEmpty()) return false;
-#ifdef Q_OS_MACOS
-        return true; // rclone nfsmount uses macOS built-in NFS client
-#elif defined(Q_OS_WIN)
-        // WinFsp enables rclone mount on Windows; users without WinFsp can use Copy mode
-        return QFileInfo::exists("C:/Program Files (x86)/WinFsp/bin/winfsp-x64.dll") ||
-               QFileInfo::exists("C:/Program Files/WinFsp/bin/winfsp-x64.dll") ||
-               QFileInfo::exists("C:/Program Files (x86)/WinFsp/bin/winfsp-x86.dll");
-#else
-        return QFileInfo::exists("/dev/fuse");
-#endif
+        return !CloudSources::findRcloneExecutable().isEmpty();
     }
 };
 
@@ -389,16 +422,13 @@ CloudSources::~CloudSources() {
     for (auto &t : d->workers) {
         if (t.joinable()) t.join();
     }
-    QList<QPair<QString, QString>> activeMounts;
+    QStringList ids;
     {
-        QMutexLocker lock(&d->mutex);
-        const auto remotes = d->readRemotesUnlocked();
-        for (auto it = d->mounts.begin(); it != d->mounts.end(); ++it) {
-            activeMounts.append({it.key(), remotes[it.key()].toObject()["localPath"].toString()});
-        }
+        QMutexLocker lock(&d->serverMutex);
+        ids = d->servers.keys();
     }
-    for (const auto &pair : activeMounts) {
-        d->unmountRemote(pair.first, pair.second);
+    for (const auto &id : ids) {
+        d->stopHttpServer(id);
     }
 }
 
@@ -421,6 +451,26 @@ bool CloudSources::isMusicFileName(const QString &name) {
     const int dot = name.lastIndexOf('.');
     if (dot <= 0 || dot + 1 >= name.size()) return false;
     return musicExtensions().contains(name.mid(dot + 1).toLower());
+}
+
+bool CloudSources::isArtworkFileName(const QString &name) {
+    const int dot = name.lastIndexOf('.');
+    if (dot <= 0 || dot + 1 >= name.size()) return false;
+    return artworkExtensions().contains(name.mid(dot + 1).toLower());
+}
+
+bool CloudSources::parseCloudRef(const QString &cloudRef, QString &sourceId, QString &relativePath) {
+    if (!cloudRef.startsWith("cloud:")) return false;
+    const QString rest = cloudRef.mid(6);
+    const int slash = rest.indexOf('/');
+    if (slash <= 0) return false;
+    const QString sid = rest.left(slash);
+    const QString rel = rest.mid(slash + 1);
+    QString cleanRel;
+    if (!isValidIdentifier(sid) || !isValidRemotePath(rel, &cleanRel) || cleanRel.isEmpty()) return false;
+    sourceId = sid;
+    relativePath = cleanRel;
+    return true;
 }
 
 QString CloudSources::findRcloneExecutable() {
@@ -730,7 +780,7 @@ QJsonObject CloudSources::listRemoteContents(const QString &sourceId, const QStr
     };
 }
 
-QJsonObject CloudSources::activateSource(const QJsonObject &body, std::function<void(QString)> onReady) {
+QJsonObject CloudSources::activateSource(const QJsonObject &body, std::function<void(ActivatedFolder)> onReady) {
     const auto id = body["id"].toString().trimmed();
     if (!isValidIdentifier(id)) return {{"error", "Invalid source identifier."}};
     QString folder;
@@ -742,7 +792,7 @@ QJsonObject CloudSources::activateSource(const QJsonObject &body, std::function<
         entry = d->readRemotesUnlocked()[id].toObject();
         if (entry.isEmpty() || entry["removed"].toBool()) return {{"error", "Unknown music source."}};
         if (d->jobs.value(id).status == "running") return {{"error", "This music source is already connecting."}};
-        d->jobs.insert(id, {"running", "mounting", {}});
+        d->jobs.insert(id, {"running", "scanning", {}});
     }
 
     entry = d->updateRemote(id, {
@@ -753,9 +803,12 @@ QJsonObject CloudSources::activateSource(const QJsonObject &body, std::function<
 
     auto *self = this;
     d->workers.emplace_back([this, self, entry, id, folder, onReady = std::move(onReady)]() {
-        const auto localPath = entry["localPath"].toString();
         QString err;
-        if (!d->mountRemoteBlocking(entry, folder, err)) {
+        // 1. Fast recursive listing of audio & cover art files in the chosen folder.
+        QString raw;
+        if (!d->runRcloneSync({"--config", d->confPathFor(entry), "lsjson", "-R", "--files-only",
+                               "--no-modtime", "--no-mimetype", "music:" + folder},
+                              raw, err, {}, 300000)) {
             {
                 QMutexLocker lock(&d->mutex);
                 d->jobs[id].status = "failed";
@@ -764,14 +817,55 @@ QJsonObject CloudSources::activateSource(const QJsonObject &body, std::function<
             d->updateRemote(id, {{"status", "failed"}, {"error", err}});
             return;
         }
+        const auto allItems = QJsonDocument::fromJson(raw.toUtf8()).array();
+        QJsonArray relevant;
+        int audioCount = 0;
+        for (const auto &v : allItems) {
+            const auto obj = v.toObject();
+            if (obj["IsDir"].toBool()) continue;
+            const auto relPath = obj["Path"].toString();
+            const auto name = obj["Name"].toString();
+            if (relPath.isEmpty() || name.isEmpty()) continue;
+            if (isMusicFileName(name)) {
+                ++audioCount;
+                relevant.append(QJsonObject{{"path", relPath}, {"name", name}, {"kind", "audio"}});
+            } else if (isArtworkFileName(name)) {
+                relevant.append(QJsonObject{{"path", relPath}, {"name", name}, {"kind", "art"}});
+            }
+        }
+        if (audioCount == 0) {
+            const QString noneErr = "No audio files were found in the selected folder.";
+            {
+                QMutexLocker lock(&d->mutex);
+                d->jobs[id].status = "failed";
+                d->jobs[id].message = noneErr;
+            }
+            d->updateRemote(id, {{"status", "failed"}, {"error", noneErr}});
+            return;
+        }
+
+        // 2. Start read-only localhost HTTP stream server (zero kernel mounts / zero drivers).
+        if (d->ensureHttpServer(entry, folder, err) == 0) {
+            {
+                QMutexLocker lock(&d->mutex);
+                d->jobs[id].status = "failed";
+                d->jobs[id].message = err;
+            }
+            d->updateRemote(id, {{"status", "failed"}, {"error", err}});
+            return;
+        }
+
         {
             QMutexLocker lock(&d->mutex);
             d->jobs[id].stage = "indexing";
             d->jobs[id].status = "complete";
         }
         d->updateRemote(id, {{"status", "complete"}, {"error", ""}});
+        ActivatedFolder payload{id, entry["name"].toString(id), folder, relevant};
         if (onReady && !d->shuttingDown.load()) {
-            QMetaObject::invokeMethod(self, [onReady, localPath] { onReady(localPath); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(self, [onReady, payload = std::move(payload)]() mutable {
+                onReady(std::move(payload));
+            }, Qt::QueuedConnection);
         }
     });
 
@@ -779,12 +873,11 @@ QJsonObject CloudSources::activateSource(const QJsonObject &body, std::function<
         {"ok", true},
         {"id", id},
         {"status", "running"},
-        {"message", "Connecting read-only cloud music stream…"},
+        {"message", "Indexing read-only cloud music stream…"},
     };
 }
 
-QJsonObject CloudSources::removeSource(const QString &sourceId, const QString &activeFolder,
-                                       std::function<void()> onRestoreLocal) {
+QJsonObject CloudSources::removeSource(const QString &sourceId, std::function<void(QString)> onRemoved) {
     if (!isValidIdentifier(sourceId)) return {{"error", "Invalid source identifier."}};
     QJsonObject entry;
     {
@@ -792,37 +885,34 @@ QJsonObject CloudSources::removeSource(const QString &sourceId, const QString &a
         entry = d->readRemotesUnlocked()[sourceId].toObject();
         if (entry.isEmpty()) return {{"error", "Unknown music source."}};
         if (d->jobs.value(sourceId).status == "running") {
-            return {{"error", "Wait for the current sync to finish before removing this source."}};
+            return {{"error", "Wait for the current indexing to finish before removing this source."}};
         }
     }
-    const auto localPath = entry["localPath"].toString();
-    d->unmountRemote(sourceId, localPath);
+    d->stopHttpServer(sourceId);
     d->updateRemote(sourceId, {{"removed", true}, {"status", "removed"}});
     QFile::remove(d->confPathFor(entry));
-    const bool wasActive = !activeFolder.isEmpty() && !localPath.isEmpty() &&
-        QDir::cleanPath(activeFolder) == QDir::cleanPath(localPath);
-    if (wasActive && onRestoreLocal) onRestoreLocal();
-    return {{"ok", true}, {"removed", true}, {"message", "Music source removed."}};
+    if (onRemoved) onRemoved(sourceId);
+    return {{"ok", true}, {"removed", true}, {"id", sourceId}, {"message", "Music source removed."}};
 }
 
-void CloudSources::restoreActiveMount(const QString &activeFolder) {
-    if (activeFolder.isEmpty() || !d->mountSupported()) return;
-    QJsonObject remotes;
+QUrl CloudSources::streamUrlForRef(const QString &cloudRef, QString &errOut) {
+    QString sid, relPath;
+    if (!parseCloudRef(cloudRef, sid, relPath)) {
+        errOut = "Invalid cloud media reference.";
+        return {};
+    }
+    QJsonObject entry;
     {
         QMutexLocker lock(&d->mutex);
-        remotes = d->readRemotesUnlocked();
+        entry = d->readRemotesUnlocked()[sid].toObject();
     }
-    const QString normActive = QDir::cleanPath(activeFolder);
-    for (auto it = remotes.begin(); it != remotes.end(); ++it) {
-        const auto entry = it.value().toObject();
-        if (entry["removed"].toBool() || !entry.contains("folder")) continue;
-        const auto localPath = entry["localPath"].toString();
-        if (!localPath.isEmpty() && QDir::cleanPath(localPath) == normActive) {
-            QString err;
-            d->mountRemoteBlocking(entry, entry["folder"].toString(), err);
-            break;
-        }
+    if (entry.isEmpty() || entry["removed"].toBool() || !entry.contains("folder")) {
+        errOut = "This cloud music source is no longer connected.";
+        return {};
     }
+    const quint16 port = d->ensureHttpServer(entry, entry["folder"].toString(), errOut);
+    if (port == 0) return {};
+    return QUrl(QString("http://127.0.0.1:%1/%2").arg(port).arg(encodeUrlPath(relPath)));
 }
 
 } // namespace PiTunes

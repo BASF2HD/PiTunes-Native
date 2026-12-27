@@ -1443,3 +1443,10 @@ desktop apps (macOS / Windows):
   **Settings** popup menu with matching vector icons (`PlayerIcons.cpp`),
   opening each item as a clean single-section modal with the tab bar hidden for
   instant 1-click access and extra vertical space on small screens.
+- **Zero-mount desktop HTTP streaming & instant startup:** Replaced desktop
+  kernel mounts (`rclone nfsmount` on macOS and WinFsp `rclone mount` on
+  Windows) with pure userspace `rclone serve http` on localhost + fast recursive
+  `lsjson` SQLite indexing (`cloud:<id>/<path>`) and on-demand HTTP artwork
+  caching/playback (`Backend.cpp`, `CloudSources.cpp`). Eliminates macOS stale
+  NFS deadlocks, removes the WinFsp requirement on Windows, auto-heals legacy
+  `cloud-sources/` prefs, and restores instant (~0.4 s) desktop app startup.
