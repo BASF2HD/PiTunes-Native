@@ -92,6 +92,10 @@ try:
 except ImportError:
     apply_startup_equalizer = get_equalizer_payload = update_equalizer = None  # type: ignore
 try:
+    import cloud_sources as lib_cloud_sources
+except ImportError:
+    lib_cloud_sources = None  # type: ignore
+try:
     from playback import clear_continuous_playback, next_track_or_album, play_queue_fast, start_mpd_idle_watcher
 except ImportError:
     clear_continuous_playback = None  # type: ignore
@@ -2282,6 +2286,34 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"networks": []})
             elif parsed.path == "/api/storage/network/status":
                 self.send_json(network_storage_status() if network_storage_status else {"configured": False, "mounted": False})
+            elif parsed.path == "/api/sources":
+                if lib_cloud_sources:
+                    self.send_json(lib_cloud_sources.list_sources(str(music_root())))
+                else:
+                    self.send_json({"ok": True, "rcloneAvailable": False, "mountSupported": False, "localBrowserAuth": False, "sources": []})
+            elif parsed.path == "/api/sources/remote-contents":
+                if not lib_cloud_sources:
+                    raise ApiError(503, "Cloud and NAS source browsing is unavailable.")
+                try:
+                    self.send_json(lib_cloud_sources.list_remote_contents(
+                        first_value(query.get("id")),
+                        first_value(query.get("path")),
+                    ))
+                except lib_cloud_sources.CloudSourceError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
+            elif parsed.path == "/api/sources/oauth/callback":
+                if not lib_cloud_sources:
+                    raise ApiError(503, "Cloud authorization is unavailable.")
+                try:
+                    lib_cloud_sources.finish_oauth_callback(query)
+                    body_html = b"<!doctype html><html><body style='font-family:sans-serif;background:#111;color:#fff;padding:24px'><h2>Cloud account connected</h2><p>You can close this tab and return to PiTunes Native to choose your music folder.</p></body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body_html)))
+                    self.end_headers()
+                    self.wfile.write(body_html)
+                except lib_cloud_sources.CloudSourceError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
             elif parsed.path == "/api/services":
                 self.send_json(compat_services())
             elif parsed.path == "/api/audio/devices":
@@ -2416,6 +2448,50 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(503, "Navidrome support is unavailable.")
                 body = post_json(self)
                 self.send_json(lib_navidrome.set_source_mode(first_value(body.get("sourceMode") or body.get("source") or "all")))
+            elif parsed.path == "/api/sources/nas":
+                if not lib_cloud_sources:
+                    raise ApiError(503, "Cloud and NAS sources are unavailable.")
+                try:
+                    self.send_json(lib_cloud_sources.connect_smb_nas(post_json(self)))
+                except lib_cloud_sources.CloudSourceError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
+            elif parsed.path == "/api/sources/oauth/start":
+                if not lib_cloud_sources:
+                    raise ApiError(503, "Cloud and NAS sources are unavailable.")
+                host_header = self.headers.get("Host") or f"127.0.0.1:{LISTEN_PORT}"
+                origin = f"http://{host_header}"
+                try:
+                    self.send_json(lib_cloud_sources.start_oauth(post_json(self), host_origin=origin))
+                except lib_cloud_sources.CloudSourceError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
+            elif parsed.path == "/api/sources/activate":
+                if not lib_cloud_sources:
+                    raise ApiError(503, "Cloud and NAS sources are unavailable.")
+                def _activate_cloud_dir(target_dir: Path) -> None:
+                    cur = load_settings()
+                    cur.update({"storage_source": "cloud", "music_directory": str(target_dir)})
+                    write_settings(cur)
+                    start_scan(target_dir, prefer_folder=False, reset_library=True, force_restart=True)
+                try:
+                    self.send_json(lib_cloud_sources.activate_source(post_json(self), on_ready=_activate_cloud_dir))
+                except lib_cloud_sources.CloudSourceError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
+            elif parsed.path == "/api/sources/remove":
+                if not lib_cloud_sources:
+                    raise ApiError(503, "Cloud and NAS sources are unavailable.")
+                def _restore_local_dir() -> None:
+                    cur = load_settings()
+                    cur.update({"storage_source": "local", "music_directory": str(MUSIC_DIR)})
+                    write_settings(cur)
+                    start_scan(MUSIC_DIR, prefer_folder=False, reset_library=True, force_restart=True)
+                try:
+                    self.send_json(lib_cloud_sources.remove_source(
+                        post_json(self),
+                        active_music_dir=str(music_root()),
+                        on_restore_local=_restore_local_dir,
+                    ))
+                except lib_cloud_sources.CloudSourceError as exc:
+                    raise ApiError(exc.status, exc.message) from exc
             elif parsed.path == "/api/storage/network/configure":
                 if not network_storage_configure:
                     raise ApiError(503, "Network storage is not available on this host")
@@ -2552,6 +2628,8 @@ def main():
 
     def discover_music():
         discovery = time.monotonic()
+        if lib_cloud_sources:
+            lib_cloud_sources.restore_active_mounts(str(music_root()))
         root = music_root()
         if music_found(root) and root == music_root():
             start_scan(root)

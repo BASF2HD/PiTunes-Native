@@ -1,6 +1,7 @@
 #pragma once
 
 #include "audio/Equalizer.h"
+#include "backend/CloudSources.h"
 #include "networking/ApiClient.h"
 #include <QJsonArray>
 #include <QSet>
@@ -61,6 +62,7 @@ private:
     QSet<QString> m_attemptedRadioFavicons;
     bool m_enrichingRadio = false;
     EqualizerSettings m_eqSettings;
+    std::unique_ptr<CloudSources> m_cloudSources;
     QJsonObject equalizerPayload(const QString &message = {}) const;
     void scan();
     void warmArtCache();

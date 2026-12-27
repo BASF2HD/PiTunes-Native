@@ -84,7 +84,7 @@ if(PITUNES_LOCAL_BACKEND)
     URL https://codeload.github.com/mackron/miniaudio/tar.gz/refs/tags/0.11.23
     URL_HASH SHA256=1062155cc5882b55c48cb37f57a4dc783669e83ae0838535c62b206eeb1587a6)
   FetchContent_MakeAvailable(taglib miniaudio)
-  add_library(pitunes-backend STATIC native/backend/Backend.cpp native/backend/AudioEngine.cpp)
+  add_library(pitunes-backend STATIC native/backend/Backend.cpp native/backend/AudioEngine.cpp native/backend/CloudSources.cpp)
   target_include_directories(pitunes-backend PRIVATE
     ${miniaudio_SOURCE_DIR} ${taglib_SOURCE_DIR}/taglib ${taglib_SOURCE_DIR}/taglib/toolkit
     ${taglib_SOURCE_DIR}/taglib/mpeg ${taglib_SOURCE_DIR}/taglib/mpeg/id3v2

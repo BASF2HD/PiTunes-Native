@@ -2174,6 +2174,10 @@ Backend::Backend(QString initialFolder, QObject *parent, QString indexPath, bool
         Database db(m_index);
         if (db.connection.isOpen()) schema(db.connection);
     }
+    m_cloudSources = std::make_unique<CloudSources>(QFileInfo(m_index).dir().absolutePath());
+    if (!silentOutput) {
+        m_cloudSources->restoreActiveMount(m_folder);
+    }
     loadNavidromeConfig();
 #ifdef Q_OS_MACOS
     m_prepareExpiry.setSingleShot(true);
@@ -2476,6 +2480,36 @@ void Backend::enrichRadioFavicons() {
 }
 
 void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, ApiClient::BytesCallback callback) {
+    if (!mutation && url.path() == "/api/sources/remote-contents" && m_cloudSources) {
+        const auto query = QUrlQuery(url);
+        const auto sid = query.queryItemValue("id");
+        const auto rpath = query.queryItemValue("path");
+        auto *cs = m_cloudSources.get();
+        auto *watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, [watcher, callback] {
+            const auto out = watcher->result();
+            watcher->deleteLater();
+            callback(QJsonDocument(out).toJson(QJsonDocument::Compact), out["error"].toString());
+        });
+        watcher->setFuture(QtConcurrent::run([cs, sid, rpath] {
+            return cs->listRemoteContents(sid, rpath);
+        }));
+        return;
+    }
+    if (mutation && url.path() == "/api/sources/nas" && m_cloudSources) {
+        const auto obj = QJsonDocument::fromJson(body).object();
+        auto *cs = m_cloudSources.get();
+        auto *watcher = new QFutureWatcher<QJsonObject>(this);
+        connect(watcher, &QFutureWatcher<QJsonObject>::finished, this, [watcher, callback] {
+            const auto out = watcher->result();
+            watcher->deleteLater();
+            callback(QJsonDocument(out).toJson(QJsonDocument::Compact), out["error"].toString());
+        });
+        watcher->setFuture(QtConcurrent::run([cs, obj] {
+            return cs->connectSmbNas(obj);
+        }));
+        return;
+    }
     if (mutation && url.path() == "/api/navidrome/connect") {
         const auto obj = QJsonDocument::fromJson(body).object();
         const QString cleanUrl = normalizeNavidromeUrl(obj["url"].toString());
@@ -2728,6 +2762,13 @@ QJsonObject Backend::query(const QUrl &url) {
     if (path == "/api/player/state") return status();
     if (path == "/api/navidrome/status") return navidromeStatus();
     if (path == "/api/audio/equalizer") return equalizerPayload();
+    if (path == "/api/sources" && m_cloudSources) return m_cloudSources->listSources(m_folder);
+    if (path == "/api/sources/oauth/status" && m_cloudSources)
+        return m_cloudSources->oauthStatus(QUrlQuery(url).queryItemValue("id"));
+    if (path == "/api/sources/remote-contents" && m_cloudSources) {
+        const auto q = QUrlQuery(url);
+        return m_cloudSources->listRemoteContents(q.queryItemValue("id"), q.queryItemValue("path"));
+    }
     if (path == "/api/settings")
         return {{"settings", QJsonObject{{"music_directory", m_folder}, {"storage_source", "local"}}}};
     if (path == "/api/audio/devices") {
@@ -3151,6 +3192,27 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
             });
         }
         return {{"ok", true}, {"stationId", matchedId}};
+    }
+    if (path == "/api/sources/nas" && m_cloudSources) return m_cloudSources->connectSmbNas(body);
+    if (path == "/api/sources/oauth/start" && m_cloudSources) return m_cloudSources->startOAuth(body);
+    if (path == "/api/sources/oauth/cancel" && m_cloudSources)
+        return m_cloudSources->cancelOAuth(body["id"].toString());
+    if (path == "/api/sources/activate" && m_cloudSources) {
+        const bool silent = m_data->silent;
+        return m_cloudSources->activateSource(body, [this, silent](QString localPath) {
+            if (localPath.isEmpty()) return;
+            m_folder = localPath;
+            if (!silent) QSettings().setValue("windows/musicDirectory", localPath);
+            scan();
+        });
+    }
+    if (path == "/api/sources/remove" && m_cloudSources) {
+        const bool silent = m_data->silent;
+        return m_cloudSources->removeSource(body["id"].toString(), m_folder, [this, silent] {
+            m_folder = QStandardPaths::writableLocation(QStandardPaths::MusicLocation);
+            if (!silent) QSettings().setValue("windows/musicDirectory", m_folder);
+            scan();
+        });
     }
     if (path == "/api/audio/equalizer") {
         const auto action = textValue(body["action"]);

@@ -1397,3 +1397,36 @@ exposing three FPS bottlenecks on the `945GME` (`27.1 FPS`, `avg 6.42 ms`,
   lower `ondemand/up_threshold` to `25%` (`sampling_down_factor=5`) when
   present, preserving idle downclocking and hardware thermal limits while
   letting the Atom boost above `997 MHz` during GPU-assisted scrolling.
+
+## Cloud (Google Drive, OneDrive) and NAS (SMB) music sources
+
+27 December 2026 (Europe/London). Added NaviGlassPlayer-style read-only cloud
+and NAS music sources across both Linux appliances (Pi / PC) and standalone
+desktop apps (macOS / Windows):
+
+- **Linux OS backend (`backend/cloud_sources.py`, `backend/server.py`, `install.sh`):**
+  Installed `rclone` + `fuse3` (with `user_allow_other` in `/etc/fuse.conf`),
+  implemented `/api/sources`, `/api/sources/oauth/start`,
+  `/api/sources/oauth/callback`, `/api/sources/nas`, `/api/sources/remote-contents`,
+  `/api/sources/activate`, and `/api/sources/remove`. Supports Google Drive
+  (`drive.readonly`), OneDrive (`Files.Read offline_access` with Microsoft Graph
+  main-drive selection and account deduplication), and SMB NAS (obscured
+  passwords + connectivity probe). Streams directly by default via read-only
+  `rclone mount --vfs-cache-mode minimal` (auto-remounted on startup), with
+  optional local copy (`rclone copy`) progress tracking.
+- **Standalone desktop backend (`native/backend/CloudSources.{h,cpp}`, `Backend.cpp`):**
+  Implemented the matching C++ `CloudSources` manager with local browser OAuth
+  for Google Drive & OneDrive, headless token paste fallback, SMB NAS browsing,
+  macOS FUSE-free `rclone nfsmount` direct streaming, Windows/Linux `rclone mount`,
+  and optional local copy mode.
+- **Unified Settings UI (`native/ui/SettingsDialog.cpp`):**
+  Added the **Sources** tab on both standalone and appliance builds with
+  provider switching (Google Drive, OneDrive, NAS SMB, plus Linux kernel
+  SMB/NFS mount on appliances), connected sources list, interactive remote
+  folder browser (`Root`/`Up`/`Refresh` + audio count), and default direct
+  streaming with optional "Copy music to local storage" toggle.
+- **Validation:** `bash -n install.sh`, `py_compile`, 33/33 Python tests
+  (including 5 new `tests/test_cloud_sources.py` tests and `test_native_staging`
+  patch verification), `build/release` (`native-contracts`: 100% pass), and
+  `build/standalone` (`native-contracts` + `mac-navidrome-playback`: 100% pass)
+  all passed locally.

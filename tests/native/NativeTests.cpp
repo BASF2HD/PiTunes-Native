@@ -6,6 +6,7 @@
 #endif
 #ifdef PITUNES_LOCAL_BACKEND
 #include "backend/Backend.h"
+#include "backend/CloudSources.h"
 #include <QDataStream>
 #include <QDir>
 #include <QLayout>
@@ -26,6 +27,7 @@
 #include <QStandardItemModel>
 #include "ui/TrackDrawer.h"
 #include <QBuffer>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QJsonArray>
@@ -831,7 +833,14 @@ private slots:
         ApiClient api(server.url());
         SettingsDialog dialog(&api, {});
         dialog.open();
-        dialog.findChild<QTabWidget *>()->setCurrentIndex(3);
+        auto *tabs = dialog.findChild<QTabWidget *>();
+        QVERIFY(tabs);
+        int audioTab = -1;
+        for (int i = 0; i < tabs->count(); ++i) {
+            if (tabs->tabText(i) == "Audio") { audioTab = i; break; }
+        }
+        QVERIFY(audioTab >= 0);
+        tabs->setCurrentIndex(audioTab);
         QTRY_VERIFY(dialog.findChild<QComboBox *>("applianceAudioDevice"));
         auto *devices = dialog.findChild<QComboBox *>("applianceAudioDevice");
         auto *mixer = dialog.findChild<QComboBox *>("audioMixer");
@@ -880,11 +889,14 @@ private slots:
         auto *keyboard = dialog.findChild<TouchKeyboard *>("settingsKeyboard");
         QVERIFY(tabs && keyboard);
         QVERIFY(!keyboard->isVisible());
-        for (const int page : {1, 2, 5, 6}) {
+        for (const int page : {1, 2, 3, 6}) {
             tabs->setCurrentIndex(page);
             auto *scroll = qobject_cast<QScrollArea *>(tabs->currentWidget());
             QVERIFY(scroll);
-            auto fields = scroll->findChildren<QLineEdit *>();
+            QList<QLineEdit *> fields;
+            for (auto *candidate : scroll->findChildren<QLineEdit *>()) {
+                if (candidate->isVisibleTo(scroll)) fields.append(candidate);
+            }
             QVERIFY(!fields.isEmpty());
             auto *field = fields.last();
             keyboard->openFor(field);
@@ -2853,6 +2865,130 @@ private slots:
             }
         }
 #endif
+    }
+
+    void cloudAndNasSourcesSettingsAndBackendContracts() {
+#ifdef PITUNES_LOCAL_BACKEND
+        // 1. Standalone CloudSources validation & safe error contracts
+        QVERIFY(CloudSources::isValidIdentifier("drive-home"));
+        QVERIFY(CloudSources::isValidIdentifier("nas_1"));
+        QVERIFY(!CloudSources::isValidIdentifier(""));
+        QVERIFY(!CloudSources::isValidIdentifier("../evil"));
+        QVERIFY(!CloudSources::isValidIdentifier("-bad"));
+        QVERIFY(!CloudSources::isValidIdentifier("has space"));
+
+        QString normalized;
+        QVERIFY(CloudSources::isValidRemotePath("", &normalized));
+        QCOMPARE(normalized, QString(""));
+        QVERIFY(CloudSources::isValidRemotePath("Music/Jazz/", &normalized));
+        QCOMPARE(normalized, QString("Music/Jazz"));
+        QVERIFY(!CloudSources::isValidRemotePath("/Music/Jazz/", &normalized));
+        QVERIFY(!CloudSources::isValidRemotePath("../secret", &normalized));
+        QVERIFY(!CloudSources::isValidRemotePath("Music/../etc", &normalized));
+
+        QVERIFY(CloudSources::isMusicFileName("01 Track.flac"));
+        QVERIFY(CloudSources::isMusicFileName("song.MP3"));
+        QVERIFY(!CloudSources::isMusicFileName("cover.jpg"));
+        QVERIFY(!CloudSources::isMusicFileName("notes.txt"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        CloudSources sources(dir.path());
+        const auto listed = sources.listSources({});
+        QCOMPARE(listed["ok"].toBool(), true);
+        QCOMPARE(listed["localBrowserAuth"].toBool(), true);
+        QCOMPARE(listed["sources"].toArray().size(), 0);
+        QVERIFY(!sources.connectSmbNas({{"host", ""}})["error"].toString().isEmpty());
+        QVERIFY(!sources.startOAuth({{"provider", "drive"}, {"mode", "token"}, {"token", "not-json"}})["error"].toString().isEmpty());
+        QVERIFY(!sources.listRemoteContents("missing-id", {})["error"].toString().isEmpty());
+        QVERIFY(!sources.removeSource("../bad", {}, nullptr)["error"].toString().isEmpty());
+#endif
+
+        // 2. Unified Settings -> Sources tab UI flow (stream directly by default)
+        HttpFixture server;
+        bool fetchedSources = false;
+        bool browsedRemote = false;
+        QJsonObject activatePayload;
+        server.respond = [&](const QByteArray &req) {
+            const int sep = req.indexOf("\r\n\r\n");
+            const auto body = sep >= 0 ? QJsonDocument::fromJson(req.mid(sep + 4)).object() : QJsonObject{};
+            if (req.startsWith("GET /api/sources/remote-contents")) {
+                browsedRemote = true;
+                return HttpFixture::Response{QJsonDocument(QJsonObject{
+                    {"ok", true},
+                    {"id", "drive-1"},
+                    {"path", ""},
+                    {"musicCount", 12},
+                    {"directories", QJsonArray{"FLAC", "Live"}},
+                }).toJson(QJsonDocument::Compact)};
+            }
+            if (req.startsWith("GET /api/sources ")) {
+                fetchedSources = true;
+                return HttpFixture::Response{QJsonDocument(QJsonObject{
+                    {"ok", true},
+                    {"rcloneAvailable", true},
+                    {"mountSupported", true},
+                    {"localBrowserAuth", true},
+                    {"sources", QJsonArray{QJsonObject{
+                        {"id", "drive-1"},
+                        {"provider", "drive"},
+                        {"name", "My Drive"},
+                        {"folder", ""},
+                        {"hasFolder", false},
+                        {"copyToLocal", false},
+                        {"status", "ready"},
+                        {"active", false},
+                    }}},
+                }).toJson(QJsonDocument::Compact)};
+            }
+            if (req.startsWith("POST /api/sources/activate ")) {
+                activatePayload = body;
+                return HttpFixture::Response{QJsonDocument(QJsonObject{
+                    {"ok", true},
+                    {"message", "Streaming directly from remote folder."},
+                }).toJson(QJsonDocument::Compact)};
+            }
+            return HttpFixture::Response{"{}"};
+        };
+
+        ApiClient api(server.url());
+        SettingsDialog dialog(&api, {});
+        dialog.open();
+        auto *tabs = dialog.findChild<QTabWidget *>();
+        QVERIFY(tabs);
+        QCOMPARE(tabs->tabText(3), QString("Sources"));
+        tabs->setCurrentIndex(3);
+
+        auto *provider = dialog.findChild<QComboBox *>("cloudSourceProvider");
+        auto *connected = dialog.findChild<QListWidget *>("cloudConnectedSources");
+        auto *smbHost = dialog.findChild<QLineEdit *>("smbNasHost");
+        auto *signInBtn = dialog.findChild<QPushButton *>("cloudSignInButton");
+        auto *copyCheck = dialog.findChild<QCheckBox *>("cloudCopyToLocalCheck");
+        auto *remoteDirs = dialog.findChild<QListWidget *>("cloudRemoteFolderList");
+        auto *activateBtn = dialog.findChild<QPushButton *>("cloudActivateFolderButton");
+        QVERIFY(provider && connected && smbHost && signInBtn && copyCheck && remoteDirs && activateBtn);
+        QVERIFY(provider->findData("drive") >= 0);
+        QVERIFY(provider->findData("onedrive") >= 0);
+        QVERIFY(provider->findData("smb") >= 0);
+        QCOMPARE(copyCheck->isChecked(), false);
+
+        QTRY_VERIFY(fetchedSources);
+        QTRY_COMPARE(connected->count(), 1);
+
+        // Provider switch toggles Cloud vs SMB forms
+        const int smbIdx = provider->findData("smb");
+        provider->setCurrentIndex(smbIdx);
+        QVERIFY(smbHost->isVisible());
+        QVERIFY(!signInBtn->isVisible());
+
+        // Browse folder and activate with default stream mode (copyToLocal == false)
+        emit connected->itemDoubleClicked(connected->item(0));
+        QTRY_VERIFY(browsedRemote);
+        QTRY_COMPARE(remoteDirs->count(), 2);
+        activateBtn->click();
+        QTRY_COMPARE(activatePayload["id"].toString(), QString("drive-1"));
+        QCOMPARE(activatePayload["folder"].toString(), QString(""));
+        QCOMPARE(activatePayload["copyToLocal"].toBool(), false);
     }
 };
 QTEST_MAIN(NativeTests)

@@ -7,6 +7,7 @@
 #include "models/Domain.h"
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -38,7 +39,9 @@
 #include <QStyleOptionSpinBox>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTimer>
 #include <QToolButton>
+#include <QUrlQuery>
 #include <QVBoxLayout>
 #include <QWindow>
 #include <QScrollArea>
@@ -1105,6 +1108,491 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     });
     refreshNavStatus(true);
 
+    auto *sourcesPage = page("Sources");
+    auto *srcDesc = new QLabel(
+        "Connect read-only Google Drive, OneDrive, or NAS (SMB) folders. "
+        "By default music streams directly without copying locally.");
+    srcDesc->setWordWrap(true);
+    sourcesPage->addRow(srcDesc);
+    auto *srcStatus = new QLabel("Checking cloud & NAS sources…");
+    srcStatus->setObjectName("cloudSourceStatus");
+    srcStatus->setWordWrap(true);
+    sourcesPage->addRow(srcStatus);
+
+    auto *srcProvider = comboBox(sourcesPage);
+    srcProvider->setObjectName("cloudSourceProvider");
+    srcProvider->addItem("Google Drive", "drive");
+    srcProvider->addItem("OneDrive", "onedrive");
+    srcProvider->addItem("NAS (SMB — browse & stream)", "smb");
+    if (!api->isStandalone()) {
+        srcProvider->addItem("NAS (Linux Kernel SMB / NFS mount)", "kernel-nas");
+    }
+    sourcesPage->addRow("Source type", srcProvider);
+
+    // 1. Cloud (Google Drive / OneDrive) auth box
+    auto *cloudAuthBox = new QWidget(this);
+    auto *cloudAuthForm = new QFormLayout(cloudAuthBox);
+    cloudAuthForm->setContentsMargins(0, 0, 0, 0);
+    cloudAuthForm->setSpacing(6);
+    auto *cloudHint = new QLabel;
+    cloudHint->setWordWrap(true);
+    cloudAuthForm->addRow(cloudHint);
+    auto *cloudBtnRow = new QHBoxLayout;
+    auto *cloudSignInBtn = new QPushButton("Sign in with Google", cloudAuthBox);
+    cloudSignInBtn->setObjectName("cloudSignInButton");
+    auto *cloudOpenUrlBtn = new QPushButton("Open sign-in link", cloudAuthBox);
+    cloudOpenUrlBtn->hide();
+    auto *cloudCancelBtn = new QPushButton("Cancel sign-in", cloudAuthBox);
+    cloudCancelBtn->hide();
+    cloudBtnRow->addWidget(cloudSignInBtn);
+    cloudBtnRow->addWidget(cloudOpenUrlBtn);
+    cloudBtnRow->addWidget(cloudCancelBtn);
+    cloudBtnRow->addStretch();
+    cloudAuthForm->addRow(cloudBtnRow);
+
+    auto *cloudTokenInput = new QLineEdit(cloudAuthBox);
+    cloudTokenInput->setObjectName("cloudTokenInput");
+    cloudTokenInput->setPlaceholderText("Paste JSON token from rclone authorize…");
+    keyboard->watch(cloudTokenInput);
+    auto *cloudTokenRow = new QHBoxLayout;
+    cloudTokenRow->addWidget(cloudTokenInput, 1);
+    auto *cloudTokenBtn = new QPushButton("Connect token", cloudAuthBox);
+    cloudTokenRow->addWidget(cloudTokenBtn);
+    cloudAuthForm->addRow("Headless token", cloudTokenRow);
+    sourcesPage->addRow(cloudAuthBox);
+
+    // 2. SMB NAS (rclone) box
+    auto *smbBox = new QWidget(this);
+    auto *smbForm = new QFormLayout(smbBox);
+    smbForm->setContentsMargins(0, 0, 0, 0);
+    smbForm->setSpacing(6);
+    auto *smbHost = new QLineEdit(smbBox);
+    smbHost->setObjectName("smbNasHost");
+    smbHost->setPlaceholderText("e.g. 192.168.1.50 or nas.local");
+    keyboard->watch(smbHost);
+    auto *smbUser = new QLineEdit(smbBox);
+    smbUser->setObjectName("smbNasUser");
+    keyboard->watch(smbUser);
+    auto *smbPass = new QLineEdit(smbBox);
+    smbPass->setObjectName("smbNasPassword");
+    smbPass->setEchoMode(QLineEdit::Password);
+    keyboard->watch(smbPass);
+    auto *smbDomain = new QLineEdit(smbBox);
+    smbDomain->setPlaceholderText("Optional");
+    keyboard->watch(smbDomain);
+    smbForm->addRow("Host or IP", smbHost);
+    smbForm->addRow("Username", smbUser);
+    smbForm->addRow("Password", smbPass);
+    smbForm->addRow("Domain", smbDomain);
+    auto *smbConnectBtn = new QPushButton("Connect NAS", smbBox);
+    smbConnectBtn->setObjectName("smbNasConnectButton");
+    smbForm->addRow(smbConnectBtn);
+    smbBox->hide();
+    sourcesPage->addRow(smbBox);
+
+    // 3. Linux Kernel SMB / NFS mount box (appliance only)
+    QWidget *kernelNasBox = nullptr;
+    if (!api->isStandalone()) {
+        kernelNasBox = new QWidget(this);
+        auto *knForm = new QFormLayout(kernelNasBox);
+        knForm->setContentsMargins(0, 0, 0, 0);
+        knForm->setSpacing(6);
+        auto *protocol = comboBox(knForm); protocol->addItems({"smb", "nfs"}); knForm->addRow("Protocol", protocol);
+        auto *server = field(knForm, "Server"); auto *share = field(knForm, "Share / export");
+        auto *user = field(knForm, "Username"); auto *secret = field(knForm, "Password", true);
+        auto *knRow = new QHBoxLayout;
+        knForm->addRow(knRow);
+        button(knForm, "Mount music source", [=] {
+            api->post("/api/storage/network/configure", {{"protocol", protocol->currentText()}, {"server", server->text()},
+                {"share", share->text()}, {"username", user->text()}, {"password", secret->text()}}, result, 90000);
+            secret->clear(); keyboard->hide();
+        }, knRow);
+        button(knForm, "Check mount", [=] {
+            api->get("/api/storage/network/status", [guard, result](QJsonObject o, QString error) {
+                if (!guard) return;
+                if (error.isEmpty()) o["message"] = boolValue(o["mounted"]) ? "Network music mounted" : "Network music is unavailable";
+                result(o, error);
+            }, 45000);
+        }, knRow);
+        knRow->addStretch();
+        kernelNasBox->hide();
+        sourcesPage->addRow(kernelNasBox);
+    }
+
+    // 4. Connected sources list
+    auto *connectedList = new QListWidget(this);
+    connectedList->setObjectName("cloudConnectedSources");
+    connectedList->setFixedHeight(84);
+    connectedList->setStyleSheet(
+        "QListWidget { background: #14161c; border: 1px solid #3d4252; border-radius: 4px; color: #f2f4fb; }"
+        "QListWidget::item { padding: 4px 6px; }"
+        "QListWidget::item:selected { background: #2c354c; color: #ffffff; }");
+    sourcesPage->addRow("Connected", connectedList);
+
+    auto *connBtnRow = new QHBoxLayout;
+    auto *browseRemoteBtn = new QPushButton("Browse folder", this);
+    browseRemoteBtn->setEnabled(false);
+    auto *refreshSourcesBtn = new QPushButton("Refresh", this);
+    auto *removeSourceBtn = new QPushButton("Remove", this);
+    removeSourceBtn->setEnabled(false);
+    connBtnRow->addWidget(browseRemoteBtn);
+    connBtnRow->addWidget(refreshSourcesBtn);
+    connBtnRow->addWidget(removeSourceBtn);
+    connBtnRow->addStretch();
+    sourcesPage->addRow(connBtnRow);
+
+    // 5. Remote folder browser (matches NaviGlassPlayer "Choose music folder")
+    auto *browserBox = new QWidget(this);
+    browserBox->setObjectName("cloudFolderBrowser");
+    auto *browserLayout = new QVBoxLayout(browserBox);
+    browserLayout->setContentsMargins(0, 6, 0, 0);
+    browserLayout->setSpacing(6);
+    auto *browserPathLabel = new QLabel("Choose a connected source above to browse its music folders.");
+    browserPathLabel->setWordWrap(true);
+    browserLayout->addWidget(browserPathLabel);
+    auto *browserNavRow = new QHBoxLayout;
+    auto *remoteRootBtn = new QPushButton("Root", browserBox);
+    auto *remoteUpBtn = new QPushButton("Up", browserBox);
+    auto *remoteRefreshBtn = new QPushButton("Refresh", browserBox);
+    browserNavRow->addWidget(remoteRootBtn);
+    browserNavRow->addWidget(remoteUpBtn);
+    browserNavRow->addWidget(remoteRefreshBtn);
+    browserNavRow->addStretch();
+    browserLayout->addLayout(browserNavRow);
+    auto *remoteDirList = new QListWidget(browserBox);
+    remoteDirList->setObjectName("cloudRemoteFolderList");
+    remoteDirList->setFixedHeight(110);
+    remoteDirList->setStyleSheet(
+        "QListWidget { background: #14161c; border: 1px solid #3d4252; border-radius: 4px; color: #f2f4fb; }"
+        "QListWidget::item { padding: 4px 6px; }"
+        "QListWidget::item:selected { background: #2c354c; color: #ffffff; }");
+    browserLayout->addWidget(remoteDirList);
+    auto *copyLocalCheck = new SettingsCheckBox("Copy music to local storage (unchecked = stream directly)", browserBox);
+    copyLocalCheck->setObjectName("cloudCopyToLocalCheck");
+    copyLocalCheck->setChecked(false);
+    browserLayout->addWidget(copyLocalCheck);
+    auto *activateFolderBtn = new QPushButton("Use this folder", browserBox);
+    activateFolderBtn->setObjectName("cloudActivateFolderButton");
+    browserLayout->addWidget(activateFolderBtn, 0, Qt::AlignLeft);
+    browserBox->hide();
+    sourcesPage->addRow(browserBox);
+
+    struct CloudUiState {
+        bool rcloneAvailable = false;
+        bool mountSupported = false;
+        bool localBrowserAuth = false;
+        QString activeOAuthId;
+        QString activeOAuthUrl;
+        QString browsingSourceId;
+        QString browsingPath;
+        bool hadRunningJob = false;
+    };
+    auto cloudUi = std::make_shared<CloudUiState>();
+    auto *cloudPollTimer = new QTimer(this);
+    cloudPollTimer->setInterval(1500);
+
+    const auto updateProviderUi = [=] {
+        const auto prov = srcProvider->currentData().toString();
+        const bool isCloud = (prov == "drive" || prov == "onedrive");
+        cloudAuthBox->setVisible(isCloud);
+        smbBox->setVisible(prov == "smb");
+        if (kernelNasBox) kernelNasBox->setVisible(prov == "kernel-nas");
+        if (isCloud) {
+            const QString label = prov == "onedrive" ? "Microsoft" : "Google";
+            cloudSignInBtn->setText("Sign in with " + label);
+            cloudSignInBtn->setVisible(cloudUi->localBrowserAuth);
+            cloudHint->setText(cloudUi->localBrowserAuth
+                ? QString("Click \"Sign in with %1\" to authorize read-only access in your browser, or paste an rclone authorize token below.").arg(label)
+                : QString("On this appliance, run `rclone authorize \"%1\"` on your Mac or PC and paste the JSON token below.").arg(prov));
+        }
+    };
+
+    std::shared_ptr<std::function<void(const QString &, const QString &)>> loadRemoteFolder =
+        std::make_shared<std::function<void(const QString &, const QString &)>>();
+    *loadRemoteFolder = [=](const QString &sourceId, const QString &path) {
+        if (sourceId.isEmpty()) return;
+        cloudUi->browsingSourceId = sourceId;
+        cloudUi->browsingPath = path;
+        browserBox->show();
+        browserPathLabel->setText("Loading /" + path + "…");
+        remoteDirList->clear();
+        QUrlQuery q;
+        q.addQueryItem("id", sourceId);
+        q.addQueryItem("path", path);
+        api->get("/api/sources/remote-contents?" + q.toString(QUrl::FullyEncoded),
+                 [guard, browserPathLabel, remoteDirList, cloudUi, path, status](QJsonObject o, QString err) {
+            if (!guard) return;
+            if (!err.isEmpty()) {
+                browserPathLabel->setText("Could not list folder: " + err);
+                status->setText(err);
+                return;
+            }
+            const int musicCount = o["musicCount"].toInt(0);
+            const auto dirs = o["directories"].toArray();
+            browserPathLabel->setText(QString("Folder: /%1 · %2 audio %3 here · %4 subfolders")
+                .arg(path)
+                .arg(musicCount)
+                .arg(musicCount == 1 ? "file" : "files")
+                .arg(dirs.size()));
+            remoteDirList->clear();
+            for (const auto &d : dirs) {
+                auto *item = new QListWidgetItem(d.toString(), remoteDirList);
+                item->setData(Qt::UserRole, d.toString());
+            }
+        }, 60000);
+    };
+
+    std::shared_ptr<std::function<void()>> refreshCloudSources = std::make_shared<std::function<void()>>();
+    *refreshCloudSources = [=] {
+        api->get("/api/sources", [guard, cloudUi, srcStatus, connectedList, browseRemoteBtn, removeSourceBtn,
+                                  updateProviderUi, cloudPollTimer, this](QJsonObject o, QString err) {
+            if (!guard) return;
+            if (!err.isEmpty()) {
+                srcStatus->setText("Cloud & NAS sources unavailable: " + err);
+                return;
+            }
+            cloudUi->rcloneAvailable = o["rcloneAvailable"].toBool(false);
+            cloudUi->mountSupported = o["mountSupported"].toBool(false);
+            cloudUi->localBrowserAuth = o["localBrowserAuth"].toBool(false);
+            updateProviderUi();
+
+            const QString prevSelected = connectedList->currentItem()
+                ? connectedList->currentItem()->data(Qt::UserRole).toString() : QString();
+            const QSignalBlocker blocker(connectedList);
+            connectedList->clear();
+            const auto arr = o["sources"].toArray();
+            bool anyRunning = false;
+            int selectRow = -1;
+            for (int i = 0; i < arr.size(); ++i) {
+                const auto s = arr.at(i).toObject();
+                const auto id = s["id"].toString();
+                const auto prov = s["provider"].toString();
+                const QString badge = prov == "drive" ? "Google Drive" : prov == "onedrive" ? "OneDrive" : "NAS (SMB)";
+                const auto st = s["status"].toString("ready");
+                const auto stage = s["stage"].toString();
+                const bool active = s["active"].toBool(false);
+                const bool copyMode = s["copyToLocal"].toBool(false);
+                QString detail;
+                if (st == "running") {
+                    anyRunning = true;
+                    const int copied = s["copied"].toInt(0);
+                    const int total = s["total"].toInt(-1);
+                    detail = stage == "copying" && total > 0
+                        ? QString("copying %1/%2").arg(copied).arg(total)
+                        : (stage.isEmpty() ? QString("syncing…") : stage + "…");
+                } else if (st == "failed" && !s["error"].toString().isEmpty()) {
+                    detail = "error: " + s["error"].toString().left(60);
+                } else if (s["hasFolder"].toBool(false)) {
+                    detail = QString("/%1 (%2%3)")
+                        .arg(s["folder"].toString(), copyMode ? "local copy" : "streaming", active ? ", active" : "");
+                } else {
+                    detail = "connected · choose folder";
+                }
+                auto *item = new QListWidgetItem(QString("[%1] %2 — %3").arg(badge, s["name"].toString(), detail), connectedList);
+                item->setData(Qt::UserRole, id);
+                item->setData(Qt::UserRole + 1, s["folder"].toString());
+                if (id == prevSelected) selectRow = i;
+            }
+            if (selectRow >= 0) connectedList->setCurrentRow(selectRow);
+            else if (connectedList->count() > 0) connectedList->setCurrentRow(0);
+            const bool hasSel = connectedList->currentItem() != nullptr;
+            browseRemoteBtn->setEnabled(hasSel);
+            removeSourceBtn->setEnabled(hasSel);
+
+            if (!cloudUi->rcloneAvailable) {
+                srcStatus->setText(
+                    "rclone is required for Google Drive, OneDrive, and SMB browsing. "
+                    "Install rclone (macOS: brew install rclone · Windows: winget install Rclone.Rclone) and reopen Settings.");
+            } else if (anyRunning) {
+                srcStatus->setText("Connecting or syncing remote music source…");
+                cloudUi->hadRunningJob = true;
+                if (!cloudPollTimer->isActive()) cloudPollTimer->start();
+            } else {
+                if (cloudUi->hadRunningJob) {
+                    cloudUi->hadRunningJob = false;
+                    emit librarySourceChanged();
+                }
+                srcStatus->setText(cloudUi->mountSupported
+                    ? "Ready — direct streaming enabled (or check Copy to store music locally)."
+                    : "Ready — direct streaming requires FUSE/WinFsp on this host; check Copy to import locally.");
+                if (cloudUi->activeOAuthId.isEmpty()) cloudPollTimer->stop();
+            }
+        });
+    };
+
+    connect(srcProvider, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int) { updateProviderUi(); });
+    connect(connectedList, &QListWidget::currentRowChanged, this, [=](int row) {
+        browseRemoteBtn->setEnabled(row >= 0);
+        removeSourceBtn->setEnabled(row >= 0);
+    });
+    connect(connectedList, &QListWidget::itemDoubleClicked, this, [=](QListWidgetItem *item) {
+        if (!item) return;
+        (*loadRemoteFolder)(item->data(Qt::UserRole).toString(), item->data(Qt::UserRole + 1).toString());
+    });
+    connect(browseRemoteBtn, &QPushButton::clicked, this, [=] {
+        auto *item = connectedList->currentItem();
+        if (!item) return;
+        (*loadRemoteFolder)(item->data(Qt::UserRole).toString(), item->data(Qt::UserRole + 1).toString());
+    });
+    connect(refreshSourcesBtn, &QPushButton::clicked, this, [=] { (*refreshCloudSources)(); });
+    connect(removeSourceBtn, &QPushButton::clicked, this, [=] {
+        auto *item = connectedList->currentItem();
+        if (!item) return;
+        const auto id = item->data(Qt::UserRole).toString();
+        if (QMessageBox::question(this, "Remove music source", "Remove this connected music source?") != QMessageBox::Yes) return;
+        api->post("/api/sources/remove", {{"id", id}}, [guard, cloudUi, browserBox, refreshCloudSources, result, this](QJsonObject o, QString err) {
+            if (!guard) return;
+            result(o, err);
+            if (err.isEmpty()) {
+                if (cloudUi->browsingSourceId == o["id"].toString()) browserBox->hide();
+                (*refreshCloudSources)();
+                emit librarySourceChanged();
+            }
+        });
+    });
+
+    connect(cloudSignInBtn, &QPushButton::clicked, this, [=] {
+        const auto prov = srcProvider->currentData().toString();
+        cloudSignInBtn->setEnabled(false);
+        api->post("/api/sources/oauth/start", {{"provider", prov}, {"mode", "local"}},
+                  [guard, cloudUi, cloudSignInBtn, cloudCancelBtn, cloudPollTimer, status](QJsonObject o, QString err) {
+            if (!guard) return;
+            if (!err.isEmpty()) {
+                cloudSignInBtn->setEnabled(true);
+                status->setText(err);
+                return;
+            }
+            cloudUi->activeOAuthId = o["id"].toString();
+            cloudCancelBtn->show();
+            status->setText(textValue(o["message"]).isEmpty() ? "Complete sign-in in your browser…" : textValue(o["message"]));
+            cloudPollTimer->start();
+        });
+    });
+    connect(cloudOpenUrlBtn, &QPushButton::clicked, this, [=] {
+        if (!cloudUi->activeOAuthUrl.isEmpty()) QDesktopServices::openUrl(QUrl(cloudUi->activeOAuthUrl));
+    });
+    connect(cloudCancelBtn, &QPushButton::clicked, this, [=] {
+        if (cloudUi->activeOAuthId.isEmpty()) return;
+        const auto id = cloudUi->activeOAuthId;
+        cloudUi->activeOAuthId.clear();
+        cloudUi->activeOAuthUrl.clear();
+        cloudOpenUrlBtn->hide();
+        cloudCancelBtn->hide();
+        cloudSignInBtn->setEnabled(true);
+        api->post("/api/sources/oauth/cancel", {{"id", id}}, result);
+    });
+    connect(cloudTokenBtn, &QPushButton::clicked, this, [=] {
+        const auto prov = srcProvider->currentData().toString();
+        const auto tok = cloudTokenInput->text().trimmed();
+        if (tok.isEmpty()) { status->setText("Paste the JSON token from rclone authorize."); return; }
+        api->post("/api/sources/oauth/start", {{"provider", prov}, {"mode", "token"}, {"token", tok}},
+                  [guard, cloudTokenInput, refreshCloudSources, loadRemoteFolder, result, keyboard](QJsonObject o, QString err) {
+            if (!guard) return;
+            result(o, err);
+            if (err.isEmpty()) {
+                cloudTokenInput->clear();
+                keyboard->hide();
+                (*refreshCloudSources)();
+                const auto sid = o["source"].toObject()["id"].toString();
+                if (!sid.isEmpty()) (*loadRemoteFolder)(sid, {});
+            }
+        }, 30000);
+    });
+    connect(smbConnectBtn, &QPushButton::clicked, this, [=] {
+        smbConnectBtn->setEnabled(false);
+        status->setText("Connecting to NAS…");
+        api->post("/api/sources/nas", {
+            {"host", smbHost->text().trimmed()},
+            {"user", smbUser->text().trimmed()},
+            {"password", smbPass->text()},
+            {"domain", smbDomain->text().trimmed()},
+        }, [guard, smbConnectBtn, smbPass, refreshCloudSources, loadRemoteFolder, result, keyboard](QJsonObject o, QString err) {
+            if (!guard) return;
+            smbConnectBtn->setEnabled(true);
+            result(o, err);
+            if (err.isEmpty()) {
+                smbPass->clear();
+                keyboard->hide();
+                (*refreshCloudSources)();
+                const auto sid = o["source"].toObject()["id"].toString();
+                if (!sid.isEmpty()) (*loadRemoteFolder)(sid, {});
+            }
+        }, 35000);
+    });
+
+    connect(remoteRootBtn, &QPushButton::clicked, this, [=] { (*loadRemoteFolder)(cloudUi->browsingSourceId, {}); });
+    connect(remoteUpBtn, &QPushButton::clicked, this, [=] {
+        auto parts = cloudUi->browsingPath.split('/', Qt::SkipEmptyParts);
+        if (!parts.isEmpty()) parts.removeLast();
+        (*loadRemoteFolder)(cloudUi->browsingSourceId, parts.join('/'));
+    });
+    connect(remoteRefreshBtn, &QPushButton::clicked, this, [=] { (*loadRemoteFolder)(cloudUi->browsingSourceId, cloudUi->browsingPath); });
+    connect(remoteDirList, &QListWidget::itemDoubleClicked, this, [=](QListWidgetItem *item) {
+        if (!item) return;
+        const auto child = item->data(Qt::UserRole).toString();
+        const auto next = cloudUi->browsingPath.isEmpty() ? child : (cloudUi->browsingPath + "/" + child);
+        (*loadRemoteFolder)(cloudUi->browsingSourceId, next);
+    });
+    connect(activateFolderBtn, &QPushButton::clicked, this, [=] {
+        if (cloudUi->browsingSourceId.isEmpty()) return;
+        api->post("/api/sources/activate", {
+            {"id", cloudUi->browsingSourceId},
+            {"folder", cloudUi->browsingPath},
+            {"copyToLocal", copyLocalCheck->isChecked()},
+        }, [guard, cloudUi, cloudPollTimer, refreshCloudSources, result](QJsonObject o, QString err) {
+            if (!guard) return;
+            result(o, err);
+            if (err.isEmpty()) {
+                cloudUi->hadRunningJob = true;
+                cloudPollTimer->start();
+                (*refreshCloudSources)();
+            }
+        }, 30000);
+    });
+
+    connect(cloudPollTimer, &QTimer::timeout, this, [=] {
+        if (!cloudUi->activeOAuthId.isEmpty()) {
+            api->get("/api/sources/oauth/status?id=" + cloudUi->activeOAuthId,
+                     [guard, cloudUi, cloudSignInBtn, cloudOpenUrlBtn, cloudCancelBtn,
+                      refreshCloudSources, loadRemoteFolder, status](QJsonObject o, QString err) {
+                if (!guard || !err.isEmpty()) return;
+                const auto st = o["status"].toString();
+                const auto url = o["url"].toString();
+                if (!url.isEmpty() && url != cloudUi->activeOAuthUrl) {
+                    cloudUi->activeOAuthUrl = url;
+                    cloudOpenUrlBtn->show();
+                }
+                if (st == "complete") {
+                    const auto sid = o["sourceId"].toString();
+                    cloudUi->activeOAuthId.clear();
+                    cloudUi->activeOAuthUrl.clear();
+                    cloudOpenUrlBtn->hide();
+                    cloudCancelBtn->hide();
+                    cloudSignInBtn->setEnabled(true);
+                    status->setText("Cloud account connected.");
+                    (*refreshCloudSources)();
+                    if (!sid.isEmpty()) (*loadRemoteFolder)(sid, {});
+                } else if (st == "failed" || st == "cancelled") {
+                    cloudUi->activeOAuthId.clear();
+                    cloudUi->activeOAuthUrl.clear();
+                    cloudOpenUrlBtn->hide();
+                    cloudCancelBtn->hide();
+                    cloudSignInBtn->setEnabled(true);
+                    status->setText(o["error"].toString().isEmpty() ? "Cloud sign-in cancelled." : o["error"].toString());
+                }
+            });
+        }
+        if (cloudUi->hadRunningJob) (*refreshCloudSources)();
+    });
+
+    connect(tabs, &QTabWidget::currentChanged, this, [tabs, sourcesPage, refreshCloudSources](int index) {
+        auto *scroll = qobject_cast<QScrollArea *>(tabs->widget(index));
+        if ((scroll && scroll->widget() == sourcesPage->parentWidget()) || tabs->widget(index) == sourcesPage->parentWidget()) {
+            (*refreshCloudSources)();
+        }
+    });
+    updateProviderUi();
+
     auto *audio = page("Audio");
     const auto setupApplianceAudio = [=](bool preview) {
         if (preview) {
@@ -1798,23 +2286,10 @@ SettingsDialog::SettingsDialog(ApiClient *api, CaptionFontSizes fonts, QWidget *
     button(network, "Stop recovery hotspot", [=] { api->post("/api/network/hotspot/stop", {}, result); });
 
     connect(tabs, &QTabWidget::currentChanged, this, [tabs, network, refreshWifi](int index) {
-        if (tabs->widget(index) == network->parentWidget()) refreshWifi();
-    });
-    auto *nas = page("NAS");
-    auto *protocol = comboBox(nas); protocol->addItems({"smb", "nfs"}); nas->addRow("Protocol", protocol);
-    auto *server = field(nas, "Server"); auto *share = field(nas, "Share / export");
-    auto *user = field(nas, "Username"); auto *secret = field(nas, "Password", true);
-    button(nas, "Mount music source", [=] {
-        api->post("/api/storage/network/configure", {{"protocol", protocol->currentText()}, {"server", server->text()},
-            {"share", share->text()}, {"username", user->text()}, {"password", secret->text()}}, result, 90000);
-        secret->clear(); keyboard->hide();
-    });
-    button(nas, "Check mount", [=] {
-        api->get("/api/storage/network/status", [guard, result](QJsonObject o, QString error) {
-            if (!guard) return;
-            if (error.isEmpty()) o["message"] = boolValue(o["mounted"]) ? "Network music mounted" : "Network music is unavailable";
-            result(o, error);
-        }, 45000);
+        auto *scroll = qobject_cast<QScrollArea *>(tabs->widget(index));
+        if ((scroll && scroll->widget() == network->parentWidget()) || tabs->widget(index) == network->parentWidget()) {
+            refreshWifi();
+        }
     });
 
     auto *system = page("System");
