@@ -1011,7 +1011,7 @@ private slots:
         auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
         QVERIFY(menu);
         for (auto *action : menu->actions()) {
-            if (action->text() != "Find internet radio…") continue;
+            if (action->text() != "Find internet radio") continue;
             menu->hide();
             action->trigger();
         }
@@ -1074,7 +1074,7 @@ private slots:
         auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
         QVERIFY(menu);
         for (auto *action : menu->actions()) {
-            if (action->text() != "Find internet radio…") continue;
+            if (action->text() != "Find internet radio") continue;
             menu->hide();
             action->trigger();
         }

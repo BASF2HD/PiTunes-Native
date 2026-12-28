@@ -1189,7 +1189,7 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
 
     auto *more = tab(PlayerIcon::More, "More");
     action(more, PlayerIcon::SaveDisk, "Saved stations", [this] { browseRadio(m_activeRadioStation); });
-    action(more, PlayerIcon::Search, "Find internet radio…", [this] { showRadio(); });
+    action(more, PlayerIcon::Search, "Find internet radio", [this] { showRadio(); });
     action(more, PlayerIcon::Calendar, "Years", [this] { showCollection("Years", "/api/library/years", "years", "year:", m_albumSort); });
     action(more, PlayerIcon::Songs, "Genres", [this] { showCollection("Genres", "/api/library/genres", "genres", "genre:", m_albumSort); });
     action(more, PlayerIcon::Albums, "Highest rated albums", [this] {
@@ -2043,7 +2043,7 @@ void MainWindow::showCaptionActions() {
                 });
             });
         }
-        menu->addAction(playerIcon(PlayerIcon::Search), "Find internet radio…", this, &MainWindow::showRadio);
+        menu->addAction(playerIcon(PlayerIcon::Search), "Find internet radio", this, &MainWindow::showRadio);
         connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
         watchBrowsePopup(menu);
         menu->popup(anchor - QPoint(menu->sizeHint().width(), menu->sizeHint().height()));
@@ -2066,7 +2066,7 @@ void MainWindow::showSubjectActions(const QPoint &anchor, const Album &album, co
     const auto id = albumContext ? album.id : track.file;
     auto *menu = new FrostedMenu(m_flow, this);
     menu->setAccessibleName(albumContext ? "Album actions" : "Song actions");
-    auto *add = menu->addAction(albumContext ? "Add album to playlist…" : "Add to playlist…", this,
+    auto *add = menu->addAction(albumContext ? "Add album to playlist" : "Add to playlist", this,
         [this, album, albumContext, track] {
             if (m_demo) return;
             if (!albumContext) { choosePlaylist({track.file}); return; }
@@ -2086,7 +2086,7 @@ void MainWindow::showSubjectActions(const QPoint &anchor, const Album &album, co
         menu->addAction("Album details", this, [this, detailsAlbum] { showMediaInfo(detailsAlbum, {}, -1); });
     if (!list.isEmpty()) {
         menu->addSeparator();
-        menu->addAction("Save list as playlist…", this, [this, list] { createPlaylist(trackIds(list)); });
+        menu->addAction("Save list as playlist", this, [this, list] { createPlaylist(trackIds(list)); });
     }
     watchBrowsePopup(menu);
     connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
@@ -2156,7 +2156,7 @@ void MainWindow::choosePlaylist(const QJsonArray &ids) {
         if (generation != m_drawerGeneration) return;
         if (!error.isEmpty()) { setMessage(error); return; }
         const auto playlists = o["playlists"].toArray();
-        QStringList labels{"New playlist…"};
+        QStringList labels{"New playlist"};
         for (const auto &entry : playlists) labels.append(textValue(entry.toObject()["name"]));
         QInputDialog dialog(this);
         dialog.setWindowTitle("Add to playlist");
