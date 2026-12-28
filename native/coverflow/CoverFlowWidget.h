@@ -127,7 +127,7 @@ private:
     int m_settledIndex = 0;
     int m_captionRow = -1;
     AnimationMode m_animationMode = AnimationMode::Full;
-    bool m_dragging = false, m_sampleFrames = false;
+    bool m_dragging = false, m_touchActive = false, m_sampleFrames = false;
     FrameSample m_frames;
     int m_wheelAxis = 0;
     QPointF m_press;

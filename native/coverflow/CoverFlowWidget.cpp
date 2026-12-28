@@ -1606,18 +1606,51 @@ bool CoverFlowWidget::eventFilter(QObject *object, QEvent *event) {
 }
 
 bool CoverFlowWidget::event(QEvent *e) {
-
-    if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchUpdate) {
+    if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchUpdate ||
+        e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchCancel) {
+        if (e->type() == QEvent::TouchCancel) {
+            if (!m_touchActive) {
+                e->ignore();
+                return false;
+            }
+            m_touchActive = false;
+            e->accept();
+            return true;
+        }
         const auto *touch = static_cast<QTouchEvent *>(e);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        if (!touch->points().isEmpty()) {
-            const auto point = touch->points().first().position();
+        const bool hasPoint = !touch->points().isEmpty();
+        const QPointF point = hasPoint ? touch->points().first().position() : QPointF();
 #else
-        if (!touch->touchPoints().isEmpty()) {
-            const auto point = touch->touchPoints().first().pos();
+        const bool hasPoint = !touch->touchPoints().isEmpty();
+        const QPointF point = hasPoint ? touch->touchPoints().first().pos() : QPointF();
 #endif
-            if (e->type() == QEvent::TouchBegin) m_press = point;
-            else if (e->type() == QEvent::TouchEnd) {
+        if (e->type() == QEvent::TouchBegin) {
+            QWidget *hit = hasPoint ? childAt(point.toPoint()) : nullptr;
+            const bool onChildOverlay = hit != nullptr && hit != m_glViewport
+#ifdef Q_OS_WIN
+                && hit != m_d3dViewport
+#endif
+                ;
+            if (!hasPoint || onChildOverlay) {
+                // Let Qt synthesize mouse events for child controls (footer,
+                // browse tabs, search panel, keyboard, track drawer, info panel).
+                m_touchActive = false;
+                e->ignore();
+                return false;
+            }
+            m_touchActive = true;
+            m_press = point;
+            e->accept();
+            return true;
+        }
+        if (!m_touchActive) {
+            e->ignore();
+            return false;
+        }
+        if (e->type() == QEvent::TouchEnd) {
+            m_touchActive = false;
+            if (hasPoint) {
                 const double dx = point.x() - m_press.x();
                 if (std::abs(dx) > 24) select(m_target + (dx < 0 ? 1 : -1));
                 else { // Use the same hit-test as a mouse click, without synthesized duplicate playback.
@@ -1629,7 +1662,8 @@ bool CoverFlowWidget::event(QEvent *e) {
                 }
             }
         }
-        e->accept(); return true;
+        e->accept();
+        return true;
     }
     return QWidget::event(e);
 }

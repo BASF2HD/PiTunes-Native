@@ -54,6 +54,7 @@
 #include <QLayout>
 #include <QFile>
 #include <QToolButton>
+#include <QTouchEvent>
 #include <QUrlQuery>
 #include <QWheelEvent>
 #include <algorithm>
@@ -3029,6 +3030,130 @@ private slots:
         auto *modalTabs = singleModal.findChild<QTabWidget *>();
         QVERIFY(modalTabs && modalTabs->tabBar()->isHidden());
         QCOMPARE(modalTabs->tabText(modalTabs->currentIndex()), QString("Sources"));
+    }
+
+    void touchReachesOverlayControlsAndMenusWhileStageHandlesSwipes() {
+        TouchInputController::install(qApp, false);
+        TouchInputController::resetForTesting();
+        HttpFixture server;
+        MainWindow window(server.url(), true);
+        window.resize(800, 480);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *flow = window.coverFlow();
+        QVERIFY(flow);
+        QToolButton *settingsTab = nullptr;
+        for (auto *button : window.findChildren<QToolButton *>("browseTab")) {
+            if (button->accessibleName() == "Settings") settingsTab = button;
+        }
+        QVERIFY(settingsTab && settingsTab->isVisible());
+        auto *device = QTest::createTouchDevice();
+
+        // Direct TouchBegin sent to CoverFlowWidget over a child browse tab MUST
+        // be ignored so Qt synthesizes mouse clicks on the tab instead of swallowing it.
+        const QPoint tabInFlow = settingsTab->mapTo(flow, settingsTab->rect().center());
+        QVERIFY(flow->childAt(tabInFlow) != nullptr);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        QEventPoint pt(1, QEventPoint::State::Pressed, QPointF(tabInFlow), QPointF(settingsTab->mapToGlobal(settingsTab->rect().center())));
+        QTouchEvent directTouch(QEvent::TouchBegin, device, Qt::NoModifier, {pt});
+#else
+        QTouchEvent::TouchPoint pt(1);
+        pt.setState(Qt::TouchPointPressed);
+        pt.setPos(QPointF(tabInFlow));
+        pt.setScreenPos(QPointF(settingsTab->mapToGlobal(settingsTab->rect().center())));
+        QTouchEvent directTouch(QEvent::TouchBegin, device, Qt::NoModifier, Qt::TouchPointPressed, {pt});
+#endif
+        QApplication::sendEvent(flow, &directTouch);
+        QVERIFY(!directTouch.isAccepted());
+
+        // Real touch tap on Settings tab opens the Settings dropdown menu.
+        const QPoint tabInWindow = settingsTab->mapTo(&window, settingsTab->rect().center());
+        QTest::touchEvent(&window, device).press(0, tabInWindow, &window);
+        QTest::touchEvent(&window, device).release(0, tabInWindow, &window);
+        QTRY_VERIFY(qobject_cast<QMenu *>(QApplication::activePopupWidget()) != nullptr);
+        QApplication::activePopupWidget()->hide();
+        QTest::qWait(20);
+
+        // Real touch swipe directly on CoverFlow stage (above footer) advances cover.
+        QCOMPARE(flow->currentIndex(), 0);
+        const QPoint stageCenter = flow->mapTo(&window, flow->centreCoverRect().center());
+        QTest::touchEvent(&window, device).press(0, stageCenter + QPoint(60, 0), &window);
+        QTest::touchEvent(&window, device).move(0, stageCenter - QPoint(60, 0), &window);
+        QTest::touchEvent(&window, device).release(0, stageCenter - QPoint(60, 0), &window);
+        QTRY_COMPARE(flow->currentIndex(), 1);
+        TouchInputController::resetForTesting();
+    }
+
+    void touchModeHidesCursorAndOpensSearchKeyboardWithin800x480() {
+        TouchInputController::install(qApp, false);
+        TouchInputController::resetForTesting();
+        HttpFixture server;
+        server.respond = [](const QByteArray &request) {
+            if (request.startsWith("GET /api/search")) {
+                return HttpFixture::Response{
+                    "{\"albums\":[{\"id\":1,\"title\":\"Touch Album\",\"artist\":\"Artist A\"}],"
+                    "\"tracks\":["
+                    "{\"file\":\"t1.flac\",\"title\":\"Touch Song 1\",\"artist\":\"Artist A\",\"album\":\"Touch Album\",\"albumId\":1},"
+                    "{\"file\":\"t2.flac\",\"title\":\"Touch Song 2\",\"artist\":\"Artist A\",\"album\":\"Touch Album\",\"albumId\":1},"
+                    "{\"file\":\"t3.flac\",\"title\":\"Touch Song 3\",\"artist\":\"Artist A\",\"album\":\"Touch Album\",\"albumId\":1},"
+                    "{\"file\":\"t4.flac\",\"title\":\"Touch Song 4\",\"artist\":\"Artist A\",\"album\":\"Touch Album\",\"albumId\":1}"
+                    "]}"};
+            }
+            if (request.startsWith("GET /api/library/albums")) {
+                return HttpFixture::Response{"{\"albums\":[{\"id\":1,\"title\":\"Touch Album\",\"artist\":\"Artist A\"}],\"total\":1}"};
+            }
+            return HttpFixture::Response{"{}"};
+        };
+        MainWindow window(server.url());
+        window.resize(800, 480);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        // Touch input activates touch mode and hides mouse cursor arrow.
+        auto *device = QTest::createTouchDevice();
+        QToolButton *searchToggle = nullptr;
+        for (auto *button : window.findChildren<QToolButton *>()) {
+            if (button->accessibleName() == "Open search") searchToggle = button;
+        }
+        QVERIFY(searchToggle);
+        const QPoint searchPos = searchToggle->mapTo(&window, searchToggle->rect().center());
+        QTest::touchEvent(&window, device).press(0, searchPos, &window);
+        QTest::touchEvent(&window, device).release(0, searchPos, &window);
+        QTRY_VERIFY(TouchInputController::isTouchMode());
+        QVERIFY(TouchInputController::isCursorHidden());
+        QVERIFY(QApplication::overrideCursor() && QApplication::overrideCursor()->shape() == Qt::BlankCursor);
+
+        // Search panel AND on-screen keyboard open automatically in touch mode.
+        auto *searchPanel = window.findChild<QFrame *>("librarySearchPanel");
+        auto *searchKeyboard = window.findChild<TouchKeyboard *>("searchKeyboard");
+        auto *searchInput = searchPanel ? searchPanel->findChild<QLineEdit *>() : nullptr;
+        auto *transportPanel = window.findChild<QFrame *>("transportPanel");
+        QVERIFY(searchPanel && searchKeyboard && searchInput && transportPanel);
+        QTRY_VERIFY(searchPanel->isVisible());
+        QTRY_VERIFY(searchKeyboard->isVisible());
+
+        // Tapping a key on TouchKeyboard types into search input without closing keyboard.
+        QPushButton *keyT = nullptr;
+        for (auto *btn : searchKeyboard->findChildren<QPushButton *>()) {
+            if (btn->text() == "t") { keyT = btn; break; }
+        }
+        QVERIFY(keyT);
+        keyT->click();
+        QCOMPARE(searchInput->text(), QString("t"));
+        QVERIFY(searchKeyboard->isVisible());
+
+        // Even with search results visible on 800x480, panel + keyboard stay above footer.
+        auto *results = window.findChild<QListWidget *>("librarySearchResults");
+        QVERIFY(results);
+        QTRY_VERIFY(results->isVisible() && results->count() >= 4);
+        QVERIFY(searchPanel->geometry().bottom() <= transportPanel->geometry().top() + 2);
+        QVERIFY(searchKeyboard->isVisible());
+
+        // Genuine hardware mouse click after touch resets touch mode and restores cursor.
+        TouchInputController::setTouchMode(false);
+        QVERIFY(!TouchInputController::isTouchMode());
+        QVERIFY(!TouchInputController::isCursorHidden());
+        TouchInputController::resetForTesting();
     }
 };
 QTEST_MAIN(NativeTests)

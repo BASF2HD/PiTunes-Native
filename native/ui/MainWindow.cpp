@@ -37,6 +37,7 @@
 #include <QUrlQuery>
 #include <QVBoxLayout>
 #include <QCloseEvent>
+#include <QScroller>
 #include <QSettings>
 #include <QShortcut>
 #include <QStyleOptionSlider>
@@ -470,8 +471,13 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
         "QListWidget#librarySearchResults::item:hover { background: rgba(255, 255, 255, 22); }"
         "QListWidget#librarySearchResults::item:selected { background: rgba(255, 255, 255, 42); color: #ffffff; }");
     m_searchResultsList->hide();
+#ifndef Q_OS_MACOS
+    QScroller::grabGesture(m_searchResultsList->viewport(), QScroller::TouchGesture);
+#endif
     searchLayout->addWidget(m_searchResultsList);
     auto *keyboard = new TouchKeyboard(m_searchPanel);
+    keyboard->setObjectName("searchKeyboard");
+    m_searchKeyboard = keyboard;
     searchLayout->addWidget(keyboard);
     keyboard->watch(search, false);
     m_searchPanel->hide();
@@ -648,16 +654,21 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     connect(m_albumStrip, &QSlider::sliderPressed, &m_snapBack, &QTimer::stop);
     connect(m_albumStrip, &QSlider::sliderReleased, this, &MainWindow::scheduleReturnToPlayback);
     watchBrowsePopup(volumeMenu);
-    connect(keyboardButton, &QPushButton::clicked, this, [=] { keyboard->openFor(search); });
+    connect(keyboardButton, &QPushButton::clicked, this, [this, keyboard, search] {
+        if (keyboard->isVisible()) keyboard->hide();
+        else keyboard->openFor(search);
+        placeOverlays();
+    });
     connect(closeSearch, &QToolButton::clicked, searchToggle, [searchToggle] { searchToggle->setChecked(false); });
-    connect(searchToggle, &QToolButton::toggled, this, [=](bool shown) {
+    connect(searchToggle, &QToolButton::toggled, this, [this, keyboard, search](bool shown) {
         m_searchPanel->setVisible(shown);
         if (shown) {
             closeMediaInfo();
             m_snapBack.stop();
+            if (TouchInputController::isTouchMode()) keyboard->openFor(search);
+            else search->setFocus();
             placeOverlays();
             m_searchPanel->raise();
-            search->setFocus();
         } else {
             ++m_drawerGeneration;
             m_searchDelay.stop();
@@ -1513,8 +1524,10 @@ void MainWindow::placeOverlays() {
     m_captionHeart->move(caption.right() + 5, caption.top() + m_captionActions->height() + 2);
     if (m_searchPanel->isVisible()) {
         m_searchPanel->setFixedWidth(qMin(575, m_flow->width() - 16));
+        const int kbReserve = (m_searchKeyboard && m_searchKeyboard->isVisible())
+            ? m_searchKeyboard->sizeHint().height() + 8 : 0;
         if (m_searchResultsList && m_searchResultsList->isVisible()) {
-            const int avail = qMax(88, m_flow->height() - footerHeight - 108);
+            const int avail = qMax(56, m_flow->height() - footerHeight - 108 - kbReserve);
             const int itemCount = m_searchResultsList->count();
             const int rowH = itemCount > 0 ? qMax(28, m_searchResultsList->sizeHintForRow(0)) : 32;
             m_searchResultsList->setFixedHeight(qMin(qMin(220, avail), itemCount * rowH + 6));
@@ -2200,13 +2213,17 @@ void MainWindow::showCollection(QString title, QString path, QString key, QStrin
         auto *dialog = new QDialog(this); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle(title); dialog->resize(500, 500);
         auto *layout = new QVBoxLayout(dialog); auto *list = new QListView(dialog); auto *model = new QStandardItemModel(list);
         list->setModel(model); list->setUniformItemSizes(true); layout->addWidget(list);
+#ifndef Q_OS_MACOS
+        QScroller::grabGesture(list->viewport(), QScroller::TouchGesture);
+#endif
         for (const auto &v : rows) {
             const auto row = v.toObject(); const auto name = row.contains("year") ? textValue(row["year"]) : row.isEmpty() ? textValue(v) : textValue(row["name"]);
             auto *item = new QStandardItem(name); item->setEditable(false); item->setSizeHint(QSize(200, 40));
             item->setData(filterPrefix == "playlist:" ? textValue(row["id"]) : name, Qt::UserRole); model->appendRow(item);
         }
         connect(dialog, &QDialog::finished, this, [this] { QTimer::singleShot(0, this, &MainWindow::scheduleReturnToPlayback); });
-        connect(list, &QListView::activated, dialog, [this, model, filterPrefix, sort, dialog](const QModelIndex &i) {
+        const auto chooseItem = [this, model, filterPrefix, sort, dialog](const QModelIndex &i) {
+            if (!i.isValid() || dialog->result() == QDialog::Accepted) return;
             const auto value = model->item(i.row())->data(Qt::UserRole).toString(); dialog->accept();
             if (filterPrefix == "playlist:") {
                 m_currentPlaylistId = value;
@@ -2220,7 +2237,9 @@ void MainWindow::showCollection(QString title, QString path, QString key, QStrin
                 } else selectBrowseTab("More");
                 browseAlbums(filter, sort);
             }
-        });
+        };
+        connect(list, &QListView::clicked, dialog, chooseItem);
+        connect(list, &QListView::activated, dialog, chooseItem);
         auto *close = new QDialogButtonBox(QDialogButtonBox::Close, dialog); layout->addWidget(close);
         connect(close, &QDialogButtonBox::rejected, dialog, &QDialog::reject); dialog->open();
     }, 30000);

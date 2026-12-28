@@ -11,6 +11,14 @@ xset s 0 0 2>/dev/null || true
 xset dpms 0 0 0 2>/dev/null || true
 xset -dpms 2>/dev/null || true
 xset s noblank 2>/dev/null || true
+cursor_pid=""
+if command -v unclutter-xfixes >/dev/null 2>&1; then
+  unclutter-xfixes --timeout 2 --jitter 4 --start-hidden --hide-on-touch >/dev/null 2>&1 &
+  cursor_pid=$!
+elif command -v unclutter >/dev/null 2>&1; then
+  unclutter -idle 2 -jitter 4 -root >/dev/null 2>&1 &
+  cursor_pid=$!
+fi
 if [[ -n "${PITUNES_SOFTWARE_RENDER:-}" ]]; then
   systemctl --user import-environment DISPLAY XAUTHORITY PITUNES_SOFTWARE_RENDER
   dbus-update-activation-environment --systemd DISPLAY XAUTHORITY PITUNES_SOFTWARE_RENDER
@@ -20,6 +28,6 @@ else
 fi
 openbox &
 wm_pid=$!
-trap 'systemctl --user stop pitunes-native.service; kill "${wm_pid}" 2>/dev/null || true' EXIT
+trap 'systemctl --user stop pitunes-native.service; kill "${cursor_pid}" "${wm_pid}" 2>/dev/null || true' EXIT
 systemctl --user start pitunes-native.service
 wait "${wm_pid}"

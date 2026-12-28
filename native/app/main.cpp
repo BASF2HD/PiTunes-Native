@@ -1,4 +1,5 @@
 #include "ui/MainWindow.h"
+#include "ui/TouchKeyboard.h"
 #ifdef PITUNES_LOCAL_BACKEND
 #include "backend/Backend.h"
 #endif
@@ -123,6 +124,13 @@ int main(int argc, char **argv) {
     parser.addOption({"window-size", "Development window dimensions, for example 800x480", "WxH"});
     parser.process(app);
     if (parser.isSet("software")) qputenv("PITUNES_SOFTWARE_RENDER", "1");
+    const bool startHiddenCursor =
+#ifdef Q_OS_LINUX
+        parser.isSet("fullscreen") && !parser.isSet("screenshot") && !parser.isSet("render-report");
+#else
+        false;
+#endif
+    PiTunes::TouchInputController::install(&app, startHiddenCursor);
     const QUrl api(parser.value("api"));
     if (!api.isValid() || !QStringList({"http", "https"}).contains(api.scheme()) || api.host().isEmpty() || !api.userInfo().isEmpty())
         parser.showHelp(2);

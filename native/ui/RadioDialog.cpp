@@ -1,6 +1,7 @@
 #include "RadioDialog.h"
 #include "PlayerIcons.h"
 #include "SmoothControls.h"
+#include "TouchKeyboard.h"
 #include "WheelList.h"
 #include "models/Domain.h"
 #include <QEvent>
@@ -234,8 +235,11 @@ RadioDialog::RadioDialog(ApiClient *api, QWidget *parent)
     m_query->setClearButtonEnabled(true);
     m_query->setMaxLength(160);
     auto *find = new QPushButton(playerIcon(PlayerIcon::Search), "Search", this);
+    auto *keyboardToggle = new QPushButton("⌨", this);
+    keyboardToggle->setAccessibleName("Open radio search keyboard");
     auto *saved = new QPushButton("Saved stations", this);
     search->addWidget(m_query, 1);
+    search->addWidget(keyboardToggle);
     search->addWidget(find);
     search->addWidget(saved);
     layout->addLayout(search);
@@ -264,7 +268,7 @@ RadioDialog::RadioDialog(ApiClient *api, QWidget *parent)
     m_play = new QPushButton(playerIcon(PlayerIcon::Play), "Play station", this);
     m_save = new QPushButton("Save station", this);
     auto *close = new QPushButton("Close", this);
-    for (auto *button : {find, saved, m_more, m_play, m_save, close}) button->setAutoDefault(false);
+    for (auto *button : {find, keyboardToggle, saved, m_more, m_play, m_save, close}) button->setAutoDefault(false);
     actions->addWidget(m_more);
     actions->addStretch();
     actions->addWidget(m_play);
@@ -272,7 +276,19 @@ RadioDialog::RadioDialog(ApiClient *api, QWidget *parent)
     actions->addWidget(close);
     layout->addLayout(actions);
 
-    const auto submit = [this] { loadStations(m_query->text().trimmed()); };
+    auto *keyboard = new TouchKeyboard(this);
+    keyboard->setObjectName("radioKeyboard");
+    layout->addWidget(keyboard);
+    keyboard->watch(m_query, false);
+    connect(keyboardToggle, &QPushButton::clicked, this, [this, keyboard] {
+        if (keyboard->isVisible()) keyboard->hide();
+        else keyboard->openFor(m_query);
+    });
+
+    const auto submit = [this, keyboard] {
+        keyboard->hide();
+        loadStations(m_query->text().trimmed());
+    };
     connect(find, &QPushButton::clicked, this, submit);
     connect(m_query, &QLineEdit::returnPressed, this, submit);
     connect(saved, &QPushButton::clicked, this, [this] { loadStations({}); });

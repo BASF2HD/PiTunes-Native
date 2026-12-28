@@ -7,7 +7,7 @@ id "${KIOSK_USER}" >/dev/null
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   xserver-xorg x11-xserver-utils xinit openbox lightdm lightdm-gtk-greeter \
-  dbus-user-session fonts-dejavu-core fonts-noto-core
+  dbus-user-session fonts-dejavu-core fonts-noto-core unclutter-xfixes
 for group in video input render; do
   getent group "${group}" >/dev/null && usermod -aG "${group}" "${KIOSK_USER}"
 done

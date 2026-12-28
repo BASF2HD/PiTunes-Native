@@ -19,6 +19,7 @@ namespace PiTunes {
 class TrackDrawer;
 class PerformanceMonitor;
 class MediaInfoPanel;
+class TouchKeyboard;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -104,6 +105,7 @@ private:
     QLineEdit *m_searchInput = nullptr;
     QLabel *m_searchMeta = nullptr;
     QListWidget *m_searchResultsList = nullptr;
+    TouchKeyboard *m_searchKeyboard = nullptr;
     PerformanceMonitor *m_monitor;
     bool m_forceReducedMotion = false;
     QSlider *m_seek, *m_volume, *m_albumStrip;
