@@ -87,6 +87,19 @@ QJsonObject albumBrowseContext(const LibraryModel &library, const QString &sourc
     return context;
 }
 
+class MenuRowButton final : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+    QSize sizeHint() const override {
+        const QSize hint = layout() ? layout()->sizeHint() : QPushButton::sizeHint();
+        return QSize(hint.width(), qMax(24, hint.height()));
+    }
+    QSize minimumSizeHint() const override {
+        const QSize hint = layout() ? layout()->minimumSize() : QPushButton::minimumSizeHint();
+        return QSize(hint.width(), qMax(24, hint.height()));
+    }
+};
+
 class BrowseButton : public QToolButton {
 public:
     using QToolButton::QToolButton;
@@ -986,6 +999,7 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         layout->setSpacing(8);
         auto *title = new QLabel(name, row);
         title->setStyleSheet("background: transparent; color: #f2f4fb; font-size: 12px; font-weight: 600;");
+        title->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
         layout->addWidget(title);
         if (showCount) {
             auto *separator = new QLabel("|", row);
@@ -994,6 +1008,7 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
             auto *count = new QLabel("—", row);
             count->setObjectName("browseMenuCount");
             count->setStyleSheet("background: transparent; color: #cbd1e0; font-size: 11px;");
+            count->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
             layout->addWidget(count);
             connect(menu, &QMenu::aboutToShow, this, [this, menu, count] { requestBrowseMenuCount(menu, count); });
             connect(menu, &QMenu::aboutToHide, this, [this] {
@@ -1025,20 +1040,21 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         wa->setIcon(playerIcon(icon));
         wa->setIconVisibleInMenu(true);
         wa->setCheckable(true);
-        auto *btn = new QPushButton(menu);
+        auto *btn = new MenuRowButton(menu);
         btn->setFlat(true);
         btn->setCursor(Qt::PointingHandCursor);
         btn->setFocusPolicy(Qt::NoFocus);
         btn->setAccessibleName(label);
         btn->setObjectName("menuOptionRow");
+        btn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
         btn->setStyleSheet(
             "QPushButton#menuOptionRow { background: transparent; border: 0; border-radius: 4px; padding: 0; }"
             "QPushButton#menuOptionRow:hover { background: rgba(206,219,248,46); }"
             "QPushButton#menuOptionRow[checkedOption=\"true\"] { background: rgba(112,128,255,44); }"
             "QPushButton#menuOptionRow[checkedOption=\"true\"]:hover { background: rgba(146,166,255,64); }");
         auto *row = new QHBoxLayout(btn);
-        row->setContentsMargins(6, 4, 8, 4);
-        row->setSpacing(7);
+        row->setContentsMargins(8, 4, 10, 4);
+        row->setSpacing(8);
         auto *iconLbl = new QLabel(btn);
         iconLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
         iconLbl->setStyleSheet("background: transparent;");
@@ -1048,6 +1064,7 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         textLbl->setTextFormat(Qt::PlainText);
         textLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
         textLbl->setStyleSheet("background: transparent; color: #f0f2fa; font-size: 12px;");
+        textLbl->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
         auto *checkLbl = new QLabel(btn);
         checkLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
         checkLbl->setStyleSheet("background: transparent;");

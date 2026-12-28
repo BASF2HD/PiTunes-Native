@@ -739,6 +739,18 @@ private slots:
         };
         auto *menu = open("Albums");
         QVERIFY(menu);
+        for (auto *rowBtn : menu->findChildren<QPushButton *>("menuOptionRow")) {
+            QVERIFY2(rowBtn->width() >= rowBtn->sizeHint().width(),
+                     qPrintable(QString("Menu option '%1' clipped: %2 < %3")
+                                    .arg(rowBtn->accessibleName()).arg(rowBtn->width()).arg(rowBtn->sizeHint().width())));
+            for (auto *lbl : rowBtn->findChildren<QLabel *>()) {
+                if (!lbl->text().isEmpty()) {
+                    QVERIFY2(lbl->width() >= lbl->sizeHint().width(),
+                             qPrintable(QString("Menu label '%1' clipped: %2 < %3")
+                                            .arg(lbl->text()).arg(lbl->width()).arg(lbl->sizeHint().width())));
+                }
+            }
+        }
         auto *count = menu->findChild<QLabel *>("browseMenuCount");
         QVERIFY(count);
         QTRY_COMPARE(count->text(), QLocale().toString(1692));
