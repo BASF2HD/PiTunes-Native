@@ -68,16 +68,18 @@ if [ -n "${CMDLINE_FILE}" ]; then
 fi
 
 if [ -n "${CONFIG_FILE}" ]; then
-  for key in disable_splash boot_delay; do
+  for key in disable_splash boot_delay initial_turbo; do
     if grep -qE "^[#[:space:]]*${key}=" "${CONFIG_FILE}"; then
       case "${key}" in
         disable_splash) sed -i -E 's|^[#[:space:]]*disable_splash=.*|disable_splash=1|' "${CONFIG_FILE}" ;;
         boot_delay) sed -i -E 's|^[#[:space:]]*boot_delay=.*|boot_delay=0|' "${CONFIG_FILE}" ;;
+        initial_turbo) sed -i -E 's|^[#[:space:]]*initial_turbo=.*|initial_turbo=30|' "${CONFIG_FILE}" ;;
       esac
     else
       case "${key}" in
         disable_splash) printf '\ndisable_splash=1\n' >>"${CONFIG_FILE}" ;;
         boot_delay) printf 'boot_delay=0\n' >>"${CONFIG_FILE}" ;;
+        initial_turbo) printf 'initial_turbo=30\n' >>"${CONFIG_FILE}" ;;
       esac
     fi
   done
@@ -92,6 +94,16 @@ fi
 if command -v systemctl >/dev/null 2>&1; then
   systemctl disable getty@tty1.service 2>/dev/null || true
   systemctl mask getty@tty1.service 2>/dev/null || true
+  for unit in \
+    ModemManager.service \
+    triggerhappy.service \
+    triggerhappy.socket \
+    raspi-config.service \
+    apt-daily.timer \
+    apt-daily-upgrade.timer \
+    man-db.timer; do
+    systemctl disable "${unit}" 2>/dev/null || true
+  done
   systemctl daemon-reload 2>/dev/null || true
 fi
 

@@ -3053,23 +3053,34 @@ private slots:
         // be ignored so Qt synthesizes mouse clicks on the tab instead of swallowing it.
         const QPoint tabInFlow = settingsTab->mapTo(flow, settingsTab->rect().center());
         QVERIFY(flow->childAt(tabInFlow) != nullptr);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        QEventPoint pt(1, QEventPoint::State::Pressed, QPointF(tabInFlow), QPointF(settingsTab->mapToGlobal(settingsTab->rect().center())));
-        QTouchEvent directTouch(QEvent::TouchBegin, device, Qt::NoModifier, {pt});
-#else
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
         QTouchEvent::TouchPoint pt(1);
         pt.setState(Qt::TouchPointPressed);
         pt.setPos(QPointF(tabInFlow));
         pt.setScreenPos(QPointF(settingsTab->mapToGlobal(settingsTab->rect().center())));
         QTouchEvent directTouch(QEvent::TouchBegin, device, Qt::NoModifier, Qt::TouchPointPressed, {pt});
-#endif
         QApplication::sendEvent(flow, &directTouch);
         QVERIFY(!directTouch.isAccepted());
+#endif
 
-        // Real touch tap on Settings tab opens the Settings dropdown menu.
+        // Real touch tap on Settings tab opens the Settings dropdown menu (proves
+        // CoverFlowWidget ignored the touch over its child tab and Qt synthesized click).
         const QPoint tabInWindow = settingsTab->mapTo(&window, settingsTab->rect().center());
         QTest::touchEvent(&window, device).press(0, tabInWindow, &window);
         QTest::touchEvent(&window, device).release(0, tabInWindow, &window);
+        QTRY_VERIFY(qobject_cast<QMenu *>(QApplication::activePopupWidget()) != nullptr);
+        QApplication::activePopupWidget()->hide();
+        QTest::qWait(20);
+
+        // Real touch tap on Albums tab also opens the Albums dropdown menu.
+        QToolButton *albumsTab = nullptr;
+        for (auto *button : window.findChildren<QToolButton *>("browseTab")) {
+            if (button->accessibleName() == "Albums") albumsTab = button;
+        }
+        QVERIFY(albumsTab && albumsTab->isVisible());
+        const QPoint albumsInWindow = albumsTab->mapTo(&window, albumsTab->rect().center());
+        QTest::touchEvent(&window, device).press(0, albumsInWindow, &window);
+        QTest::touchEvent(&window, device).release(0, albumsInWindow, &window);
         QTRY_VERIFY(qobject_cast<QMenu *>(QApplication::activePopupWidget()) != nullptr);
         QApplication::activePopupWidget()->hide();
         QTest::qWait(20);
