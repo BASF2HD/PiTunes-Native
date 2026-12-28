@@ -2932,8 +2932,197 @@ void Backend::dispatch(const QUrl &url, bool mutation, const QByteArray &body, A
         }));
         return;
     }
+    if (!mutation && !m_navUrl.isEmpty() && !m_navUser.isEmpty() && !m_navPass.isEmpty()) {
+        const auto p = url.path();
+        const QUrlQuery qArgs(url);
+        const bool isFavRead = (p == "/api/library/favourites") ||
+            (p == "/api/library/starred/tracks" && qArgs.queryItemValue("limit") != "0") ||
+            (p == "/api/library/albums" && qArgs.queryItemValue("filter").startsWith("favourite"));
+        if (isFavRead) {
+            syncNavidromeFavouritesAsync(url, std::move(callback), qArgs.queryItemValue("fresh") == "1");
+            return;
+        }
+    }
     const auto result = mutation ? mutate(url.path(), QJsonDocument::fromJson(body).object()) : query(url);
     callback(QJsonDocument(result).toJson(QJsonDocument::Compact), {});
+}
+
+void Backend::syncNavidromeFavouritesAsync(const QUrl &url, ApiClient::BytesCallback callback, bool force) {
+    const qint64 minIntervalMs = force ? 1500 : 5000;
+    if (m_navPendingFavPushCount > 0 ||
+        (!m_navFavSyncActive && m_navFavSyncClock.isValid() && m_navFavSyncClock.elapsed() < minIntervalMs)) {
+        const auto result = query(url);
+        callback(QJsonDocument(result).toJson(QJsonDocument::Compact), {});
+        return;
+    }
+    m_navFavPendingReads.append({url, std::move(callback)});
+    if (m_navFavSyncActive) return;
+    m_navFavSyncActive = true;
+
+    const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass, indexPath = m_index;
+    const auto pendingMutations = m_navPendingFavMutations;
+    auto *watcher = new QFutureWatcher<bool>(this);
+    connect(watcher, &QFutureWatcher<bool>::finished, this, [this, watcher] {
+        const bool synced = watcher->result();
+        watcher->deleteLater();
+        m_navFavSyncActive = false;
+        if (synced) m_navFavSyncClock.restart();
+        auto reads = std::move(m_navFavPendingReads);
+        m_navFavPendingReads.clear();
+        for (auto &entry : reads) {
+            const auto result = query(entry.first);
+            entry.second(QJsonDocument(result).toJson(QJsonDocument::Compact), {});
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([navUrl, navUser, navPass, indexPath, pendingMutations]() -> bool {
+        QString starErr;
+        const auto starSub = subsonicJson(navUrl, navUser, navPass, "getStarred2", {}, starErr);
+        if (!starErr.isEmpty()) return false;
+        Database db(indexPath);
+        if (!db.connection.isOpen() || !schema(db.connection)) return false;
+
+        const auto starred = starSub.value("starred2").toObject();
+        const auto collectArray = [](const QJsonValue &v) {
+            QJsonArray out;
+            if (v.isArray()) out = v.toArray();
+            else if (v.isObject()) out.append(v.toObject());
+            return out;
+        };
+
+        QHash<QString, int> navToDbAlbum;
+        QHash<QString, int> folderToDbAlbum;
+        {
+            QSqlQuery mq(db.connection);
+            if (mq.exec("SELECT nav_album_id, db_album_id FROM navidrome_album_map")) {
+                while (mq.next()) navToDbAlbum.insert(mq.value(0).toString(), mq.value(1).toInt());
+            }
+            QSqlQuery aq(db.connection);
+            if (aq.exec("SELECT id, folder FROM albums WHERE folder LIKE 'navidrome:%'")) {
+                while (aq.next()) folderToDbAlbum.insert(aq.value(1).toString(), aq.value(0).toInt());
+            }
+        }
+
+        QSet<QString> remoteFavAlbums;
+        for (const auto &av : collectArray(starred.value("album"))) {
+            const auto obj = av.toObject();
+            const auto nid = textValue(obj["id"]);
+            int dbId = navToDbAlbum.value(nid, 0);
+            if (dbId <= 0 && !nid.isEmpty()) dbId = folderToDbAlbum.value("navidrome:" + nid, 0);
+            if (dbId <= 0) {
+                const auto title = textValue(obj["name"]).isEmpty() ? textValue(obj["title"]) : textValue(obj["name"]);
+                const int year = int(numberValue(obj["year"], 0));
+                const auto norm = title.trimmed().toLower();
+                if (!norm.isEmpty() && norm != "unknown album") {
+                    dbId = folderToDbAlbum.value(QString("navidrome:grp:%1|%2").arg(norm).arg(year), 0);
+                }
+            }
+            if (dbId > 0) remoteFavAlbums.insert(QString::number(dbId));
+        }
+
+        const auto starredSongs = collectArray(starred.value("song"));
+        QSet<QString> remoteFavTracks;
+        QSet<QString> existingTrackFiles;
+        {
+            QSqlQuery tq(db.connection);
+            if (tq.exec("SELECT file FROM tracks WHERE file LIKE 'navidrome:%'")) {
+                while (tq.next()) existingTrackFiles.insert(tq.value(0).toString());
+            }
+        }
+
+        if (!db.connection.transaction()) return false;
+        QSqlQuery upsertAlbum(db.connection), findAlbum(db.connection), upsertTrack(db.connection), mapAlbum(db.connection);
+        upsertAlbum.prepare("INSERT INTO albums(folder,title,artist,year,art) VALUES(?,?,?,?,?) "
+                            "ON CONFLICT(folder) DO UPDATE SET title=excluded.title,artist=excluded.artist,year=excluded.year,art=excluded.art");
+        findAlbum.prepare("SELECT id FROM albums WHERE folder=?");
+        upsertTrack.prepare("INSERT INTO tracks(file,album_id,title,artist,track,seconds,codec) VALUES(?,?,?,?,?,?,?) "
+                            "ON CONFLICT(file) DO UPDATE SET album_id=excluded.album_id,title=excluded.title,"
+                            "artist=excluded.artist,track=excluded.track,seconds=excluded.seconds,codec=excluded.codec");
+        mapAlbum.prepare("INSERT OR IGNORE INTO navidrome_album_map(db_album_id, nav_album_id) VALUES(?,?)");
+
+        for (const auto &sv : starredSongs) {
+            const auto songObj = sv.toObject();
+            const auto sid = textValue(songObj["id"]);
+            if (sid.isEmpty()) continue;
+            const QString fileKey = "navidrome:" + sid;
+            remoteFavTracks.insert(fileKey);
+            if (existingTrackFiles.contains(fileKey)) continue;
+
+            const auto navAlbumId = textValue(songObj["albumId"]).isEmpty() ? textValue(songObj["parent"]) : textValue(songObj["albumId"]);
+            const auto title = textValue(songObj["album"]).isEmpty()
+                ? (textValue(songObj["title"]).isEmpty() ? QString("Unknown Album") : textValue(songObj["title"]))
+                : textValue(songObj["album"]);
+            const auto artist = textValue(songObj["albumArtist"]).isEmpty()
+                ? (textValue(songObj["artist"]).isEmpty() ? QString("Unknown Artist") : textValue(songObj["artist"]))
+                : textValue(songObj["albumArtist"]);
+            const int year = int(numberValue(songObj["year"], 0));
+            const auto coverId = textValue(songObj["coverArt"]).isEmpty() ? navAlbumId : textValue(songObj["coverArt"]);
+            const auto normTitle = title.trimmed().toLower();
+            const QString folderKey = (!normTitle.isEmpty() && normTitle != "unknown album")
+                ? QString("navidrome:grp:%1|%2").arg(normTitle).arg(year)
+                : ("navidrome:" + (navAlbumId.isEmpty() ? ("song:" + sid) : navAlbumId));
+
+            int dbAlbumId = navToDbAlbum.value(navAlbumId, 0);
+            if (dbAlbumId <= 0) dbAlbumId = folderToDbAlbum.value(folderKey, 0);
+            if (dbAlbumId <= 0) {
+                upsertAlbum.bindValue(0, folderKey);
+                upsertAlbum.bindValue(1, title);
+                upsertAlbum.bindValue(2, artist);
+                upsertAlbum.bindValue(3, year);
+                upsertAlbum.bindValue(4, coverId.isEmpty() ? QString() : ("navidrome:" + coverId));
+                if (upsertAlbum.exec()) {
+                    findAlbum.bindValue(0, folderKey);
+                    if (findAlbum.exec() && findAlbum.next()) dbAlbumId = findAlbum.value(0).toInt();
+                    findAlbum.finish();
+                }
+                if (dbAlbumId > 0) folderToDbAlbum.insert(folderKey, dbAlbumId);
+            }
+            if (dbAlbumId <= 0) continue;
+            if (!navAlbumId.isEmpty()) {
+                navToDbAlbum.insert(navAlbumId, dbAlbumId);
+                mapAlbum.bindValue(0, dbAlbumId);
+                mapAlbum.bindValue(1, navAlbumId);
+                mapAlbum.exec();
+            }
+
+            const QString songTitle = textValue(songObj["title"]).isEmpty() ? QString("Unknown track") : textValue(songObj["title"]);
+            const QString songArtist = textValue(songObj["artist"]).isEmpty() ? artist : textValue(songObj["artist"]);
+            const int trackNo = int(numberValue(songObj["track"], 1));
+            const int secs = int(numberValue(songObj["duration"], 0));
+            const QString codec = textValue(songObj["suffix"]).toLower();
+            upsertTrack.bindValue(0, fileKey);
+            upsertTrack.bindValue(1, dbAlbumId);
+            upsertTrack.bindValue(2, songTitle);
+            upsertTrack.bindValue(3, songArtist);
+            upsertTrack.bindValue(4, trackNo);
+            upsertTrack.bindValue(5, secs);
+            upsertTrack.bindValue(6, codec.isEmpty() ? QString("mp3") : codec);
+            if (upsertTrack.exec()) existingTrackFiles.insert(fileKey);
+        }
+
+        for (auto it = pendingMutations.constBegin(); it != pendingMutations.constEnd(); ++it) {
+            if (it.key().startsWith("track:")) {
+                const auto tid = it.key().mid(6);
+                if (it.value()) remoteFavTracks.insert(tid);
+                else remoteFavTracks.remove(tid);
+            } else if (it.key().startsWith("album:")) {
+                const auto aid = it.key().mid(6);
+                if (it.value()) remoteFavAlbums.insert(aid);
+                else remoteFavAlbums.remove(aid);
+            }
+        }
+
+        QSqlQuery delFav(db.connection), insFav(db.connection);
+        delFav.exec("DELETE FROM favourites WHERE kind='track' AND id LIKE 'navidrome:%'");
+        delFav.exec("DELETE FROM favourites WHERE kind='album' AND id IN (SELECT CAST(id AS TEXT) FROM albums WHERE folder LIKE 'navidrome:%')");
+        insFav.prepare("INSERT OR IGNORE INTO favourites(kind, id) VALUES(?, ?)");
+        for (const auto &aid : remoteFavAlbums) {
+            insFav.bindValue(0, "album"); insFav.bindValue(1, aid); insFav.exec();
+        }
+        for (const auto &tid : remoteFavTracks) {
+            insFav.bindValue(0, "track"); insFav.bindValue(1, tid); insFav.exec();
+        }
+        return db.connection.commit();
+    }));
 }
 
 QJsonObject Backend::equalizerPayload(const QString &message) const {
@@ -3141,9 +3330,9 @@ QJsonObject Backend::query(const QUrl &url) {
     }
     if (!albums || search) {
         const QString playlistJoin = playlistTracks ? " JOIN playlist_items p ON p.file=t.file" : "";
-        const QString trackSourceClause = (filterTracks || playlistTracks || favouriteTracks) ? QString() : albumSourceClause;
+        const QString trackSourceClause = (filterTracks || playlistTracks) ? QString() : albumSourceClause;
         const QString where = filterTracks ? " WHERE t.album_id=?" : playlistTracks ? " WHERE p.playlist=?" :
-            favouriteTracks ? " WHERE EXISTS(SELECT 1 FROM favourites f WHERE f.kind='track' AND f.id=t.file)" :
+            favouriteTracks ? (" WHERE EXISTS(SELECT 1 FROM favourites f WHERE f.kind='track' AND f.id=t.file)" + trackSourceClause) :
             " WHERE (t.title LIKE ? OR t.artist LIKE ?)" + trackSourceClause;
         const QString order = sort.isEmpty() && playlistTracks ? "p.rowid" :
             sort.isEmpty() && filterTracks ? "t.track,t.title,t.file" : songOrder(sort);
@@ -3156,7 +3345,7 @@ QJsonObject Backend::query(const QUrl &url) {
             else if (!favouriteTracks) { q->addBindValue(text); q->addBindValue(text); }
         }
         const bool countOnly = favouriteTracks && args.queryItemValue("limit") == "0";
-        page.addBindValue(countOnly ? 0 : filterTracks || playlistTracks || favouriteTracks ? 2000 : limit);
+        page.addBindValue(countOnly ? 0 : favouriteTracks ? 10000 : filterTracks || playlistTracks ? 2000 : limit);
         page.addBindValue(offset);
         if (!count.exec() || !count.next() || !page.exec()) return error("Could not read the standalone tracks.");
         total += count.value(0).toInt();
@@ -3254,12 +3443,23 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
         if (!m_navUrl.isEmpty() && !m_navUser.isEmpty() && !m_navPass.isEmpty()) {
             const auto navUrl = m_navUrl, navUser = m_navUser, navPass = m_navPass;
             const QString endpoint = starred ? "star" : "unstar";
+            const QString mutKey = (album.isEmpty() ? "track:" + track : "album:" + album);
+            m_navFavSyncClock.invalidate();
             if (album.isEmpty() && track.startsWith("navidrome:")) {
                 const QString songId = track.mid(10);
-                QtConcurrent::run([navUrl, navUser, navPass, endpoint, songId] {
+                m_navPendingFavMutations.insert(mutKey, starred);
+                ++m_navPendingFavPushCount;
+                auto *pushWatcher = new QFutureWatcher<void>(this);
+                connect(pushWatcher, &QFutureWatcher<void>::finished, this, [this, pushWatcher, mutKey, starred] {
+                    pushWatcher->deleteLater();
+                    m_navPendingFavPushCount = qMax(0, m_navPendingFavPushCount - 1);
+                    if (m_navPendingFavMutations.value(mutKey) == starred) m_navPendingFavMutations.remove(mutKey);
+                    m_navFavSyncClock.invalidate();
+                });
+                pushWatcher->setFuture(QtConcurrent::run([navUrl, navUser, navPass, endpoint, songId] {
                     QString err;
                     subsonicJson(navUrl, navUser, navPass, endpoint, {{"id", songId}}, err);
-                });
+                }));
             } else if (!album.isEmpty()) {
                 QStringList navAlbumIds;
                 QSqlQuery mq(db.connection);
@@ -3269,12 +3469,21 @@ QJsonObject Backend::mutate(const QString &path, const QJsonObject &body) {
                     while (mq.next()) navAlbumIds.append(mq.value(0).toString());
                 }
                 if (!navAlbumIds.isEmpty()) {
-                    QtConcurrent::run([navUrl, navUser, navPass, endpoint, navAlbumIds] {
+                    m_navPendingFavMutations.insert(mutKey, starred);
+                    ++m_navPendingFavPushCount;
+                    auto *pushWatcher = new QFutureWatcher<void>(this);
+                    connect(pushWatcher, &QFutureWatcher<void>::finished, this, [this, pushWatcher, mutKey, starred] {
+                        pushWatcher->deleteLater();
+                        m_navPendingFavPushCount = qMax(0, m_navPendingFavPushCount - 1);
+                        if (m_navPendingFavMutations.value(mutKey) == starred) m_navPendingFavMutations.remove(mutKey);
+                        m_navFavSyncClock.invalidate();
+                    });
+                    pushWatcher->setFuture(QtConcurrent::run([navUrl, navUser, navPass, endpoint, navAlbumIds] {
                         for (const auto &nid : navAlbumIds) {
                             QString err;
                             subsonicJson(navUrl, navUser, navPass, endpoint, {{"albumId", nid}}, err);
                         }
-                    });
+                    }));
                 }
             }
         }

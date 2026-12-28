@@ -3,8 +3,11 @@
 #include "audio/Equalizer.h"
 #include "backend/CloudSources.h"
 #include "networking/ApiClient.h"
+#include <QHash>
 #include <QJsonArray>
+#include <QPair>
 #include <QSet>
+#include <QVector>
 #include <QThreadPool>
 #include <QTimer>
 #include <QElapsedTimer>
@@ -49,6 +52,11 @@ private:
     bool m_navConnected = false;
     bool m_navSyncing = false;
     qint64 m_navLastSync = 0;
+    QElapsedTimer m_navFavSyncClock;
+    bool m_navFavSyncActive = false;
+    QVector<QPair<QUrl, ApiClient::BytesCallback>> m_navFavPendingReads;
+    QHash<QString, bool> m_navPendingFavMutations;
+    int m_navPendingFavPushCount = 0;
     bool m_scanning = false;
     QTimer m_finishPlayback;
 #ifdef Q_OS_MACOS
@@ -71,6 +79,7 @@ private:
     void saveNavidromeConfig();
     QJsonObject navidromeStatus() const;
     void startNavidromeSync();
+    void syncNavidromeFavouritesAsync(const QUrl &url, ApiClient::BytesCallback callback, bool force);
     void dispatch(const QUrl &url, bool mutation, const QByteArray &body, ApiClient::BytesCallback callback);
     QJsonObject query(const QUrl &url);
     QJsonObject mutate(const QString &path, const QJsonObject &body);
