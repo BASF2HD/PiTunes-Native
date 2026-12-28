@@ -287,22 +287,25 @@ def list_all_tracks(offset=0, limit=10000, sort="", source=None):
     return {"tracks": tracks, "total": int(total), "offset": int(offset), "limit": int(limit)}
 
 
-def list_starred_tracks(file_paths, *, count_only=False):
+def list_starred_tracks(file_paths, *, count_only=False, source=None):
     init_db()
     if not file_paths:
         return {"total": 0} if count_only else {"tracks": []}
     conn = get_connection()
+    src = _active_source_filter(source)
+    src_clause = " AND a.source = ?" if src else ""
     paths = list(dict.fromkeys(file_paths))
     rows = []
     total = 0
     for start in range(0, len(paths), 500):
         chunk = paths[start:start + 500]
         placeholders = ",".join("?" for _ in chunk)
+        params = [*chunk, src] if src else chunk
         if count_only:
             total += conn.execute(
                 f"""SELECT COUNT(*) FROM tracks t JOIN albums a ON a.id = t.album_id
-                    WHERE t.file_path IN ({placeholders})""",
-                chunk,
+                    WHERE t.file_path IN ({placeholders}){src_clause}""",
+                params,
             ).fetchone()[0]
             continue
         rows.extend(conn.execute(
@@ -314,9 +317,9 @@ def list_starred_tracks(file_paths, *, count_only=False):
             JOIN albums a ON a.id = t.album_id
             LEFT JOIN artists ar ON ar.id = a.artist_id
             LEFT JOIN artists aa ON aa.id = a.album_artist_id
-            WHERE t.file_path IN ({placeholders})
+            WHERE t.file_path IN ({placeholders}){src_clause}
             """,
-            chunk,
+            params,
         ).fetchall())
     if count_only:
         return {"total": total}

@@ -1375,19 +1375,23 @@ void MainWindow::selectBrowseTab(const QString &name) {
 }
 void MainWindow::browseAlbums(const QString &filter, const QString &sort) {
     closeTrackDrawer();
-    if (!m_demo) m_library->reload(filter, sort);
+    if (!m_demo) {
+        if (filter == "favourite") refreshFavourites();
+        m_library->reload(filter, sort);
+    }
 }
 void MainWindow::browseSongs() {
     closeTrackDrawer();
     if (m_demo) return;
+    if (m_songScope == "favourite") refreshFavourites();
     if (m_songGroupByAlbum) {
         if (m_songScope == "favourite") {
-            m_library->reloadTracks("/api/library/starred/tracks", m_songSort, true);
+            m_library->reloadTracks("/api/library/starred/tracks?fresh=1", m_songSort, true);
         } else {
             browseAlbums({}, m_songSort.isEmpty() ? m_albumSort : m_songSort);
         }
     } else {
-        m_library->reloadTracks(m_songScope == "favourite" ? "/api/library/starred/tracks" : "/api/library/tracks", m_songSort, false);
+        m_library->reloadTracks(m_songScope == "favourite" ? "/api/library/starred/tracks?fresh=1" : "/api/library/tracks", m_songSort, false);
     }
 }
 void MainWindow::browseArtistShelf() {
@@ -1977,7 +1981,14 @@ void MainWindow::toggleFavourite(const QString &id, bool album) {
     m_api->post("/api/library/favourites", {{album ? "albumId" : "trackId", id}, {"starred", starred}},
         [this, key, id, album, starred](QJsonObject, QString error) {
             m_pendingFavourites.remove(key);
-            if (error.isEmpty()) return;
+            if (error.isEmpty()) {
+                if (!album && m_activeBrowse == "Songs" && m_songScope == "favourite") {
+                    browseSongs();
+                } else if (album && m_activeBrowse == "Albums" && m_albumScope == "favourite") {
+                    browseAlbums(m_albumScope, m_albumSort);
+                }
+                return;
+            }
             auto &favourites = album ? m_albumFavourites : m_trackFavourites;
             if (starred) favourites.remove(id);
             else favourites.insert(id);

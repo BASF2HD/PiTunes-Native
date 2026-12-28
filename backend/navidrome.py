@@ -34,6 +34,7 @@ class NavidromeError(Exception):
 
 _state_lock = threading.Lock()
 _sync_lock = threading.Lock()
+_fav_sync_lock = threading.Lock()
 _runtime_state: dict[str, Any] = {
     "connected": False,
     "syncing": False,
@@ -43,6 +44,12 @@ _runtime_state: dict[str, Any] = {
 }
 _sync_generation = 0
 _db_album_to_nav_ids: dict[str, list[str]] = {}
+_last_fav_sync_at = 0.0
+_FAV_SYNC_TTL_SEC = 5.0
+_pending_track_favs: dict[str, bool] = {}
+_pending_album_favs: dict[str, bool] = {}
+_pending_push_threads: set[threading.Thread] = set()
+_ALBUM_ID_MAP_KEY = "navidrome_album_id_map"
 
 
 def config_path() -> Path:
@@ -484,6 +491,7 @@ def _sync_worker(generation: int) -> None:
                 "INSERT OR REPLACE INTO app_settings(key, value, updated_at) VALUES ('library_revision', ?, ?)",
                 (str(now), now),
             )
+            _save_album_id_map(conn, new_db_to_nav_ids, now)
             conn.commit()
 
             with _state_lock:
@@ -663,9 +671,12 @@ def disconnect_server() -> dict[str, Any]:
             "INSERT OR REPLACE INTO app_settings(key, value, updated_at) VALUES ('library_revision', ?, ?)",
             (str(now), now),
         )
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (_ALBUM_ID_MAP_KEY,))
         conn.commit()
         with _state_lock:
             _db_album_to_nav_ids.clear()
+            _pending_track_favs.clear()
+            _pending_album_favs.clear()
         try:
             lib_userdata.sync_navidrome_userdata(set(), set(), nav_ids, [], [])
         except Exception:
@@ -707,27 +718,357 @@ def get_status() -> dict[str, Any]:
     }
 
 
+def _save_album_id_map(conn, mapping: dict[str, list[str]], now: int | None = None) -> None:
+    ts = int(now if now is not None else time.time())
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings(key, value, updated_at) VALUES (?, ?, ?)",
+            (_ALBUM_ID_MAP_KEY, json.dumps(mapping, separators=(",", ":")), ts),
+        )
+    except Exception:
+        pass
+
+
+def _load_album_id_map(conn=None) -> dict[str, list[str]]:
+    with _state_lock:
+        if _db_album_to_nav_ids:
+            return {k: list(v) for k, v in _db_album_to_nav_ids.items()}
+    try:
+        init_db()
+        db = conn or get_connection()
+        row = db.execute("SELECT value FROM app_settings WHERE key = ?", (_ALBUM_ID_MAP_KEY,)).fetchone()
+        if row and row["value"]:
+            parsed = json.loads(row["value"])
+            if isinstance(parsed, dict):
+                cleaned = {
+                    str(k): [str(x) for x in v if str(x).strip()]
+                    for k, v in parsed.items()
+                    if isinstance(v, list)
+                }
+                with _state_lock:
+                    if not _db_album_to_nav_ids:
+                        _db_album_to_nav_ids.update(cleaned)
+                return cleaned
+    except Exception:
+        pass
+    return {}
+
+
+def _resolve_nav_album_ids(album_id: str, cfg: dict[str, Any]) -> list[str]:
+    db_id = str(album_id or "").strip()
+    if not db_id:
+        return []
+    mapping = _load_album_id_map()
+    nav_ids = list(mapping.get(db_id) or [])
+    if nav_ids:
+        return nav_ids
+    try:
+        init_db()
+        conn = get_connection()
+        row = conn.execute(
+            "SELECT remote_id FROM albums WHERE id = ? AND source = 'navidrome'",
+            (int(db_id) if db_id.isdigit() else db_id,),
+        ).fetchone()
+        if not row:
+            return []
+        remote_id = str(row["remote_id"] or "").strip()
+        if remote_id and not remote_id.startswith("grp:"):
+            return [remote_id]
+        tr = conn.execute(
+            "SELECT file_path FROM tracks WHERE album_id = ? AND source = 'navidrome' LIMIT 1",
+            (int(db_id) if db_id.isdigit() else db_id,),
+        ).fetchone()
+        if tr and str(tr["file_path"]).startswith("navidrome:"):
+            song_id = str(tr["file_path"])[len("navidrome:"):].strip()
+            if song_id:
+                sub = subsonic_request(cfg["url"], cfg["username"], cfg["password"], "getSong", {"id": song_id}, timeout=8)
+                aid = str((sub.get("song") or {}).get("albumId") or "").strip()
+                if aid:
+                    return [aid]
+    except Exception:
+        pass
+    return []
+
+
+def _wait_for_pending_pushes(timeout: float = 4.0) -> None:
+    deadline = time.monotonic() + max(0.1, timeout)
+    while True:
+        with _state_lock:
+            threads = [t for t in _pending_push_threads if t.is_alive()]
+        if not threads:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        threads[0].join(timeout=min(0.25, remaining))
+
+
+def _ensure_starred_songs_in_db(conn, songs: list[dict[str, Any]], now: int) -> None:
+    if not songs:
+        return
+    uris = [f"navidrome:{str(s.get('id') or '').strip()}" for s in songs if str(s.get("id") or "").strip()]
+    if not uris:
+        return
+    existing: set[str] = set()
+    for start in range(0, len(uris), 500):
+        chunk = uris[start:start + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        for row in conn.execute(
+            f"SELECT file_path FROM tracks WHERE file_path IN ({placeholders})",
+            chunk,
+        ).fetchall():
+            existing.add(str(row["file_path"]))
+    missing = [s for s in songs if str(s.get("id") or "").strip() and f"navidrome:{str(s.get('id') or '').strip()}" not in existing]
+    if not missing:
+        return
+    db_map = _load_album_id_map(conn)
+    nav_to_db: dict[str, int] = {}
+    for db_aid, nids in db_map.items():
+        if str(db_aid).isdigit():
+            for nid in nids:
+                nav_to_db[str(nid)] = int(db_aid)
+    changed = False
+    for song in missing:
+        nav_song_id = str(song.get("id") or "").strip()
+        if not nav_song_id:
+            continue
+        nav_album_id = str(song.get("albumId") or song.get("parent") or "").strip()
+        title = str(song.get("album") or song.get("title") or "Unknown Album").strip()
+        artist = str(song.get("albumArtist") or song.get("artist") or "Unknown Artist").strip()
+        year_val = song.get("year")
+        try:
+            year = int(year_val) if year_val not in (None, "", 0, "0") else None
+        except (TypeError, ValueError):
+            year = None
+        genre = str(song.get("genre") or "").strip()
+        cover_art = str(song.get("coverArt") or nav_album_id).strip()
+        art_path = f"navidrome:{cover_art}" if cover_art else ""
+        norm_title = title.casefold().strip()
+        remote_key = f"grp:{norm_title}|{year or 0}" if (norm_title and norm_title != "unknown album") else (nav_album_id or f"song:{nav_song_id}")
+        db_album_id = nav_to_db.get(nav_album_id)
+        if not db_album_id:
+            row = conn.execute(
+                "SELECT id FROM albums WHERE source = 'navidrome' AND remote_id = ?",
+                (remote_key,),
+            ).fetchone()
+            if row:
+                db_album_id = int(row["id"])
+            else:
+                artist_id = _get_or_create_artist(conn, artist)
+                cur = conn.execute(
+                    """
+                    INSERT INTO albums(
+                        title, artist_id, album_artist_id, year, genre, rating,
+                        track_count, duration_sec, art_path, art_mtime, updated_at, source, remote_id
+                    ) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?, 'navidrome', ?)
+                    """,
+                    (title, artist_id, artist_id, year, genre, float(song.get("duration") or 0), art_path, now, now, remote_key),
+                )
+                db_album_id = int(cur.lastrowid)
+            if nav_album_id:
+                nav_to_db[nav_album_id] = db_album_id
+
+        file_uri = f"navidrome:{nav_song_id}"
+        track_title = str(song.get("title") or "Unknown Track").strip()
+        track_artist = str(song.get("artist") or artist).strip()
+        try:
+            track_no = int(song.get("track")) if song.get("track") is not None else 1
+        except (TypeError, ValueError):
+            track_no = 1
+        try:
+            disc_no = int(song.get("discNumber")) if song.get("discNumber") is not None else 1
+        except (TypeError, ValueError):
+            disc_no = 1
+        try:
+            duration = float(song.get("duration") or 0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        try:
+            file_size = int(song.get("size") or 0)
+        except (TypeError, ValueError):
+            file_size = 0
+        conn.execute(
+            """
+            INSERT INTO tracks(
+                album_id, file_path, title, artist, composer, track_number, disc_number,
+                duration_sec, rating, mtime, file_size, source, remote_id
+            ) VALUES (?, ?, ?, ?, '', ?, ?, ?, 0, ?, ?, 'navidrome', ?)
+            ON CONFLICT(file_path) DO UPDATE SET
+                album_id = excluded.album_id,
+                title = excluded.title,
+                artist = excluded.artist,
+                track_number = excluded.track_number,
+                disc_number = excluded.disc_number,
+                duration_sec = excluded.duration_sec,
+                mtime = excluded.mtime,
+                file_size = excluded.file_size,
+                source = 'navidrome',
+                remote_id = excluded.remote_id
+            """,
+            (db_album_id, file_uri, track_title, track_artist, track_no, disc_no, duration, now, file_size, nav_song_id),
+        )
+        changed = True
+    if changed:
+        conn.commit()
+
+
+def sync_favourites(force: bool = False) -> bool:
+    """Pull live starred tracks/albums from Navidrome via getStarred2 without waiting for a full library sync."""
+    global _last_fav_sync_at
+    cfg = load_config()
+    if not cfg["url"] or not cfg["username"] or not cfg["password"]:
+        return False
+    requested_at = time.monotonic()
+    min_interval = 1.5 if force else _FAV_SYNC_TTL_SEC
+    if _last_fav_sync_at and (requested_at - _last_fav_sync_at) < min_interval:
+        return False
+    _wait_for_pending_pushes(timeout=3.0)
+    if not _fav_sync_lock.acquire(timeout=4.5):
+        return False
+    try:
+        now_mono = time.monotonic()
+        if _last_fav_sync_at >= requested_at:
+            return True
+        if _last_fav_sync_at and (now_mono - _last_fav_sync_at) < min_interval:
+            return False
+        try:
+            star_sub = subsonic_request(cfg["url"], cfg["username"], cfg["password"], "getStarred2", timeout=4)
+        except Exception:
+            return False
+        starred = star_sub.get("starred2") or {}
+        s_albums = starred.get("album") or []
+        if isinstance(s_albums, dict):
+            s_albums = [s_albums]
+        s_songs = starred.get("song") or []
+        if isinstance(s_songs, dict):
+            s_songs = [s_songs]
+
+        init_db()
+        conn = get_connection()
+        now_ts = int(time.time())
+        db_map = _load_album_id_map(conn)
+        nav_album_to_db_id: dict[str, str] = {}
+        for db_aid, nids in db_map.items():
+            for nid in nids:
+                nav_album_to_db_id[str(nid)] = str(db_aid)
+        remote_to_db: dict[str, str] = {}
+        all_nav_db_album_ids: set[str] = set()
+        for row in conn.execute("SELECT id, remote_id FROM albums WHERE source = 'navidrome'").fetchall():
+            db_aid = str(row["id"])
+            all_nav_db_album_ids.add(db_aid)
+            if row["remote_id"]:
+                remote_to_db[str(row["remote_id"])] = db_aid
+
+        fav_albums: set[str] = set()
+        for item in s_albums:
+            nid = str(item.get("id") or "").strip()
+            db_aid = nav_album_to_db_id.get(nid)
+            if not db_aid and nid:
+                db_aid = remote_to_db.get(nid)
+            if not db_aid:
+                title = str(item.get("name") or item.get("title") or "").strip().casefold()
+                year_val = item.get("year")
+                try:
+                    year = int(year_val) if year_val not in (None, "", 0, "0") else 0
+                except (TypeError, ValueError):
+                    year = 0
+                if title and title != "unknown album":
+                    db_aid = remote_to_db.get(f"grp:{title}|{year}")
+            if db_aid:
+                fav_albums.add(db_aid)
+
+        fav_tracks: set[str] = set()
+        for item in s_songs:
+            sid = str(item.get("id") or "").strip()
+            if sid:
+                fav_tracks.add(f"navidrome:{sid}")
+
+        try:
+            _ensure_starred_songs_in_db(conn, s_songs, now_ts)
+        except Exception:
+            pass
+
+        with _state_lock:
+            for tid, want in _pending_track_favs.items():
+                if want:
+                    fav_tracks.add(tid)
+                else:
+                    fav_tracks.discard(tid)
+            for aid, want in _pending_album_favs.items():
+                if want:
+                    fav_albums.add(aid)
+                else:
+                    fav_albums.discard(aid)
+
+        try:
+            lib_userdata.sync_navidrome_favourites(
+                fav_albums=fav_albums,
+                fav_tracks=fav_tracks,
+                nav_album_ids=all_nav_db_album_ids,
+            )
+            _last_fav_sync_at = time.monotonic()
+            return True
+        except Exception:
+            return False
+    finally:
+        _fav_sync_lock.release()
+
+
 def _run_bg(fn) -> None:
-    threading.Thread(target=fn, daemon=True, name="pitunes-navidrome-push").start()
+    t: threading.Thread
+
+    def wrapped() -> None:
+        try:
+            fn()
+        finally:
+            with _state_lock:
+                _pending_push_threads.discard(t)
+
+    t = threading.Thread(target=wrapped, daemon=True, name="pitunes-navidrome-push")
+    with _state_lock:
+        _pending_push_threads.add(t)
+    t.start()
 
 
 def push_favourite(album_id: str = "", track_id: str = "", starred: bool = True) -> None:
+    global _last_fav_sync_at
     cfg = load_config()
     if not cfg["url"] or not cfg["username"] or not cfg["password"]:
         return
     endpoint = "star" if starred else "unstar"
+    _last_fav_sync_at = 0.0
     if track_id and str(track_id).startswith("navidrome:"):
-        song_id = str(track_id)[len("navidrome:"):].strip()
+        full_tid = str(track_id).strip()
+        song_id = full_tid[len("navidrome:"):].strip()
         if song_id:
-            _run_bg(lambda: _safe_push(cfg, endpoint, {"id": song_id}))
+            with _state_lock:
+                _pending_track_favs[full_tid] = bool(starred)
+
+            def _push_track() -> None:
+                try:
+                    _safe_push(cfg, endpoint, {"id": song_id})
+                finally:
+                    with _state_lock:
+                        if _pending_track_favs.get(full_tid) == bool(starred):
+                            _pending_track_favs.pop(full_tid, None)
+
+            _run_bg(_push_track)
     elif album_id:
+        aid = str(album_id).strip()
         with _state_lock:
-            nav_ids = list(_db_album_to_nav_ids.get(str(album_id), []))
-        if nav_ids:
-            def _push_albums():
+            _pending_album_favs[aid] = bool(starred)
+
+        def _push_albums() -> None:
+            try:
+                nav_ids = _resolve_nav_album_ids(aid, cfg)
                 for nid in nav_ids:
                     _safe_push(cfg, endpoint, {"albumId": nid})
-            _run_bg(_push_albums)
+            finally:
+                with _state_lock:
+                    if _pending_album_favs.get(aid) == bool(starred):
+                        _pending_album_favs.pop(aid, None)
+
+        _run_bg(_push_albums)
 
 
 def push_playlist_track(playlist_id: str, track_id: str) -> None:

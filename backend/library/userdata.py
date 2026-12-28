@@ -399,6 +399,33 @@ def remove_radio_station(station_id: str) -> bool:
     return bool(_with_store(mutate))
 
 
+def sync_navidrome_favourites(
+    fav_albums: set[str],
+    fav_tracks: set[str],
+    nav_album_ids: set[str],
+) -> None:
+    """Replace only Navidrome-sourced favourites while preserving local favourites, playlists, and radio."""
+
+    def mutate(store):
+        existing_tracks = [
+            str(v) for v in (store.get("favouriteTracks") or []) if not str(v).startswith("navidrome:")
+        ]
+        for tid in sorted(fav_tracks):
+            if tid not in existing_tracks:
+                existing_tracks.append(tid)
+        store["favouriteTracks"] = existing_tracks
+
+        existing_albums = [
+            str(v) for v in (store.get("favouriteAlbums") or []) if str(v) not in nav_album_ids
+        ]
+        for aid in sorted(fav_albums):
+            if aid not in existing_albums:
+                existing_albums.append(aid)
+        store["favouriteAlbums"] = existing_albums
+
+    _with_store(mutate)
+
+
 def sync_navidrome_userdata(
     fav_albums: set[str],
     fav_tracks: set[str],

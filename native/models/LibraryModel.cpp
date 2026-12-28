@@ -126,7 +126,9 @@ void LibraryModel::loadNext() {
         query.addQueryItem("q", m_search);
     }
     const auto path = searching ? QString("/api/search") : m_path;
-    const auto url = query.isEmpty() ? path : path + "?" + query.toString(QUrl::FullyEncoded).replace('+', "%2B");
+    const auto url = query.isEmpty()
+        ? path
+        : path + (path.contains('?') ? "&" : "?") + query.toString(QUrl::FullyEncoded).replace('+', "%2B");
     QPointer<LibraryModel> guard(this);
     m_api->get(url, [this, guard, generation, searching, paged](QJsonObject result, QString message) {
         if (!guard || generation != m_generation) return;

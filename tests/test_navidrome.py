@@ -301,6 +301,75 @@ class NavidromeBackendTest(unittest.TestCase):
         self.assertEqual({p["name"] for p in self.userdata.list_playlists()}, {"Local Mix"})
         self.assertFalse(any(s["id"] == "navidrome:rad-1" for s in self.userdata.list_radio_stations("all")))
 
+    def test_sync_favourites_pulls_live_starred_tracks_and_upserts_missing_tracks(self):
+        local_id = self._seed_local_album()
+        self.userdata.set_favourite_track("Local Band/Local Record/01.flac", True)
+        self.navidrome.save_config({
+            "url": "http://127.0.0.1:4533",
+            "username": "alice",
+            "password": "secret",
+            "source_mode": "all",
+        })
+
+        def fake_subsonic(base_url, username, password, endpoint, extra=None, timeout=15):
+            if endpoint == "getStarred2":
+                return {
+                    "status": "ok",
+                    "starred2": {
+                        "album": [],
+                        "song": [
+                            {
+                                "id": "en-kaadhal-thee",
+                                "title": "En Kaadhal Thee",
+                                "artist": "S.P.Balasubramaniam",
+                                "album": "Irandaam Ulagam",
+                                "albumId": "alb-irandaam",
+                                "year": 2013,
+                                "track": 5,
+                                "duration": 303,
+                                "coverArt": "al-irandaam",
+                            }
+                        ],
+                    },
+                }
+            raise AssertionError(f"Unexpected endpoint {endpoint}")
+
+        with mock.patch.object(self.navidrome, "subsonic_request", side_effect=fake_subsonic):
+            synced = self.navidrome.sync_favourites(force=True)
+
+        self.assertTrue(synced)
+        favs = self.userdata.favourite_tracks()
+        self.assertIn("Local Band/Local Record/01.flac", favs)
+        self.assertIn("navidrome:en-kaadhal-thee", favs)
+        starred = self.queries.list_starred_tracks(sorted(favs))["tracks"]
+        titles = {t["title"] for t in starred}
+        self.assertIn("En Kaadhal Thee", titles)
+        self.assertEqual(len(starred), 2)
+
+    def test_album_favourite_push_survives_memory_restart(self):
+        self.navidrome.save_config({
+            "url": "http://127.0.0.1:4533",
+            "username": "alice",
+            "password": "secret",
+            "source_mode": "navidrome",
+        })
+        conn = self.db.get_connection()
+        self.navidrome._save_album_id_map(conn, {"77": ["nav-a1", "nav-a2"]}, 1700000000)
+        conn.commit()
+        self.navidrome._db_album_to_nav_ids.clear()
+
+        pushed = []
+
+        def fake_subsonic(base_url, username, password, endpoint, extra=None, timeout=15):
+            pushed.append((endpoint, dict(extra or {})))
+            return {"status": "ok"}
+
+        with mock.patch.object(self.navidrome, "subsonic_request", side_effect=fake_subsonic):
+            self.navidrome.push_favourite(album_id="77", starred=True)
+            self.navidrome._wait_for_pending_pushes(timeout=3.0)
+
+        self.assertEqual(pushed, [("star", {"albumId": "nav-a1"}), ("star", {"albumId": "nav-a2"})])
+
     def test_mpd_add_uri_resolves_navidrome_tracks_to_loopback_proxy(self):
         import playback
 
