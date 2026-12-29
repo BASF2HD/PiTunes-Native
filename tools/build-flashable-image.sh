@@ -290,16 +290,27 @@ chroot "${WORK_DIR}/root" /bin/bash -lc \
 
 echo "Validating image appliance wiring..."
 for unit in \
-  NetworkManager.service ssh.service userconfig.service bluetooth.service \
-  bluealsa.service pitunes-bt-agent.service pitunes-bluealsa-aplay.service \
-  pitunes-bluetooth-discoverable.service avahi-daemon.service \
-  shairport-sync.service nginx.service pitunes-api.service \
+  NetworkManager.service ssh.service userconfig.service \
+  nginx.service pitunes-api.service \
   pitunes-firstboot.service pitunes-hotspot.service; do
   chroot "${WORK_DIR}/root" systemctl is-enabled --quiet "${unit}"
 done
+deferred_units=(
+  bluetooth.service bluealsa.service pitunes-bt-agent.service
+  pitunes-bluealsa-aplay.service pitunes-bluetooth-discoverable.service
+  avahi-daemon.service shairport-sync.service
+)
 if [ "${ENABLE_KIOSK}" = "1" ]; then
   chroot "${WORK_DIR}/root" systemctl is-enabled --quiet lightdm.service
+  chroot "${WORK_DIR}/root" systemctl is-enabled --quiet pitunes-late-services.timer
   [ "$(chroot "${WORK_DIR}/root" systemctl get-default)" = "graphical.target" ]
+  for unit in "${deferred_units[@]}"; do
+    chroot "${WORK_DIR}/root" systemctl cat "${unit}" >/dev/null
+  done
+else
+  for unit in "${deferred_units[@]}"; do
+    chroot "${WORK_DIR}/root" systemctl is-enabled --quiet "${unit}"
+  done
 fi
 [ -s "${BOOT_BIND_TARGET}/userconf.txt" ]
 [ -s "${WORK_DIR}/root/etc/ssh/sshd_config.d/20-pitunes.conf" ]
