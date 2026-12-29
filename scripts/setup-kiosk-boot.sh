@@ -99,11 +99,32 @@ if command -v systemctl >/dev/null 2>&1; then
     triggerhappy.service \
     triggerhappy.socket \
     raspi-config.service \
+    console-setup.service \
+    keyboard-setup.service \
+    rpi-eeprom-update.service \
+    glamor-test.service \
+    systemd-networkd-wait-online.service \
+    systemd-time-wait-sync.service \
     apt-daily.timer \
     apt-daily-upgrade.timer \
     man-db.timer; do
     systemctl disable "${unit}" 2>/dev/null || true
   done
+  systemctl mask NetworkManager-wait-online.service systemd-networkd-wait-online.service 2>/dev/null || true
+  cat >/etc/systemd/system/pitunes-cpufreq.service <<'EOF'
+[Unit]
+Description=Tune CPU frequency governor for fast boot and smooth 60 FPS CoverFlow
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'if [ -w /sys/devices/system/cpu/cpufreq/ondemand/up_threshold ]; then echo 25 > /sys/devices/system/cpu/cpufreq/ondemand/up_threshold; fi; if [ -w /sys/devices/system/cpu/cpufreq/ondemand/sampling_down_factor ]; then echo 10 > /sys/devices/system/cpu/cpufreq/ondemand/sampling_down_factor; fi'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl enable pitunes-cpufreq.service 2>/dev/null || true
   systemctl daemon-reload 2>/dev/null || true
 fi
 

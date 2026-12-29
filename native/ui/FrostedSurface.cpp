@@ -99,12 +99,12 @@ FrostedMenu::FrostedMenu(CoverFlowWidget *stage, QWidget *parent) : QMenu(parent
     setAttribute(Qt::WA_TranslucentBackground);
     setAutoFillBackground(false);
     setStyleSheet(
-        "QMenu { background: transparent; color: #f0f2fa; border: 0; padding: 4px; font-size: 12px; icon-size: 15px; }"
-        "QMenu::item { padding: 4px 14px 4px 8px; border-radius: 4px; font-size: 12px; }"
+        "QMenu { background: transparent; color: #f0f2fa; border: 0; padding: 6px; font-size: 13px; icon-size: 16px; }"
+        "QMenu::item { padding: 8px 16px 8px 10px; border-radius: 5px; font-size: 13px; min-height: 20px; }"
         "QMenu::icon { padding-left: 6px; }"
         "QMenu::indicator { padding-left: 6px; }"
         "QMenu::item:selected { background: rgba(206,219,248,46); }"
-        "QMenu::separator { height: 1px; margin: 3px 8px; background: rgba(240,245,255,30); }");
+        "QMenu::separator { height: 1px; margin: 5px 8px; background: rgba(240,245,255,30); }");
     m_refresh.setSingleShot(true);
     connect(&m_refresh, &QTimer::timeout, this, [this] {
         if (!isVisible() || !m_stage) return;

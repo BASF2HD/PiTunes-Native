@@ -93,11 +93,11 @@ public:
     using QPushButton::QPushButton;
     QSize sizeHint() const override {
         const QSize hint = layout() ? layout()->sizeHint() : QPushButton::sizeHint();
-        return QSize(hint.width(), qMax(24, hint.height()));
+        return QSize(hint.width(), qMax(34, hint.height()));
     }
     QSize minimumSizeHint() const override {
         const QSize hint = layout() ? layout()->minimumSize() : QPushButton::minimumSizeHint();
-        return QSize(hint.width(), qMax(24, hint.height()));
+        return QSize(hint.width(), qMax(34, hint.height()));
     }
 };
 
@@ -299,7 +299,8 @@ private:
 };
 }
 
-MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispatch local) : m_demo(demo) {
+MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispatch local, bool startFullView)
+    : m_demo(demo), m_kioskFullscreen(startFullView) {
     m_forceReducedMotion = reduced;
     setWindowTitle("PiTunes Native"); setWindowIcon(QIcon(":/brand/icon.png")); resize(1100, 720);
     m_api = new ApiClient(std::move(api), this);
@@ -315,7 +316,7 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     m_flow = new CoverFlowWidget(m_library, m_artwork, this);
     m_flow->setAnimationMode(mode);
     m_flow->setFrameRate(preferences.value("native/animationFrameRate", 0).toInt());
-    m_monitor = new PerformanceMonitor(m_flow, this);
+    m_monitor = new PerformanceMonitor(m_flow, m_flow);
     m_flow->installEventFilter(this);
     const CaptionFontSizes defaults;
     const int savedTitle = preferences.value("native/captionTitleSize", defaults.title).toInt();
@@ -610,11 +611,49 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
 
     auto *navigation = centredRow(440, 2);
     buildBrowseMenus(navigation, m_transportPanel);
-    m_fullView = iconButton(PlayerIcon::Fullscreen, "Toggle full view", 27);
-    m_fullView->setParent(m_transportPanel);
-    connect(m_fullView, &QToolButton::clicked, this, [this] {
-        isFullScreen() ? showNormal() : showFullScreen();
-    });
+
+    m_fsTransport = new FrostedPanel(m_flow, QColor(12, 14, 24, 155), 32, 18);
+    m_fsTransport->setObjectName("fullscreenTransport");
+    m_fsTransport->setStyleSheet("QFrame#fullscreenTransport { background: transparent; border: 0; }");
+    auto *fsLayout = new QHBoxLayout(m_fsTransport);
+    fsLayout->setContentsMargins(8, 4, 8, 4);
+    fsLayout->setSpacing(6);
+    auto *fsPrev = iconButton(PlayerIcon::Previous, "Full screen previous song", 32, SmoothCircleToolButton::Style::HoverOnly);
+    fsPrev->setParent(m_fsTransport);
+    fsPrev->setToolTip("Previous song");
+    connect(fsPrev, &QToolButton::clicked, previous, &QToolButton::click);
+    m_fsPlay = new RoundPlayButton(m_fsTransport);
+    m_fsPlay->setFixedSize(34, 34);
+    m_fsPlay->setIconSize(QSize(22, 22));
+    m_fsPlay->setIcon(playerIcon(PlayerIcon::Play));
+    m_fsPlay->setAccessibleName("Full screen play or pause");
+    m_fsPlay->setToolTip("Play or pause");
+    m_fsPlay->setObjectName("fullscreenPlay");
+    m_fsPlay->setProperty("playing", false);
+    connect(m_fsPlay, &QToolButton::clicked, m_play, &QToolButton::click);
+    auto *fsNext = iconButton(PlayerIcon::Next, "Full screen next song", 32, SmoothCircleToolButton::Style::HoverOnly);
+    fsNext->setParent(m_fsTransport);
+    fsNext->setToolTip("Next song");
+    connect(fsNext, &QToolButton::clicked, next, &QToolButton::click);
+    fsLayout->addWidget(fsPrev);
+    fsLayout->addWidget(m_fsPlay);
+    fsLayout->addWidget(fsNext);
+    m_fsTransport->adjustSize();
+    m_fsTransport->hide();
+
+    m_fullView = iconButton(PlayerIcon::Fullscreen, "Toggle full view", 32);
+    m_fullView->setObjectName("fullViewToggle");
+    m_fullView->setIconSize(QSize(18, 18));
+    m_fullView->setParent(m_flow);
+    const auto toggleFullView = [this] {
+        const bool next = !m_fullViewMode;
+        setFullViewMode(next);
+        if (!m_kioskFullscreen) {
+            if (next && !isFullScreen()) showFullScreen();
+            else if (!next && isFullScreen()) showNormal();
+        }
+    };
+    connect(m_fullView, &QToolButton::clicked, this, toggleFullView);
     auto *messagePopup = new FrostedPanel(m_flow, QColor(14, 16, 26, 215), 24, 4);
     m_messagePopup = messagePopup;
     messagePopup->setObjectName("feedbackPopup");
@@ -830,7 +869,8 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     connect(m_seek, &QSlider::sliderReleased, this, [this] { command("/api/player/seek", {{"seconds", m_seek->value()}}); });
     connect(m_volume, &QSlider::sliderReleased, this, [this] { command("/api/player/volume", {{"volume", m_volume->value()}}); });
     auto *fullscreen = new QShortcut(QKeySequence(Qt::Key_F11), this);
-    connect(fullscreen, &QShortcut::activated, this, [this] { isFullScreen() ? showNormal() : showFullScreen(); });
+    connect(fullscreen, &QShortcut::activated, this, toggleFullView);
+    if (startFullView) setFullViewMode(true);
     auto *monitorShortcut = new QShortcut(QKeySequence(Qt::Key_F12), this);
     monitorShortcut->setContext(Qt::ApplicationShortcut);
     connect(monitorShortcut, &QShortcut::activated, this, [this] {
@@ -984,7 +1024,7 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         auto *header = new QWidgetAction(menu);
         auto *label = new QLabel(title, menu);
         label->setTextFormat(Qt::PlainText);
-        label->setStyleSheet("background: transparent; color: #a5adbf; font-size: 10px; font-weight: 600; padding: 4px 11px 2px;");
+        label->setStyleSheet("background: transparent; color: #a5adbf; font-size: 11px; font-weight: 600; padding: 6px 12px 4px;");
         header->setDefaultWidget(label);
         menu->addAction(header);
     };
@@ -1006,19 +1046,19 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         auto *row = new QWidget(menu);
         row->setFocusPolicy(Qt::NoFocus);
         auto *layout = new QHBoxLayout(row);
-        layout->setContentsMargins(11, 5, 11, 5);
+        layout->setContentsMargins(12, 7, 12, 7);
         layout->setSpacing(8);
         auto *title = new QLabel(name, row);
-        title->setStyleSheet("background: transparent; color: #f2f4fb; font-size: 12px; font-weight: 600;");
+        title->setStyleSheet("background: transparent; color: #f2f4fb; font-size: 13px; font-weight: 600;");
         title->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
         layout->addWidget(title);
         if (showCount) {
             auto *separator = new QLabel("|", row);
-            separator->setStyleSheet("background: transparent; color: #8890a1; font-size: 12px;");
+            separator->setStyleSheet("background: transparent; color: #8890a1; font-size: 13px;");
             layout->addWidget(separator);
             auto *count = new QLabel("—", row);
             count->setObjectName("browseMenuCount");
-            count->setStyleSheet("background: transparent; color: #cbd1e0; font-size: 11px;");
+            count->setStyleSheet("background: transparent; color: #cbd1e0; font-size: 12px;");
             count->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
             layout->addWidget(count);
             connect(menu, &QMenu::aboutToShow, this, [this, menu, count] { requestBrowseMenuCount(menu, count); });
@@ -1059,32 +1099,32 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         btn->setObjectName("menuOptionRow");
         btn->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
         btn->setStyleSheet(
-            "QPushButton#menuOptionRow { background: transparent; border: 0; border-radius: 4px; padding: 0; }"
+            "QPushButton#menuOptionRow { background: transparent; border: 0; border-radius: 5px; padding: 0; }"
             "QPushButton#menuOptionRow:hover { background: rgba(206,219,248,46); }"
             "QPushButton#menuOptionRow[checkedOption=\"true\"] { background: rgba(112,128,255,44); }"
             "QPushButton#menuOptionRow[checkedOption=\"true\"]:hover { background: rgba(146,166,255,64); }");
         auto *row = new QHBoxLayout(btn);
-        row->setContentsMargins(8, 4, 10, 4);
-        row->setSpacing(8);
+        row->setContentsMargins(10, 7, 12, 7);
+        row->setSpacing(9);
         auto *iconLbl = new QLabel(btn);
         iconLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
         iconLbl->setStyleSheet("background: transparent;");
-        iconLbl->setFixedSize(15, 15);
-        iconLbl->setPixmap(playerIcon(icon).pixmap(15, 15));
+        iconLbl->setFixedSize(16, 16);
+        iconLbl->setPixmap(playerIcon(icon).pixmap(16, 16));
         auto *textLbl = new QLabel(label, btn);
         textLbl->setTextFormat(Qt::PlainText);
         textLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
-        textLbl->setStyleSheet("background: transparent; color: #f0f2fa; font-size: 12px;");
+        textLbl->setStyleSheet("background: transparent; color: #f0f2fa; font-size: 13px;");
         textLbl->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
         auto *checkLbl = new QLabel(btn);
         checkLbl->setAttribute(Qt::WA_TransparentForMouseEvents);
         checkLbl->setStyleSheet("background: transparent;");
-        checkLbl->setFixedSize(14, 14);
-        const QPixmap checkPm = playerIcon(PlayerIcon::Check).pixmap(14, 14);
+        checkLbl->setFixedSize(15, 15);
+        const QPixmap checkPm = playerIcon(PlayerIcon::Check).pixmap(15, 15);
         row->addWidget(iconLbl, 0, Qt::AlignVCenter);
         row->addWidget(textLbl, 1, Qt::AlignVCenter);
         row->addWidget(checkLbl, 0, Qt::AlignVCenter);
-        btn->setMinimumHeight(24);
+        btn->setMinimumHeight(34);
         const auto refreshVisual = [wa, btn, checkLbl, checkPm, isChecked]() {
             const bool on = isChecked();
             {
@@ -1255,14 +1295,14 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         auto *eqOpen = new QPushButton(eqRow);
         eqOpen->setObjectName("eqMenuOpenButton");
         eqOpen->setIcon(playerIcon(PlayerIcon::Equalizer));
-        eqOpen->setIconSize(QSize(15, 15));
+        eqOpen->setIconSize(QSize(16, 16));
         eqOpen->setText(" Equalizer");
         eqOpen->setFlat(true);
         eqOpen->setCursor(Qt::PointingHandCursor);
         eqOpen->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
         eqOpen->setStyleSheet(
-            "QPushButton#eqMenuOpenButton { background: transparent; color: #f0f2fa; border: 0; border-radius: 4px;"
-            "padding: 4px 8px 4px 4px; font-size: 12px; text-align: left; }"
+            "QPushButton#eqMenuOpenButton { background: transparent; color: #f0f2fa; border: 0; border-radius: 5px;"
+            "padding: 8px 10px 8px 6px; font-size: 13px; text-align: left; min-height: 20px; }"
             "QPushButton#eqMenuOpenButton:hover, QPushButton#eqMenuOpenButton:focus { background: rgba(206,219,248,46); }");
         connect(eqOpen, &QPushButton::clicked, this, [settings, openSettings] {
             settings->close();
@@ -1272,9 +1312,9 @@ void MainWindow::buildBrowseMenus(QHBoxLayout *navigation, QWidget *root) {
         auto *eqToggle = new SmoothPillButton("Off", eqRow);
         eqToggle->setObjectName("eqMenuToggle");
         eqToggle->setAccessibleName("Toggle equalizer");
-        eqToggle->setFontPixelSize(10);
+        eqToggle->setFontPixelSize(11);
         eqToggle->setCheckable(true);
-        eqToggle->setFixedSize(40, 20);
+        eqToggle->setFixedSize(46, 26);
         eqToggle->setFocusPolicy(Qt::NoFocus);
 
         eqLayout->addWidget(eqOpen, 1);
@@ -1387,7 +1427,28 @@ void MainWindow::openBrowseMenu(QToolButton *button) {
     if (activeMenu && m_browseMenus.key(activeMenu)) activeMenu->hide();
     if (activeMenu == menu) return;
     const auto size = menu->sizeHint();
-    menu->popup(button->mapToGlobal(QPoint((button->width() - size.width()) / 2, -size.height() - 5)));
+    QPoint popupPos = button->mapToGlobal(QPoint((button->width() - size.width()) / 2, -size.height() - 5));
+    const QPoint topLeft = mapToGlobal(QPoint(4, 4));
+    popupPos.setY(qMax(topLeft.y(), popupPos.y()));
+    menu->popup(popupPos);
+}
+
+void MainWindow::setFullViewMode(bool enabled) {
+    if (m_fullViewMode == enabled) return;
+    m_fullViewMode = enabled;
+    if (enabled) {
+        if (auto *activeMenu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) activeMenu->hide();
+    }
+    if (m_transportPanel) m_transportPanel->setVisible(!enabled);
+    if (m_fsTransport) m_fsTransport->setVisible(enabled);
+    if (m_flow) m_flow->setTransportInset(enabled ? 0 : footerHeight);
+    if (m_fullView) {
+        m_fullView->setIcon(playerIcon(enabled ? PlayerIcon::ExitFullscreen : PlayerIcon::Fullscreen));
+        const QString label = enabled ? QStringLiteral("Exit full view") : QStringLiteral("Toggle full view");
+        m_fullView->setAccessibleName(label);
+        m_fullView->setToolTip(enabled ? QStringLiteral("Show navigation menu") : QStringLiteral("Full screen"));
+    }
+    placeOverlays();
 }
 
 void MainWindow::selectBrowseTab(const QString &name) {
@@ -1514,11 +1575,19 @@ void MainWindow::placeOverlays() {
     const int desiredSeekWidth = qBound(120, qRound(m_flow->centreCoverRect().width() * 0.58), 260);
     const int seekWidth = qMax(1, qMin(desiredSeekWidth, m_flow->width() - 2 * controlRoom));
     if (m_seek->width() != seekWidth) m_seek->setFixedWidth(seekWidth);
-    m_transportPanel->setGeometry(0, m_flow->height() - footerHeight, m_flow->width(), footerHeight);
-    const bool showFullViewBtn = isFullScreen() || (m_flow->width() >= m_flow->height() && m_transportPanel->width() >= 510);
-    m_fullView->setVisible(showFullViewBtn);
-    m_fullView->move(m_transportPanel->width() - m_fullView->width() - 3,
-                     m_transportPanel->height() - m_fullView->height() - 3);
+    const int activeFooterInset = m_fullViewMode ? 0 : footerHeight;
+    if (m_transportPanel) {
+        m_transportPanel->setGeometry(0, m_flow->height() - footerHeight, m_flow->width(), footerHeight);
+    }
+    if (m_fsTransport) {
+        m_fsTransport->adjustSize();
+        m_fsTransport->move(10, qMax(8, m_flow->height() - m_fsTransport->height() - 10));
+        if (m_fsTransport->isVisible()) m_fsTransport->raise();
+    }
+    m_fullView->setVisible(true);
+    m_fullView->move(qMax(4, m_flow->width() - m_fullView->width() - 10),
+                     qMax(4, m_flow->height() - m_fullView->height() - 10));
+    m_fullView->raise();
     const auto caption = m_flow->captionRect();
     m_captionActions->move(caption.right() + 4, caption.top());
     m_captionHeart->move(caption.right() + 5, caption.top() + m_captionActions->height() + 2);
@@ -1527,7 +1596,7 @@ void MainWindow::placeOverlays() {
         const int kbReserve = (m_searchKeyboard && m_searchKeyboard->isVisible())
             ? m_searchKeyboard->sizeHint().height() + 8 : 0;
         if (m_searchResultsList && m_searchResultsList->isVisible()) {
-            const int avail = qMax(56, m_flow->height() - footerHeight - 108 - kbReserve);
+            const int avail = qMax(56, m_flow->height() - activeFooterInset - 108 - kbReserve);
             const int itemCount = m_searchResultsList->count();
             const int rowH = itemCount > 0 ? qMax(28, m_searchResultsList->sizeHintForRow(0)) : 32;
             m_searchResultsList->setFixedHeight(qMin(qMin(220, avail), itemCount * rowH + 6));
@@ -1539,7 +1608,7 @@ void MainWindow::placeOverlays() {
     if (m_infoPanel) {
         const auto cover = m_flow->centreCoverRect();
         const int width = qMin(m_flow->width() - 12, qMax(356, cover.width()));
-        const int height = qMin(m_flow->height() - footerHeight - cover.top() - 6, qMax(180, cover.height()));
+        const int height = qMin(m_flow->height() - activeFooterInset - cover.top() - 6, qMax(180, cover.height()));
         m_infoPanel->setGeometry((m_flow->width() - width) / 2, cover.top(), width, height);
         m_infoPanel->raise();
     }
@@ -1548,10 +1617,14 @@ void MainWindow::placeOverlays() {
         m_message->setMaximumWidth(maxWidth - 68);
         const QSize hint = m_messagePopup->sizeHint();
         const int width = qBound(220, hint.width(), maxWidth);
-        const int height = qBound(48, hint.height(), qMax(48, m_flow->height() - footerHeight - 32));
-        const int y = qMax(12, (m_flow->height() - footerHeight - height) / 2);
+        const int height = qBound(48, hint.height(), qMax(48, m_flow->height() - activeFooterInset - 32));
+        const int y = qMax(12, (m_flow->height() - activeFooterInset - height) / 2);
         m_messagePopup->setGeometry((m_flow->width() - width) / 2, y, width, height);
         m_messagePopup->raise();
+    }
+    if (m_monitor && m_monitor->isVisible()) {
+        m_monitor->move(qMax(8, m_flow->width() - m_monitor->width() - 8), 8);
+        m_monitor->raise();
     }
 }
 
@@ -1686,8 +1759,15 @@ void MainWindow::applyPlayerState(const QJsonObject &object) {
     const bool playing = m_player.state == "play";
     if (playing != m_play->property("playing").toBool()) {
         m_play->setProperty("playing", playing);
-        m_play->setIcon(playerIcon(playing ? PlayerIcon::Pause : PlayerIcon::Play));
-        m_play->setToolTip(playing ? "Pause" : "Play");
+        const auto icon = playerIcon(playing ? PlayerIcon::Pause : PlayerIcon::Play);
+        const QString tip = playing ? QStringLiteral("Pause") : QStringLiteral("Play");
+        m_play->setIcon(icon);
+        m_play->setToolTip(tip);
+        if (m_fsPlay) {
+            m_fsPlay->setProperty("playing", playing);
+            m_fsPlay->setIcon(icon);
+            m_fsPlay->setToolTip(tip);
+        }
     }
     const auto repeat = "Repeat " + m_player.repeatMode;
     m_repeat->setIcon(playerIcon(m_player.repeatMode == "song" ? PlayerIcon::RepeatOne : PlayerIcon::Repeat,

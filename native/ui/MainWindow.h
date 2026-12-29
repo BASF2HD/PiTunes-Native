@@ -23,10 +23,13 @@ class TouchKeyboard;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    explicit MainWindow(QUrl api, bool demo = false, bool reduced = false, ApiClient::LocalDispatch local = {});
+    explicit MainWindow(QUrl api, bool demo = false, bool reduced = false,
+                        ApiClient::LocalDispatch local = {}, bool startFullView = false);
     void reloadStandaloneLibrary();
     void reloadRadioIfVisible();
     CoverFlowWidget *coverFlow() const { return m_flow; }
+    bool isFullViewMode() const { return m_fullViewMode; }
+    void setFullViewMode(bool enabled);
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *event) override;
@@ -97,11 +100,12 @@ private:
     QString m_drawerAlbumId, m_lastPlaybackError;
     QLabel *m_message, *m_time;
     QToolButton *m_play, *m_repeat, *m_shuffle, *m_volumeButton, *m_mute;
+    QToolButton *m_fsPlay = nullptr;
     QToolButton *m_captionActions;
     QToolButton *m_captionHeart;
     QToolButton *m_fullView;
     QToolButton *m_searchToggle;
-    QFrame *m_searchPanel, *m_transportPanel, *m_messagePopup;
+    QFrame *m_searchPanel, *m_transportPanel, *m_fsTransport = nullptr, *m_messagePopup;
     QLineEdit *m_searchInput = nullptr;
     QLabel *m_searchMeta = nullptr;
     QListWidget *m_searchResultsList = nullptr;
@@ -117,6 +121,7 @@ private:
 #endif
     PlayerState m_player;
     bool m_demo = false, m_pollPending = false, m_commandPending = false;
+    bool m_kioskFullscreen = false, m_fullViewMode = false;
     bool m_initialAlbumFocused = false;
     bool m_searchResults = false, m_favouritesReady = false, m_favouritesLoading = false;
     QString m_activeBrowse = "Albums";

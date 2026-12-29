@@ -819,7 +819,8 @@ void CoverFlowWidget::prefetch() {
             append(center - step);
         }
     }
-    m_artwork->prefetch(keys, animating());
+    // Always request display-quality artwork throughout scrolling and when stationary.
+    m_artwork->prefetch(keys, false);
 }
 void CoverFlowWidget::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
@@ -1440,11 +1441,8 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                 if (clipped) painter.setClipRegion(effectiveClip, Qt::IntersectClip);
                 if (faded) painter.setOpacity(painter.opacity() * card.edgeFade);
             }
-            const bool useMotionArt = normalTarget && animating() && !m_glViewport && !m_artwork->fullResolutionMotion();
             const auto *image = card.art
-                ? (useMotionArt
-                    ? (reflected ? &card.art->motionReflection : &card.art->motionCover)
-                    : (reflected ? &card.art->reflection : &card.art->cover))
+                ? (reflected ? &card.art->reflection : &card.art->cover)
                 : nullptr;
             if (reflected && image && image->hasAlphaChannel()) {
                 painter.setBrush(Qt::black);
@@ -1455,7 +1453,8 @@ void CoverFlowWidget::paintCovers(QPainter &painter, double size, double top,
                 painter.drawImage(origin + (reflected ? side->reflectionOffset : side->offset),
                                   reflected ? side->reflection : side->face);
             } else if (image && !image->isNull()) {
-                auto *scratch = useMotionArt && devicePixelRatioF() == 1. ? &m_motionProjection : nullptr;
+                auto *scratch = normalTarget && animating() && !m_glViewport && devicePixelRatioF() == 1.
+                    ? &m_motionProjection : nullptr;
                 drawProjected(painter, *image, poly, scratch, clipped ? effectiveClip.boundingRect() : rect());
             } else {
                 painter.setBrush(reflected ? Qt::black : QColor::fromHsv((card.row * 37 + 210) % 360, 65, 42));

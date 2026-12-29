@@ -301,14 +301,15 @@ struct PerformanceMonitor::Sampler {
 };
 
 PerformanceMonitor::PerformanceMonitor(CoverFlowWidget *flow, QWidget *parent)
-    : QLabel(parent, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus
-                           | Qt::WindowTransparentForInput), m_flow(flow) {
-    setAttribute(Qt::WA_ShowWithoutActivating);
+    : QLabel(parent), m_flow(flow) {
+    setObjectName("performanceMonitorOverlay");
     setAttribute(Qt::WA_TransparentForMouseEvents);
+    setFocusPolicy(Qt::NoFocus);
     setTextFormat(Qt::PlainText);
     setMargin(7);
-    setStyleSheet("background: #17191f; color: #e5e7ed; font-size: 11px;");
+    setStyleSheet("background: rgba(23, 25, 31, 224); color: #e5e7ed; font-size: 11px; border-radius: 4px;");
     setAccessibleName("System Performance Monitor");
+    hide();
     m_timer.setInterval(1000);
     connect(&m_timer, &QTimer::timeout, this, &PerformanceMonitor::refresh);
 }
@@ -335,6 +336,7 @@ void PerformanceMonitor::setMode(MonitorMode mode) {
         }
         refresh();
         show();
+        raise();
     }
     emit modeChanged(int(mode));
 }
@@ -422,11 +424,14 @@ void PerformanceMonitor::refresh() {
     }
     if (recording()) display.prepend(QString("Recording %1 / %2 samples\n").arg(m_rows).arg(maxSamples));
     setText(display);
-    const int panelWidth = qMax(1, qMin(detailed ? 398 : 346, parentWidget()->width() - 16));
-    const int panelHeight = (display.count('\n') + 1) * fontMetrics().lineSpacing() + 2 * margin() + 2;
-    if (size() != QSize(panelWidth, panelHeight)) setFixedSize(panelWidth, panelHeight);
-    const auto panelPosition = parentWidget()->mapToGlobal(QPoint(parentWidget()->width() - width() - 8, 38));
-    if (pos() != panelPosition) move(panelPosition);
+    if (auto *host = parentWidget()) {
+        const int panelWidth = qMax(1, qMin(detailed ? 398 : 346, host->width() - 16));
+        const int panelHeight = (display.count('\n') + 1) * fontMetrics().lineSpacing() + 2 * margin() + 2;
+        if (size() != QSize(panelWidth, panelHeight)) setFixedSize(panelWidth, panelHeight);
+        const QPoint panelPosition(qMax(8, host->width() - width() - 8), 8);
+        if (pos() != panelPosition) move(panelPosition);
+        if (isVisible()) raise();
+    }
 
     if (recording()) {
         const auto cell = [](double value) { return value < 0. ? QByteArray() : QByteArray::number(value, 'f', 2); };

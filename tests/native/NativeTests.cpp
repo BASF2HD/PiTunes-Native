@@ -1842,13 +1842,13 @@ private slots:
 
         widget.select(65);
         const QString destination = "/api/art?album_id=66";
-        QTRY_VERIFY(cache.findPreview(destination));
+        QTRY_VERIFY(cache.find(destination));
         const auto firstBatch = server.requests.mid(0, 2);
         QVERIFY(std::any_of(firstBatch.cbegin(), firstBatch.cend(), [](const QByteArray &request) {
             const auto url = QUrl::fromEncoded(request.split(' ').value(1));
             const QUrlQuery query(url);
             return url.path() == "/api/art" && query.queryItemValue("album_id") == "66"
-                && query.queryItemValue("size").toInt() <= 256;
+                && query.queryItemValue("size").toInt() == 320;
         }));
     }
     void coverNavigationAndIdlePainting() {
@@ -2481,6 +2481,10 @@ private slots:
         const QJsonObject mid{{"physicalMemoryBytes", 2.0 * kGiB}, {"availableMemoryBytes", 1.0 * kGiB}, {"logicalProcessors", 2}};
         QCOMPARE(recommendedArtworkTierPx(mid, true), 420);
         QCOMPARE(recommendedMicroThumbnailPx(mid, true), 64);
+
+        const QJsonObject pi4{{"physicalMemoryBytes", 3792.0 * 1024.0 * 1024.0}, {"availableMemoryBytes", 3094.0 * 1024.0 * 1024.0}, {"logicalProcessors", 4}};
+        QCOMPARE(recommendedArtworkTierPx(pi4, true), 600);
+        QVERIFY(recommendedArtworkBudgetMiB(pi4) >= 90);
 
         const QJsonObject desktop{{"physicalMemoryBytes", 16.0 * kGiB}, {"availableMemoryBytes", 10.0 * kGiB}, {"logicalProcessors", 8}};
         QCOMPARE(recommendedArtworkTierPx(desktop, true), 600);
@@ -3165,6 +3169,58 @@ private slots:
         QVERIFY(!TouchInputController::isTouchMode());
         QVERIFY(!TouchInputController::isCursorHidden());
         TouchInputController::resetForTesting();
+    }
+
+    void fullViewHidesNavigationMonitorIsInWindowAndMenusAreTouchFriendly() {
+        HttpFixture server;
+        MainWindow window(server.url(), true, false, {}, true);
+        window.resize(800, 480);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        auto *transport = window.findChild<QFrame *>("transportPanel");
+        auto *fsTransport = window.findChild<QFrame *>("fullscreenTransport");
+        auto *fullViewBtn = window.findChild<QToolButton *>("fullViewToggle");
+        auto *monitor = window.findChild<PerformanceMonitor *>();
+        QVERIFY(transport && fsTransport && fullViewBtn && monitor);
+
+        // Starts in full-view mode: navigation menu hidden, floating transport + toggle visible.
+        QVERIFY(window.isFullViewMode());
+        QVERIFY(!transport->isVisible());
+        QVERIFY(fsTransport->isVisible());
+        QVERIFY(fullViewBtn->isVisible());
+
+        // PerformanceMonitor is an in-window overlay widget (never a separate X11 top-level window).
+        monitor->setMode(MonitorMode::Detailed);
+        QVERIFY(monitor->isVisible());
+        QVERIFY(!monitor->isWindow());
+        QCOMPARE(monitor->parentWidget(), window.coverFlow());
+        monitor->setMode(MonitorMode::Off);
+
+        // Clicking full-view button shows the navigation menu again; clicking again hides it.
+        fullViewBtn->click();
+        QVERIFY(!window.isFullViewMode());
+        QVERIFY(transport->isVisible());
+        QVERIFY(!fsTransport->isVisible());
+
+        // Dropdown menu rows have touch-friendly vertical height (>= 34 px) and fit within 800x480.
+        QToolButton *albumsTab = nullptr;
+        for (auto *button : window.findChildren<QToolButton *>("browseTab")) {
+            if (button->accessibleName() == "Albums") albumsTab = button;
+        }
+        QVERIFY(albumsTab && albumsTab->isVisible());
+        albumsTab->click();
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        QVERIFY(menu->sizeHint().height() <= 460);
+        auto *rowBtn = menu->findChild<QPushButton *>("menuOptionRow");
+        QVERIFY(rowBtn);
+        QVERIFY(rowBtn->sizeHint().height() >= 34);
+        menu->hide();
+
+        fullViewBtn->click();
+        QVERIFY(window.isFullViewMode());
+        QVERIFY(!transport->isVisible());
     }
 };
 QTEST_MAIN(NativeTests)

@@ -49,7 +49,9 @@ for unit in \
   nqptp.service \
   shairport-sync.service \
   avahi-daemon.socket \
-  avahi-daemon.service; do
+  avahi-daemon.service \
+  systemd-timesyncd.service \
+  pitunes-startup-scan.service; do
   systemctl disable "${unit}" 2>/dev/null || true
 done
 cat >/etc/systemd/system/pitunes-late-services.service <<'EOF'
@@ -60,7 +62,7 @@ After=local-fs.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'for u in avahi-daemon.socket avahi-daemon.service hciuart.service bluetooth.service bluealsa.service pitunes-bt-agent.service pitunes-bluealsa-aplay.service pitunes-bluetooth-discoverable.service nqptp.service shairport-sync.service; do systemctl cat "$u" >/dev/null 2>&1 && systemctl start --no-block "$u" || true; done'
+ExecStart=/bin/sh -c 'for u in avahi-daemon.socket avahi-daemon.service hciuart.service bluetooth.service bluealsa.service pitunes-bt-agent.service pitunes-bluealsa-aplay.service pitunes-bluetooth-discoverable.service nqptp.service shairport-sync.service systemd-timesyncd.service pitunes-startup-scan.service; do systemctl cat "$u" >/dev/null 2>&1 && systemctl start --no-block "$u" || true; done'
 EOF
 cat >/etc/systemd/system/pitunes-late-services.timer <<'EOF'
 [Unit]

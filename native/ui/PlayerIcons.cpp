@@ -275,6 +275,12 @@ void drawIconVector(QPainter &painter, PlayerIcon icon, const QColor &color, con
     case PlayerIcon::Check:
         stroke({{5., 12.5}, {9.8, 17.3}, {19., 7.}});
         break;
+    case PlayerIcon::ExitFullscreen:
+        stroke({{9., 4.}, {9., 9.}, {4., 9.}});
+        stroke({{15., 4.}, {15., 9.}, {20., 9.}});
+        stroke({{9., 20.}, {9., 15.}, {4., 15.}});
+        stroke({{15., 20.}, {15., 15.}, {20., 15.}});
+        break;
     }
     painter.restore();
 }

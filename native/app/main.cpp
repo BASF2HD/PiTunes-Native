@@ -174,7 +174,8 @@ int main(int argc, char **argv) {
         transport = backend->transport();
     }
 #endif
-    PiTunes::MainWindow window(api, parser.isSet("demo"), parser.isSet("reduced-motion"), std::move(transport));
+    PiTunes::MainWindow window(api, parser.isSet("demo"), parser.isSet("reduced-motion"),
+                               std::move(transport), parser.isSet("fullscreen"));
 #ifdef PITUNES_LOCAL_BACKEND
     if (backend) {
         QObject::connect(backend.get(), &PiTunes::Backend::libraryChanged,

@@ -56,6 +56,12 @@ void ArtworkCache::setGpuOnly(bool gpuOnly) {
         return;
     }
 #endif
+    if (m_gpuOnly && QThread::idealThreadCount() >= 4) {
+        const int workers = qBound(2, QThread::idealThreadCount(), 4);
+        m_maxActive = workers;
+        m_workers.setMaxThreadCount(workers);
+        return;
+    }
     m_maxActive = 2;
     m_workers.setMaxThreadCount(QThread::idealThreadCount() <= 2 ? 1 : 2);
 }

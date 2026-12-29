@@ -33,7 +33,8 @@ int recommendedArtworkTierPx(const QJsonObject &capabilities, bool hardwareGpu) 
     const double physBytes = capabilities.value("physicalMemoryBytes").toDouble();
     const int cpus = capabilities.value("logicalProcessors").toInt();
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    if (hardwareGpu && physBytes >= 4.0 * kGiB && cpus >= 4) return 600;
+    // 4 GB Raspberry Pi 4 reports ~3792 MiB usable RAM after VideoCore/CMA reservation.
+    if (hardwareGpu && physBytes >= 3.5 * kGiB && cpus >= 4) return 600;
     if (physBytes >= 2.0 * kGiB && cpus >= 2) return 420;
     return 320;
 }
