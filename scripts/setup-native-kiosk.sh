@@ -32,6 +32,26 @@ EOF
 install -m 0644 /opt/pitunes/systemd/pitunes-native.service /etc/systemd/user/pitunes-native.service
 test "$(readlink /etc/systemd/system/pitunes-display.service)" = /dev/null
 
+# Install lightweight Mac-style framebuffer boot splash driven by real startup milestones.
+if [ -x /usr/bin/pitunes-boot-splash ] && [ -f /opt/pitunes/systemd/pitunes-boot-splash.service ]; then
+  install -m 0644 /opt/pitunes/systemd/pitunes-boot-splash.service /etc/systemd/system/pitunes-boot-splash.service
+  systemctl enable pitunes-boot-splash.service
+  install -d /etc/systemd/system/mpd.service.d /etc/systemd/system/pitunes-api.service.d /etc/systemd/system/lightdm.service.d
+  cat >/etc/systemd/system/mpd.service.d/99-pitunes-splash.conf <<'EOF'
+[Service]
+ExecStartPost=-/usr/bin/pitunes-boot-splash --milestone 35
+EOF
+  cat >/etc/systemd/system/pitunes-api.service.d/99-pitunes-splash.conf <<'EOF'
+[Service]
+ExecStartPost=-/usr/bin/pitunes-boot-splash --milestone 55
+EOF
+  cat >/etc/systemd/system/lightdm.service.d/99-pitunes-splash.conf <<'EOF'
+[Service]
+ExecStartPre=-/usr/bin/pitunes-boot-splash --milestone 75
+ExecStartPre=-/usr/bin/pitunes-boot-splash --quit
+EOF
+fi
+
 # Precompile Python backend bytecode so first boot doesn't spend CPU compiling modules.
 if [ -d /opt/pitunes/backend ] && command -v python3 >/dev/null 2>&1; then
   python3 -m compileall -q /opt/pitunes/backend 2>/dev/null || true

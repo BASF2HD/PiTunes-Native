@@ -34,6 +34,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     void changeEvent(QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 private:
     void refreshPlayer();
     void applyPlayerState(const QJsonObject &object);
@@ -106,6 +107,7 @@ private:
     QToolButton *m_fullView;
     QToolButton *m_searchToggle;
     QFrame *m_searchPanel, *m_transportPanel, *m_fsTransport = nullptr, *m_messagePopup;
+    QWidget *m_bootSplash = nullptr;
     QLineEdit *m_searchInput = nullptr;
     QLabel *m_searchMeta = nullptr;
     QListWidget *m_searchResultsList = nullptr;

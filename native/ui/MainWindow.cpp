@@ -8,6 +8,7 @@
 #include "FrostedSurface.h"
 #include "MediaInfoPanel.h"
 #include "RadioDialog.h"
+#include "boot/BootSplashLayout.h"
 #include "rendering/HardwareCapabilities.h"
 #include <QActionGroup>
 #include <QApplication>
@@ -87,6 +88,52 @@ QJsonObject albumBrowseContext(const LibraryModel &library, const QString &sourc
     else if (filter == "toprated") context["mode"] = "rating";
     return context;
 }
+
+class BootSplashOverlay final : public QWidget {
+public:
+    explicit BootSplashOverlay(QWidget *parent = nullptr) : QWidget(parent) {
+        setObjectName("bootSplashOverlay");
+        setAttribute(Qt::WA_OpaquePaintEvent);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFocusPolicy(Qt::NoFocus);
+        m_logo = QImage(":/brand/logo.png");
+    }
+
+    int progress() const { return m_percent; }
+
+    void advanceTo(int percent) {
+        const int clamped = qBound(0, percent, 100);
+        if (clamped <= m_percent) return;
+        m_percent = clamped;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), Qt::black);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        const auto layout = BootSplash::computeLayout(width(), height());
+        if (!m_logo.isNull()) {
+            painter.drawImage(QRect(layout.logoX, layout.logoY, layout.logoW, layout.logoH), m_logo);
+        }
+        const QRectF track(layout.barX, layout.barY, layout.barW, layout.barH);
+        const qreal radius = layout.barH * 0.5;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(BootSplash::kTrackRgb, BootSplash::kTrackRgb, BootSplash::kTrackRgb));
+        painter.drawRoundedRect(track, radius, radius);
+        if (m_percent > 0) {
+            const qreal fillW = qMax(qreal(layout.barH), track.width() * (m_percent / 100.0));
+            painter.setBrush(Qt::white);
+            painter.drawRoundedRect(QRectF(track.left(), track.top(), fillW, track.height()), radius, radius);
+        }
+    }
+
+private:
+    QImage m_logo;
+    int m_percent = 85;
+};
 
 class MenuRowButton final : public QPushButton {
 public:
@@ -871,6 +918,42 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     auto *fullscreen = new QShortcut(QKeySequence(Qt::Key_F11), this);
     connect(fullscreen, &QShortcut::activated, this, toggleFullView);
     if (startFullView) setFullViewMode(true);
+    if (startFullView && !m_demo) {
+        auto *splash = new BootSplashOverlay(this);
+        m_bootSplash = splash;
+        splash->setGeometry(rect());
+        splash->show();
+        splash->raise();
+        const auto dismissSplash = [this] {
+            if (!m_bootSplash) return;
+            auto *overlay = static_cast<BootSplashOverlay *>(m_bootSplash);
+            overlay->advanceTo(100);
+            m_bootSplash->hide();
+            m_bootSplash->deleteLater();
+            m_bootSplash = nullptr;
+        };
+        connect(m_library, &LibraryModel::pageLoaded, this, [this, dismissSplash] {
+            if (!m_bootSplash) return;
+            auto *overlay = static_cast<BootSplashOverlay *>(m_bootSplash);
+            overlay->advanceTo(95);
+            if (m_library->rowCount() == 0) {
+                dismissSplash();
+                return;
+            }
+            const auto *centre = m_library->album(m_flow->currentIndex());
+            if (!centre || centre->artUrl.isEmpty() || m_artwork->find(centre->artUrl)) {
+                dismissSplash();
+            }
+        });
+        connect(m_artwork, &ArtworkCache::ready, this, [this, dismissSplash](const QString &key) {
+            if (!m_bootSplash) return;
+            const auto *centre = m_library->album(m_flow->currentIndex());
+            if (!centre || centre->artUrl == key) dismissSplash();
+        });
+        connect(m_library, &LibraryModel::error, this, [dismissSplash](const QString &) { dismissSplash(); });
+        connect(m_flow, &CoverFlowWidget::firstCoverPainted, this, dismissSplash);
+        QTimer::singleShot(5000, this, dismissSplash);
+    }
     auto *monitorShortcut = new QShortcut(QKeySequence(Qt::Key_F12), this);
     monitorShortcut->setContext(Qt::ApplicationShortcut);
     connect(monitorShortcut, &QShortcut::activated, this, [this] {
@@ -890,6 +973,14 @@ MainWindow::MainWindow(QUrl api, bool demo, bool reduced, ApiClient::LocalDispat
     }
     m_flow->setFocus();
 }
+void MainWindow::resizeEvent(QResizeEvent *event) {
+    QMainWindow::resizeEvent(event);
+    if (m_bootSplash) {
+        m_bootSplash->setGeometry(rect());
+        m_bootSplash->raise();
+    }
+}
+
 void MainWindow::changeEvent(QEvent *event) {
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange && m_flow) {

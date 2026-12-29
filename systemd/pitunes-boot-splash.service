@@ -1,0 +1,13 @@
+[Unit]
+Description=PiTunes Mac-style framebuffer boot splash
+DefaultDependencies=no
+After=local-fs.target
+Before=basic.target lightdm.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/pitunes-boot-splash --daemon --initial 15
+TimeoutStopSec=2s
+
+[Install]
+WantedBy=sysinit.target

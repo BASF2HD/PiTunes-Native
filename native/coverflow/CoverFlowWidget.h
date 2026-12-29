@@ -69,6 +69,7 @@ signals:
     void captionLayoutChanged();
     void captionChanged();
     void activated(int index);
+    void firstCoverPainted();
 protected:
     void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *event) override;

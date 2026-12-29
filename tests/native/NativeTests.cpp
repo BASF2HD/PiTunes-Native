@@ -22,6 +22,7 @@
 #include "ui/PerformanceMonitor.h"
 #include "ui/SettingsDialog.h"
 #include "ui/TouchKeyboard.h"
+#include "boot/BootSplashLayout.h"
 #include <QScrollArea>
 #include <QSettings>
 #include <QStandardItemModel>
@@ -3221,6 +3222,40 @@ private slots:
         fullViewBtn->click();
         QVERIFY(window.isFullViewMode());
         QVERIFY(!transport->isVisible());
+    }
+
+    void bootSplashLayoutAndMilestoneHandoffDismissesOnFirstCover() {
+        const auto pi7 = BootSplash::computeLayout(800, 480);
+        QCOMPARE(pi7.logoW, 336);
+        QVERIFY(pi7.logoX > 0 && pi7.logoY > 0);
+        QVERIFY(pi7.barY > pi7.logoY + pi7.logoH);
+        QVERIFY(pi7.barX >= 0 && pi7.barX + pi7.barW <= 800);
+        QVERIFY(BootSplash::progressBarShade(pi7.barH / 2, pi7.barH / 2, pi7.barW, pi7.barH, 50) == 255);
+        QVERIFY(BootSplash::progressBarShade(pi7.barW - pi7.barH / 2 - 1, pi7.barH / 2, pi7.barW, pi7.barH, 50) == BootSplash::kTrackRgb);
+
+        QImage coverImg(320, 320, QImage::Format_RGB32);
+        coverImg.fill(Qt::darkMagenta);
+        QByteArray png;
+        QBuffer buf(&png);
+        buf.open(QIODevice::WriteOnly);
+        QVERIFY(coverImg.save(&buf, "PNG"));
+
+        HttpFixture server;
+        server.respond = [&](const QByteArray &request) {
+            if (request.startsWith("GET /api/library/albums")) {
+                return HttpFixture::Response{
+                    "{\"albums\":[{\"id\":1,\"title\":\"Boot Album\",\"artist\":\"Artist\",\"artUrl\":\"/api/art?album_id=1\"}],\"total\":1}"};
+            }
+            if (request.startsWith("GET /api/art")) return HttpFixture::Response{png};
+            return HttpFixture::Response{"{}"};
+        };
+
+        MainWindow window(server.url(), false, false, {}, true);
+        window.resize(800, 480);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        // Boot splash overlay appears at startFullView launch and dismisses cleanly once first cover paints.
+        QTRY_VERIFY(window.findChild<QWidget *>("bootSplashOverlay") == nullptr);
     }
 };
 QTEST_MAIN(NativeTests)

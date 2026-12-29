@@ -876,6 +876,7 @@ void CoverFlowWidget::paintScene(QPainter &painter) {
                 m_startup.artworkRequestMs = art->requestedAtMs - m_startupClock.msecsSinceReference();
             m_startup.transferMs = art->transferMs;
             m_startup.decodeMs = art->decodeMs;
+            QTimer::singleShot(0, this, &CoverFlowWidget::firstCoverPainted);
         }
     }
     paintCaption(painter);
@@ -1025,6 +1026,7 @@ void CoverFlowWidget::paintOpenGl() {
                 m_startup.artworkRequestMs = art->requestedAtMs - m_startupClock.msecsSinceReference();
             m_startup.transferMs = art->transferMs;
             m_startup.decodeMs = art->decodeMs;
+            QTimer::singleShot(0, this, &CoverFlowWidget::firstCoverPainted);
         }
         const bool depthTest = coverDepthMode(entry.pose.x) == CoverDepthMode::Less;
         cards.append({int(images.size()), scale.map(quads.face), scale.map(quads.reflection), false,
@@ -1154,6 +1156,7 @@ void CoverFlowWidget::paintDirect3d() {
             m_startup.firstPaintMs = m_startupClock.elapsed();
             m_startup.transferMs = art->transferMs;
             m_startup.decodeMs = art->decodeMs;
+            QTimer::singleShot(0, this, &CoverFlowWidget::firstCoverPainted);
         }
         QTransform scale;
         scale.scale(dpr, dpr);

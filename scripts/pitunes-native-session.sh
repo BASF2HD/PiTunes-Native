@@ -2,6 +2,9 @@
 # LightDM owns X/PAM, Openbox supplies only window management, systemd owns GUI recovery.
 set -euo pipefail
 export QT_QPA_PLATFORM=xcb
+if [ -x /usr/bin/pitunes-boot-splash ]; then
+  /usr/bin/pitunes-boot-splash --quit 2>/dev/null || true
+fi
 if [[ -r /proc/cmdline ]] && grep -Fqw 'pitunes.safe-graphics=1' /proc/cmdline; then
   export PITUNES_SOFTWARE_RENDER=1
 fi
